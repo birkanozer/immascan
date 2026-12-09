@@ -33,5 +33,6 @@ Feature work follows the global **`feature-workflow`** skill (`~/.claude/skills/
 - version-files: none
 - plan-naming: stamped             # plans/<STAMP>_<slug>/, STAMP = date -u +%Y%m%d_%H%M at creation
 - plans-after-ship: archive        # move the folder unchanged to plans/archive/
-- notes: milestones in `plans/archive/20261209_2057_initial-specs/10-roadmap.md`; one milestone at a time, the maintainer reviews at each exit.
+- ledger: .progress/
+- notes: BACKLOG.md `## Milestones` is the living roadmap (seeded from `plans/archive/20261209_2057_initial-specs/10-roadmap.md`); milestones are named mNN-<slug> (m0 shipped as `m0-scaffold`, next is m01); the maintainer reviews at each milestone exit.
 - notes: users get releases as container images (local `docker buildx bake` until the repo goes public, then GHCR); no server deploy; promote only when asked.
