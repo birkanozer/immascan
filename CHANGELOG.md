@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v0.2.0] - 2026-12-10
+
+### Added
+
+- Release workflow: a `v*` tag builds both images natively on amd64 and arm64 and publishes them to GHCR (`vX.Y.Z`, `X.Y`, `dev`); promoting a release to `main` also tags it `latest`.
+- Deploy kit in `deploy/`: a compose file for the published image (also shipped inside the core image at `/app/deploy/compose.yaml`), `immascan-update.sh` that updates image and compose file together, systemd user timer units for a daily update, and an install guide.
+
+### Changed
+
+- The repository is public; release images are public on GHCR (`ghcr.io/birkanozer/immascan`, `ghcr.io/birkanozer/immascan-model`).
+
 ## [v0.1.0] - 2026-12-10
 
 ### Added

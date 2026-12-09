@@ -1,0 +1,25 @@
+# ImmaScan from the published image. This file ships inside the image (/app/deploy/compose.yaml) and
+# immascan-update.sh replaces it with the one matching the pulled image, so do not edit it:
+# local changes go in compose.override.yaml and .env (see deploy/README.md).
+# LAN only, no TLS. IMMASCAN_TAG (in .env): latest (default) | dev | 0.1 | v0.1.0
+services:
+  immascan:
+    image: ghcr.io/birkanozer/immascan:${IMMASCAN_TAG:-latest}
+    restart: unless-stopped
+    ports: ["8470:8470"]
+    volumes: ["./data:/data"]  # must be writable by the container user (10001 by default)
+    environment:
+      IMMASCAN_LOG_LEVEL: info
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    # the healthcheck comes from the image
+
+  # Optional model runner, enable it in compose.override.yaml (see deploy/README.md):
+  # model-insightface:
+  #   image: ghcr.io/birkanozer/immascan-model:${IMMASCAN_TAG:-latest}
+  #   ...

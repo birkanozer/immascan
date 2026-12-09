@@ -1,0 +1,73 @@
+# Run the published image
+
+`ghcr.io/birkanozer/immascan` (amd64 and arm64). The compose file is not copied by hand: every image carries the one that matches it, and `immascan-update.sh` takes it from the image, so image and compose file never drift apart. Your own settings live in `compose.override.yaml` and `.env`, which are never touched.
+
+Tags: `latest` (the release last promoted to `main`), `dev` (newest release build), `X.Y` (newest patch of a minor), `vX.Y.Z` (exact). Set `IMMASCAN_TAG` in `.env` to follow another one.
+
+## Install
+
+Needs Docker with Compose. The updater is also the installer (releases from the first one that ships this folder). From a clone of the repo:
+
+```sh
+sudo mkdir -p /data/immascan && sudo chown "$USER" /data/immascan   # any dir works: set IMMASCAN_DIR for it
+cd /data/immascan && mkdir data
+cp /path/to/immascan/deploy/immascan-update.sh .
+cat > compose.override.yaml <<'YAML'
+services:
+  immascan:
+    user: "1000:1000"   # your uid:gid, so ./data needs no chown (the image runs as 10001 by default)
+YAML
+echo IMMASCAN_TAG=latest > .env
+./immascan-update.sh        # pulls the image and writes compose.yaml
+```
+
+On a first install nothing is running, so the updater only writes `compose.yaml`. Start once yourself:
+
+```sh
+docker compose up -d        # http://localhost:8470 : set the password right away
+```
+
+## Updates
+
+`immascan-update.sh [--no-start]` does: `docker compose pull`, copy `/app/deploy/compose.yaml` out of the image it just pulled, check it with `docker compose config` together with your override, keep the old one as `compose.yaml.prev`, move the new one into place, `docker compose up -d`. If any step fails it exits non-zero and the current `compose.yaml` stays. If no ImmaScan container is running (you stopped it on purpose), files and images are still updated but nothing is started; a crash-looping container counts as running. Old images are not pruned: run `docker image prune -f` now and then. The updater script itself is a copy and is not updated with the image: copy it again from the repo when you upgrade. Rolling back: `mv compose.yaml.prev compose.yaml`, set `IMMASCAN_TAG` to the old version, `docker compose up -d`.
+
+Daily, as a systemd **user** timer (assumes `/data/immascan`; otherwise edit `ExecStart` and add `Environment=IMMASCAN_DIR=...`):
+
+```sh
+mkdir -p ~/.config/systemd/user && cp systemd/immascan-update.* ~/.config/systemd/user/
+loginctl enable-linger "$USER"      # runs without a login session
+systemctl --user daemon-reload && systemctl --user enable --now immascan-update.timer
+journalctl --user -u immascan-update    # what it did
+```
+
+Stop or disable: `docker compose stop` (the updater then updates but does not start), `systemctl --user disable --now immascan-update.timer`.
+
+## Override examples (`compose.override.yaml`)
+
+`!reset` and `!override` need Docker Compose 2.24 or newer.
+
+```yaml
+services:
+  immascan:
+    user: "1000:1000"
+    environment:
+      IMMASCAN_LOG_LEVEL: debug
+      IMMASCAN_TRUSTED_PROXIES: "172.18.0.1"   # reverse proxy IPs whose X-Forwarded-Proto is trusted
+    mem_limit: 1g                              # Raspberry Pi
+    # network_mode: host                       # scanner discovery (mDNS) on Linux, together with:
+    # ports: !reset []
+
+  model-insightface:                           # optional model runner, non-commercial weights downloaded by you
+    image: ghcr.io/birkanozer/immascan-model:${IMMASCAN_TAG:-latest}
+    restart: unless-stopped
+    environment: {IMMASCAN_MODEL: insightface-buffalo_l, IMMASCAN_ACCEPT_LICENCE: "true"}
+    volumes: ["./models/insightface:/models"]
+    user: "1000:1000"
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+```
+
+To change the port, set `ports: !override ["9000:8470"]` (and keep the container side 8470).
+

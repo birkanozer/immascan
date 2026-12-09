@@ -29,6 +29,8 @@ RUN apt-get update \
     && mkdir /data && chown immascan:immascan /data
 COPY --from=venv /app/.venv /app/.venv
 COPY --from=web /web/out /app/web
+# the host updater (deploy/immascan-update.sh) extracts this, so the compose file always matches the image
+COPY deploy/compose.yaml /app/deploy/compose.yaml
 # late, so a new version does not bust the apt and dependency layers
 ARG IMMASCAN_VERSION=dev
 LABEL org.opencontainers.image.version=$IMMASCAN_VERSION

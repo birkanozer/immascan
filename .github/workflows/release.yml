@@ -1,0 +1,162 @@
+# Builds and publishes the images only; the tests are the local gate (ADR 0008).
+# v* tag push (or manual run with a tag): build both images per arch natively, push by digest, merge into one manifest.
+# push to main: the release tag on that commit also becomes :latest.
+# A manual run publishes only vX.Y.Z, so it never moves dev or X.Y.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to publish, e.g. v0.1.0
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - {name: core, image: ghcr.io/birkanozer/immascan, dockerfile: docker/Dockerfile, arch: amd64, runner: ubuntu-24.04}
+          - {name: core, image: ghcr.io/birkanozer/immascan, dockerfile: docker/Dockerfile, arch: arm64, runner: ubuntu-24.04-arm}
+          - {name: model, image: ghcr.io/birkanozer/immascan-model, dockerfile: docker/Dockerfile.model-runner, arch: amd64, runner: ubuntu-24.04}
+          - {name: model, image: ghcr.io/birkanozer/immascan-model, dockerfile: docker/Dockerfile.model-runner, arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check the tag and derive the version
+        id: ver
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag must look like v1.2.3, got: $TAG"; exit 1; }
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Find the tag's commit
+        id: rev
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ matrix.image }}
+          # custom labels override the generated ones; on a manual run the event's sha is the branch, not the tag
+          labels: |
+            org.opencontainers.image.revision=${{ steps.rev.outputs.sha }}
+            org.opencontainers.image.licenses=PolyForm-Noncommercial-1.0.0
+            org.opencontainers.image.version=${{ steps.ver.outputs.version }}
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/${{ matrix.arch }}
+          build-args: IMMASCAN_VERSION=${{ steps.ver.outputs.version }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: false  # keeps each per-arch digest a plain image, so the merged manifest has no unknown/unknown entry
+          outputs: type=image,name=${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
+      - name: Export the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.name }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - {name: core, image: ghcr.io/birkanozer/immascan}
+          - {name: model, image: ghcr.io/birkanozer/immascan-model}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-${{ matrix.name }}-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ matrix.image }}
+          # vX.Y.Z always; X.Y and dev only on a tag push (a manual run may republish an old tag); :latest only when a release is promoted to main
+          tags: |
+            type=raw,value=${{ env.TAG }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.TAG }},enable=${{ github.event_name == 'push' }}
+            type=raw,value=dev,enable=${{ github.event_name == 'push' }}
+          flavor: latest=false
+      - name: Merge the per-arch images into one manifest
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          # shellcheck disable=SC2046
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf "$IMAGE@sha256:%s " *)
+      - name: Inspect the result
+        env:
+          REF: ${{ matrix.image }}:${{ env.TAG }}
+        run: docker buildx imagetools inspect "$REF"
+
+  latest:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # for the tags
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Retag the release on this commit as latest
+        run: |
+          tag=$(git tag --points-at "$GITHUB_SHA" --list 'v*' | sort -V | tail -n1)
+          if [ -z "$tag" ]; then
+            echo "::notice::no release tag on $GITHUB_SHA, :latest unchanged"
+            exit 0
+          fi
+          # shortcut: fails if the tag's build has not finished, re-run this job then
+          for image in ghcr.io/birkanozer/immascan ghcr.io/birkanozer/immascan-model; do
+            docker buildx imagetools create -t "$image:latest" "$image:$tag"
+          done

@@ -18,6 +18,10 @@ docker compose up -d
 
 Open <http://localhost:8470>, choose a password and log in. Do this right after the first start: until a password is set, anyone on your LAN who opens the page first can set it. State lives in `./data` (`immascan.db`, `secret.key`); copy it if you care about your history. Settings are `IMMASCAN_*` environment variables (`IMMASCAN_PORT`, `IMMASCAN_LOG_LEVEL`, `IMMASCAN_TRUSTED_PROXIES`, ...); `compose.yaml` documents the Linux host-network and USB variant and the optional model runner.
 
+## Run the published image
+
+Release images are on GHCR (`ghcr.io/birkanozer/immascan`, amd64 and arm64) once the repo is public. [deploy/README.md](deploy/README.md) covers the install, the daily self-update (the compose file ships inside the image and is updated with it) and override examples. `compose.yaml` here stays the build-it-yourself example.
+
 Platform support matrix: lands in m1, once scanner access is verified per platform.
 
 ## Contributing

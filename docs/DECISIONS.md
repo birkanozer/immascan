@@ -9,6 +9,7 @@ One line per decision, newest last.
 - [0005 — Local-first geocoding (GeoNames) and maps (PMTiles), online optional](../plans/archive/20261209_2057_initial-specs/decisions/0005-local-geocoding-and-maps.md)
 - [0006 — Licence: PolyForm Noncommercial 1.0.0 + CLA](../plans/archive/20261209_2057_initial-specs/decisions/0006-licence-polyform-nc.md)
 - [0007 — Own, classical-first image pipeline](../plans/archive/20261209_2057_initial-specs/decisions/0007-classical-restoration-pipeline.md)
+- [0008 — Release builds and publishes on GitHub Actions; tests stay local](../plans/archive/20261209_2225_m08-publish/decisions/0008-release-builds-on-github-actions.md)
 - PrimeReact pinned to 10.9.9 (MIT); v11 moved to the PrimeUI licence (m0 ruling).
 - First-run setup is unauthenticated (LAN-only accepted risk); README tells users to set the password right after first start (m0 ruling).
 - next-intl without middleware for the static export: `[locale]` segment + `generateStaticParams` + `setRequestLocale`; `/` picks saved → browser → en client-side (m0 ruling).

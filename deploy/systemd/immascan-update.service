@@ -1,0 +1,7 @@
+[Unit]
+Description=Update ImmaScan (image and compose file)
+
+[Service]
+Type=oneshot
+# the install dir; for another one change this path and set Environment=IMMASCAN_DIR=...
+ExecStart=/data/immascan/immascan-update.sh
