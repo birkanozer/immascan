@@ -56,4 +56,3 @@
 - Back-side scanning (dropped from v1; may return on request).
 
 ## Debate
-- Author e-mail in history is `hello@birkanozer.tech` (own domain, not GitHub noreply): keep, or rewrite history to the GitHub noreply address (force-push)?
