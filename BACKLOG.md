@@ -39,6 +39,8 @@
 
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
+- [ ] Integrate the chosen project icon ("single/night", from the icon session; files kept in git-ignored `.local/icon/`): `docs/brand/` + SOURCES.md, web favicon, header logo, PWA icons (patch)
+- [ ] Leak guard in the gate for the public repo (gitleaks + personal string lists, oafe `tools/leak_scan.py` pattern) (patch)
 
 ## Later
 - Dark mode (deferred in m0).
@@ -52,6 +54,6 @@
 - Embedding-based near-duplicate detection (DINOv2/SigLIP2).
 - Separate worker container for faces/processing.
 - Back-side scanning (dropped from v1; may return on request).
-- Project icon (the user is designing it separately).
 
 ## Debate
+- Author e-mail in history is `hello@birkanozer.tech` (own domain, not GitHub noreply): keep, or rewrite history to the GitHub noreply address (force-push)?
