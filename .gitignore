@@ -1,0 +1,17 @@
+.env
+.env.*
+.local/
+.superpowers/
+.claude/worktrees/
+.playwright-mcp/
+*.code-workspace
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+node_modules/
+apps/web/.next/
+apps/web/out/
+data/
