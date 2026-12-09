@@ -1,0 +1,103 @@
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from http import HTTPStatus
+from typing import Any
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
+from starlette.staticfiles import StaticFiles
+
+from immascan_api import auth, jobs
+from immascan_api.config import Settings
+from immascan_api.db import make_engine, migrate
+
+
+def phrase(status: int) -> str | None:
+    """Standard reason phrase, None for non-standard codes."""
+    try:
+        return HTTPStatus(status).phrase
+    except ValueError:
+        return None
+
+
+def problem(
+    status: int, detail: str | None = None, headers: Mapping[str, str] | None = None, **extra: Any
+) -> JSONResponse:
+    """RFC 9457 problem document; `detail` is a code, not a sentence."""
+    body: dict[str, Any] = {"type": "about:blank", "title": phrase(status) or "Error"}
+    body["status"] = status
+    if detail:
+        body["detail"] = detail
+    body |= jsonable_encoder(extra)
+    return JSONResponse(body, status, headers, media_type="application/problem+json")
+
+
+class WebFiles(StaticFiles):
+    """The static web export; `/en/` serves `en/index.html`, unknown paths serve its 404 page."""
+
+    async def get_response(self, path: str, scope: Any) -> Any:
+        if path == "api" or path.startswith("api/"):  # unknown API route: problem+json, not HTML
+            raise HTTPException(404)
+        return await super().get_response(path, scope)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings = Settings.from_env()
+    settings.data.mkdir(parents=True, exist_ok=True)
+    app.state.secret_key = auth.load_secret_key(settings.data / "secret.key")
+    app.state.engine = engine = make_engine(settings.data / "immascan.db")
+    migrate(engine)
+    dispatcher = asyncio.create_task(jobs.run_dispatcher(engine, settings.workers))
+    try:
+        yield
+    finally:
+        dispatcher.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await dispatcher
+        engine.dispose()
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title="ImmaScan",
+        lifespan=lifespan,
+        dependencies=[Depends(auth.csrf)],
+        docs_url=None,  # the schema lists every route and is public otherwise
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.limiter = auth.RateLimiter()
+    app.include_router(auth.router)
+    app.include_router(jobs.router)
+
+    @app.exception_handler(HTTPException)
+    async def http_problem(_: Request, exc: HTTPException) -> JSONResponse:
+        # Starlette fills `detail` with the status phrase when none was given; that is no code
+        detail = exc.detail if exc.detail != phrase(exc.status_code) else None
+        return problem(exc.status_code, detail, exc.headers)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_problem(_: Request, exc: RequestValidationError) -> JSONResponse:
+        # only loc + type: msg/input/ctx would carry sentences and echo submitted passwords
+        return problem(422, errors=[{"loc": e["loc"], "type": e["type"]} for e in exc.errors()])
+
+    @app.exception_handler(Exception)
+    async def internal_problem(_: Request, __: Exception) -> JSONResponse:
+        return problem(500, "internal_error")  # the server still logs the traceback
+
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok", "version": Settings.from_env().version}
+
+    if (web_dir := Settings.from_env().web_dir).is_dir():  # absent in dev: Next serves the UI
+        app.mount("/", WebFiles(directory=web_dir, html=True))
+    return app
+
+
+app = create_app()

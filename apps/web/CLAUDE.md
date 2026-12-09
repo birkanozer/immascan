@@ -1,0 +1,16 @@
+# apps/web
+
+Next.js 16 static export (`output: 'export'`, `trailingSlash: true`) on Bun, React 19, next-intl (EN/TR, `localePrefix: always`), PrimeReact 10.9.9 (pinned: MIT), TanStack Query. Read `AGENTS.md` first: this Next.js differs from older versions, check `node_modules/next/dist/docs/`.
+
+## Commands (in `apps/web`)
+
+- `bun install`, `bun run dev` (proxies `/api` to `IMMASCAN_API`, default `http://localhost:8470`), `bun run build` (writes `out/`, served by the API in the image).
+- Gate parts: `bun run lint`, `bun run typecheck`, `bun test`.
+
+## Conventions
+
+- Static export only: no server components that need a runtime, no route handlers, no middleware, no rewrites outside dev. The `[locale]` layout provides `generateStaticParams`; keep new pages under it.
+- Strings: English source in `messages/en.json`, Turkish in `messages/tr.json`; a test requires identical keys and no empty values. API errors arrive as codes and map through `src/lib/errors.ts`.
+- Navigation uses `@/i18n/navigation` (locale-aware links); URLs end with a slash.
+- The session is probed with `GET /api/session`; state-changing requests send `X-ImmaScan: 1`.
+- Logic worth testing goes in plain `.ts` files next to a `*.test.ts` (`bun test`); no component test setup in m0.

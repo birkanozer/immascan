@@ -2,4 +2,14 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [v0.1.0] - 2026-12-10
+
+### Added
+
+- uv workspace with the FastAPI API skeleton (health, problem+json errors, settings from `IMMASCAN_*`), the model-runner skeleton and a fixture guard.
+- SQLite (WAL) with Alembic migrations on startup and a process-pool job dispatcher.
+- Password setup and login with a signed session cookie (revoked on logout via a session generation bound to the password hash), CSRF header, login rate limit and `GET /api/session`; every other `/api/*` route requires a session.
+- Jobs API: `GET /api/jobs` (cursor pagination), `GET /api/jobs/{id}`, `POST /api/jobs/{id}/retry`.
+- Next.js static-export web shell with English and Turkish UI, setup and login pages, and navigation placeholders; the API serves it at `/`.
+- Multi-arch (amd64, arm64) container images for the core and the model runner, a bake file and a hardened `compose.yaml` example; `IMMASCAN_TRUSTED_PROXIES` for the Secure session cookie behind a proxy.
+- Per-component `CLAUDE.md`, README quick start, `CONTRIBUTING.md` with the contributor licence agreement.

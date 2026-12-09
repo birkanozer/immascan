@@ -1,0 +1,17 @@
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!apps/api/pyproject.toml
+!apps/api/src
+!apps/model-runner/pyproject.toml
+!apps/model-runner/src
+!apps/web/package.json
+!apps/web/bun.lock
+!apps/web/next.config.ts
+!apps/web/tsconfig.json
+!apps/web/messages
+!apps/web/src
+**/__pycache__
+**/node_modules
+**/.next

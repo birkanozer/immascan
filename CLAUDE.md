@@ -1,6 +1,6 @@
 # ImmaScan
 
-Self-hosted, container-only web app for digitizing old printed photos: scan several prints at once (SANE) or import scans, auto split/crop/deskew/orient, restore colour and dust, add fuzzy dates, places and people (face recognition with life stages), write EXIF/XMP, export to folder/SMB/FTP/SFTP/Immich. Single user, LAN only; a staging area, not an archive. Runs on Linux amd64/arm64 (incl. Raspberry Pi) and Docker Desktop. Type: web app. Specs: `plans/20261209_2057_initial-specs/` (moves to `plans/archive/` when m0 ships). Decisions: `docs/DECISIONS.md`. Long-lived reference: `docs/`. Reports: `reports/`. Components: single component until m0 adds `apps/api/CLAUDE.md`, `apps/web/CLAUDE.md`, `apps/model-runner/CLAUDE.md`.
+Self-hosted, container-only web app for digitizing old printed photos: scan several prints at once (SANE) or import scans, auto split/crop/deskew/orient, restore colour and dust, add fuzzy dates, places and people (face recognition with life stages), write EXIF/XMP, export to folder/SMB/FTP/SFTP/Immich. Single user, LAN only; a staging area, not an archive. Runs on Linux amd64/arm64 (incl. Raspberry Pi) and Docker Desktop. Type: web app. Specs: `plans/archive/20261209_2057_initial-specs/`. Decisions: `docs/DECISIONS.md`. Long-lived reference: `docs/`. Reports: `reports/`. Components, each with its own CLAUDE.md: `apps/api` (FastAPI core), `apps/web` (Next.js static export), `apps/model-runner` (model container); images in `docker/`, compose example in `compose.yaml`.
 
 ## Hard rules
 

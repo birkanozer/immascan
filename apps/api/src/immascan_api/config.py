@@ -1,0 +1,29 @@
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Settings:
+    data: Path
+    workers: int
+    version: str
+    web_dir: Path
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        env = os.environ.get
+
+        def num(name: str, default: int) -> int:
+            raw = env(name, str(default))
+            try:
+                return int(raw)
+            except ValueError:
+                raise ValueError(f"{name} must be an integer, got {raw!r}") from None
+
+        return cls(
+            data=Path(env("IMMASCAN_DATA", "/data")),
+            workers=num("IMMASCAN_WORKERS", 1),
+            web_dir=Path(env("IMMASCAN_WEB_DIR", "/app/web")),
+            version=env("IMMASCAN_VERSION", "dev"),
+        )

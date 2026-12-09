@@ -1,0 +1,26 @@
+# Build from the repo root: docker buildx bake model-runner
+FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58 AS venv
+COPY --from=ghcr.io/astral-sh/uv:0.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af /uv /usr/local/bin/uv
+# the timeout is for arm64 builds under qemu, where python start-up is slow
+ENV UV_PYTHON_DOWNLOADS=0 UV_COMPILE_BYTECODE=1 UV_COMPILE_BYTECODE_TIMEOUT=900 UV_LINK_MODE=copy
+WORKDIR /app
+COPY pyproject.toml uv.lock .python-version ./
+COPY apps/api/pyproject.toml apps/api/
+COPY apps/model-runner/pyproject.toml apps/model-runner/
+COPY apps/model-runner/src apps/model-runner/src
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-editable --package immascan-model-runner
+
+FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58
+RUN useradd --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin immascan \
+    && mkdir /models && chown immascan:immascan /models
+COPY --from=venv /app/.venv /app/.venv
+ARG IMMASCAN_VERSION=dev
+LABEL org.opencontainers.image.version=$IMMASCAN_VERSION
+ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1
+USER 10001
+VOLUME /models
+EXPOSE 8471
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8471/health', timeout=4)"]
+CMD ["uvicorn", "immascan_model_runner.main:app", "--host", "0.0.0.0", "--port", "8471"]

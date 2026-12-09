@@ -1,0 +1,38 @@
+{
+  "app": {"name": "ImmaScan", "loading": "Loading…", "retry": "Retry"},
+  "nav": {
+    "label": "Main",
+    "scan": "Scan",
+    "review": "Review",
+    "people": "People",
+    "export": "Export",
+    "jobs": "Jobs",
+    "settings": "Settings"
+  },
+  "header": {"language": "Language", "logout": "Log out"},
+  "placeholder": {
+    "scan": "Scanning will appear here.",
+    "review": "Review will appear here.",
+    "people": "People will appear here.",
+    "export": "Export will appear here.",
+    "jobs": "Jobs will appear here.",
+    "settings": "Settings will appear here."
+  },
+  "setup": {
+    "title": "Welcome to ImmaScan",
+    "intro": "Choose a password to protect this instance.",
+    "password": "Password",
+    "hint": "At least 8 characters.",
+    "submit": "Set password"
+  },
+  "login": {"title": "Log in", "password": "Password", "submit": "Log in"},
+  "errors": {
+    "invalid_password": "Wrong password.",
+    "rate_limited": "Too many attempts. Try again in a minute.",
+    "password_already_set": "A password is already set. Please log in.",
+    "password_too_short": "The password must be at least 8 characters.",
+    "not_authenticated": "Your session has ended. Please log in again.",
+    "network": "Cannot reach the server.",
+    "unknown": "Something went wrong."
+  }
+}

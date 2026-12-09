@@ -1,0 +1,42 @@
+[project]
+name = "immascan"
+version = "0.0.0"
+requires-python = ">=3.14"
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+immascan-api = { workspace = true }
+immascan-model-runner = { workspace = true }
+
+[tool.uv.workspace]
+members = ["apps/api", "apps/model-runner"]
+
+[dependency-groups]
+dev = [
+    "immascan-api",
+    "immascan-model-runner",
+    "httpx2>=2.18.1",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+strict = true
+files = ["apps/api/src", "apps/model-runner/src"]
+mypy_path = ["apps/api/src", "apps/model-runner/src"]
+explicit_package_bases = true
+
+[tool.pytest.ini_options]
+testpaths = ["apps/api/tests", "apps/model-runner/tests", "scripts/tests"]
+pythonpath = ["scripts"]
+addopts = "-q"

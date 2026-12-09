@@ -1,0 +1,38 @@
+{
+  "app": {"name": "ImmaScan", "loading": "Yükleniyor…", "retry": "Yeniden dene"},
+  "nav": {
+    "label": "Ana menü",
+    "scan": "Tara",
+    "review": "İncele",
+    "people": "Kişiler",
+    "export": "Dışa aktar",
+    "jobs": "İşler",
+    "settings": "Ayarlar"
+  },
+  "header": {"language": "Dil", "logout": "Çıkış yap"},
+  "placeholder": {
+    "scan": "Tarama burada görünecek.",
+    "review": "İnceleme burada görünecek.",
+    "people": "Kişiler burada görünecek.",
+    "export": "Dışa aktarma burada görünecek.",
+    "jobs": "İşler burada görünecek.",
+    "settings": "Ayarlar burada görünecek."
+  },
+  "setup": {
+    "title": "ImmaScan'e hoş geldiniz",
+    "intro": "Bu kurulumu korumak için bir parola belirleyin.",
+    "password": "Parola",
+    "hint": "En az 8 karakter.",
+    "submit": "Parolayı belirle"
+  },
+  "login": {"title": "Giriş yap", "password": "Parola", "submit": "Giriş yap"},
+  "errors": {
+    "invalid_password": "Parola yanlış.",
+    "rate_limited": "Çok fazla deneme yapıldı. Bir dakika sonra tekrar deneyin.",
+    "password_already_set": "Parola zaten belirlenmiş. Lütfen giriş yapın.",
+    "password_too_short": "Parola en az 8 karakter olmalı.",
+    "not_authenticated": "Oturumunuz sona erdi. Lütfen tekrar giriş yapın.",
+    "network": "Sunucuya ulaşılamıyor.",
+    "unknown": "Bir şeyler ters gitti."
+  }
+}

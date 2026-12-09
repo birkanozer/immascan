@@ -4,6 +4,26 @@ Self-hosted helper for digitizing old photos. Put several prints on a flatbed sc
 
 The name comes from Sumerian *imma*, "record, clay tablet".
 
-**Status: planning.** See `plans/` for the specs and `docs/DECISIONS.md` for decisions. A platform support matrix will live here once m1 verifies scanner access.
+**Status: m0 skeleton.** The container starts, you set a password and log in (English and Turkish UI); scanning and photo processing arrive in later milestones. Specs are in `plans/`, decisions in `docs/DECISIONS.md`. Access is LAN only: no TLS, do not expose it to the internet.
 
-Licence: PolyForm Noncommercial 1.0.0 (source-available, non-commercial use only).
+## Quick start
+
+Needs Docker with Compose and buildx. Images are built locally until the repo goes public.
+
+```sh
+docker buildx bake core --load --set '*.platform=linux/amd64'   # linux/arm64 on a Raspberry Pi
+mkdir -p data && sudo chown 10001:10001 data                    # the container runs as uid 10001
+docker compose up -d
+```
+
+Open <http://localhost:8470>, choose a password and log in. Do this right after the first start: until a password is set, anyone on your LAN who opens the page first can set it. State lives in `./data` (`immascan.db`, `secret.key`); copy it if you care about your history. Settings are `IMMASCAN_*` environment variables (`IMMASCAN_PORT`, `IMMASCAN_LOG_LEVEL`, `IMMASCAN_TRUSTED_PROXIES`, ...); `compose.yaml` documents the Linux host-network and USB variant and the optional model runner.
+
+Platform support matrix: lands in m1, once scanner access is verified per platform.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md); contributions need a sign-off and agree to its CLA.
+
+## Licence
+
+Source-available, PolyForm Noncommercial 1.0.0 (non-commercial use only). See [LICENSE.md](LICENSE.md).
