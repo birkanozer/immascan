@@ -17,6 +17,11 @@
 ### m11-worker-container — separate worker container for faces and image processing · status: planned
 - [ ] t01 worker entrypoint + compose service; API keeps the queue; Pi memory notes
 
+### m12-epson-drivers — Epson Scan 2 driver onboarding for lossless scans (USB, and Wi-Fi on amd64) · status: planned (after the 6.7.94 probe)
+- [ ] t01 onboarding page: links to Epson's download page per platform, drag-and-drop upload, licence notice (plugin EULA), files kept in /data/drivers/
+- [ ] t02 official-files allowlist: sha256 of known Epson bundles/sources (6.7.94.0 bundle + source to start); unknown files refused
+- [ ] t03 driver-preparation container (one-shot, before the app): prefers the prebuilt debs (amd64), builds from source on arm64; no root, no network, no package scripts; output in /data/drivers/epsonscan2; reruns only when a file hash changes
+- [ ] t04 app integration: "epsonscan2" scanner kind (USB + network IP), lossless TIFF scans into the existing pipeline; platform page and docs
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
 - [ ] faces: a box the user deleted comes back on the next detection (rotation, re-detect, person deletion) because rejected boxes are not remembered; store them or compare against deleted boxes
