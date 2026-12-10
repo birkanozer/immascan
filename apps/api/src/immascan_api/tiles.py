@@ -63,6 +63,8 @@ def gunzip(data: bytes) -> bytes:
         raise ValueError("bad_archive") from None
     if not d.eof:  # the cap was hit, or the stream is truncated
         raise ValueError("archive_too_large" if len(out) >= MAX_INFLATED else "bad_archive")
+    if d.unused_data:  # a second gzip member would be inflated uncapped by the library parser
+        raise ValueError("bad_archive")
     return out
 
 

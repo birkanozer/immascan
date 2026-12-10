@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- PMTiles directories with more than one gzip member are refused (the extra member would have been inflated without the size cap).
+
 ## [v0.6.1] - 2026-12-10
 
 ### Fixed

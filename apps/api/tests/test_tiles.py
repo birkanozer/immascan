@@ -289,7 +289,8 @@ def test_a_gzip_bomb_directory_or_metadata_is_refused() -> None:
     with pytest.raises(ValueError, match="archive_too_large"):
         tiles.select(lambda o, n: bomb, {"root_offset": 0, "root_length": len(bomb)}, [1])
     assert tiles.gunzip(gzip.compress(b"ok")) == b"ok"
-    for broken in (b"not gzip", gzip.compress(b"x" * 100)[:-9]):
+    two_members = gzip.compress(b"ok") + gzip.compress(bytes(tiles.MAX_INFLATED + 1), 9)
+    for broken in (b"not gzip", gzip.compress(b"x" * 100)[:-9], two_members):
         with pytest.raises(ValueError, match="bad_archive"):
             tiles.gunzip(broken)
 
