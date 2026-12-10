@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from conftest import write_jpeg
 from fastapi.testclient import TestClient
 from immascan_api import jobs
 from immascan_api.cleanup import clear_photos, run_cleanup
@@ -34,8 +35,9 @@ def seed(
 ) -> dict[str, str]:
     """One scan with one photo, a place, a person with a face sample, an export hash."""
     (data / "m").mkdir(exist_ok=True, parents=True)
-    for f in ("scan.tif", "master.tif", "render.jpg", "face.jpg"):
+    for f in ("scan.tif", "master.tif", "face.jpg"):
         (data / "m" / f).write_bytes(b"x")
+    write_jpeg(data / "m" / "render.jpg")
     with Session(client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
         place = Place(name="p", lat=1, lon=2, source="map")
         person = Person(name="Someone")
@@ -164,7 +166,7 @@ def test_settings_validation(app_client: TestClient) -> None:
 
 
 def make_export(client: TestClient, data: Path, tid: str, ids: dict[str, str]) -> dict[str, object]:
-    (data / "m" / "render.jpg").write_bytes(b"\xff\xd8jpeg")
+    write_jpeg(data / "m" / "render.jpg")
     with Session(client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
         photo = s.get(Photo, ids["photo"])
         assert photo is not None

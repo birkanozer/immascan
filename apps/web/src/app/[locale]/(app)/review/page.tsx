@@ -3,11 +3,13 @@ import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useEffect, useState} from 'react';
 import {Compare} from '@/components/compare';
+import {MetadataPanel} from '@/components/metadata-panel';
 import {Link} from '@/i18n/navigation';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
+import type {PhotoMeta} from '@/lib/meta';
 
-type Photo = {id: string; scan_id: string; index: number; rotation: number; orientation_unsure: boolean};
+type Photo = PhotoMeta & {scan_id: string; index: number; rotation: number; orientation_unsure: boolean};
 
 export default function Review() {
   const t = useTranslations();
@@ -20,6 +22,7 @@ export default function Review() {
   const items = photos.data?.items ?? [];
   const [at, setAt] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string[]>([]); // batch edit selection
   const i = Math.min(at, Math.max(0, items.length - 1));
   const photo = items[i];
 
@@ -71,7 +74,10 @@ export default function Review() {
         <Link href={{pathname: '/split', query: {scan: photo.scan_id}}}>{t('review.editSplit')}</Link>
       </div>
       {error && <p role="alert">{t(errorKey(error))}</p>}
-      <Compare before={src('original')} after={src('preview')} />
+      <div className="split">
+        <Compare before={src('original')} after={src('preview')} />
+        <MetadataPanel photos={[photo]} onSaved={() => qc.invalidateQueries({queryKey: ['photos']})} />
+      </div>
       <div className="toolbar">
         <button type="button" className="btn" disabled={i === 0} onClick={() => setAt(i - 1)}>
           ◀ {t('review.prev')}
@@ -83,6 +89,32 @@ export default function Review() {
         <span className="spacer" />
         <small>{t('review.hint')}</small>
       </div>
+      <details>
+        <summary>{t('review.batch')}</summary>
+        <ul className="picker">
+          {items.map((p, n) => (
+            <li key={p.id}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={picked.includes(p.id)}
+                  onChange={(e) => setPicked(e.target.checked ? [...picked, p.id] : picked.filter((x) => x !== p.id))}
+                />
+                {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
+                <img src={`/api/photos/${p.id}/image?variant=preview&r=${p.rotation}`} alt={t('review.pick', {n: n + 1})} />
+              </label>
+            </li>
+          ))}
+        </ul>
+        {picked.length >= 2 ? (
+          <MetadataPanel
+            photos={items.filter((p) => picked.includes(p.id))}
+            onSaved={() => qc.invalidateQueries({queryKey: ['photos']})}
+          />
+        ) : (
+          <p>{t('review.batchHint')}</p>
+        )}
+      </details>
     </section>
   );
 }

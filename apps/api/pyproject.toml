@@ -12,6 +12,7 @@ dependencies = [
     "numpy>=2.5.5",
     "opencv-python-headless>=5.1.0.95",
     "paramiko>=5.1.0",
+    "pmtiles>=3.8.1",
     "python-multipart>=0.0.34",
     "pyvips[binary]>=3.2.0",
     "smbprotocol>=1.17.0",

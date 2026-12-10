@@ -5,7 +5,7 @@ FastAPI service (package `immascan_api`, Python 3.14, uv workspace member). SQLA
 ## Commands (repo root)
 
 - Run: `uv run uvicorn immascan_api.main:app --port 8470` (data dir `IMMASCAN_DATA`, default `/data`; set it to a local folder in dev). Migrations run on startup.
-- Test: `uv run pytest apps/api/tests -q`; types: `uv run mypy`.
+- Test: `uv run pytest apps/api/tests -q`; types: `uv run mypy`. Exports tag files with `exiftool` (Debian `libimage-exiftool-perl`, in the image), so tests that export need it: install it, or run `scripts/dev_exiftool.sh` once (copies it from the image into `~/.cache/immascan/exiftool`, which conftest adds to the PATH).
 - Migrations: hand-written files in `src/immascan_api/migrations/versions/`, kept in step with `models.py`; they run on startup.
 
 ## Conventions

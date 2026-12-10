@@ -10,6 +10,7 @@ class Settings:
     max_upload_mb: int
     version: str
     web_dir: Path
+    geonames_url: str
     export_root: Path
 
     @classmethod
@@ -30,4 +31,5 @@ class Settings:
             web_dir=Path(env("IMMASCAN_WEB_DIR", "/app/web")),
             export_root=Path(env("IMMASCAN_EXPORT_ROOT", "/export")),
             version=env("IMMASCAN_VERSION", "dev"),
+            geonames_url=env("IMMASCAN_GEONAMES_URL", "https://download.geonames.org/export/dump"),
         )

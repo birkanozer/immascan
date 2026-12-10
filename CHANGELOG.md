@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v0.6.0] - 2026-12-10
+
+### Added
+
+- Metadata (m04): fuzzy dates (exact, month, year, season, decade, range, circa; EN and TR input with a live preview), place (typed offline search over GeoNames packs, favourites, optional Nominatim on an explicit search, map picker), description; single and batch edit (`PATCH /api/photos/{id}`, `PATCH /api/photos`); the empty-date reminder flag `date_missing` in every photo payload. Review screen has the metadata panel and a batch selection.
+- Settings: Places (GeoNames country and city packs, favourites, Nominatim URL) and Maps (online tiles on or off, offline regions extracted from a PMTiles archive by bbox and zoom, served with range requests).
+- Exports are tagged with exiftool: `DateTimeOriginal` for exact dates, partial XMP dates for month and year, a keyword for seasons, decades, ranges and circa dates, GPS and place names, description (EXIF, XMP, IPTC), keywords (`ImmaScan`, people) in IPTC, XMP and the digiKam and Lightroom hierarchies, face regions and `CreatorTool`. A tagging failure fails that export (`metadata_failed`).
+
+### Changed
+
+- `PATCH /api/photos/{id}` takes rotation and the metadata fields in one request; unknown fields are rejected.
+- Export tests need exiftool on the PATH (the image has it).
+
 ## [v0.5.0] - 2026-12-10
 
 ### Added

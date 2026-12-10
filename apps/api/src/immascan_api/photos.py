@@ -1,27 +1,27 @@
-"""Photos cut from scans: list, orientation fixes, images."""
+"""Photos cut from scans: list, orientation fixes, metadata edits, images."""
 
 from typing import Annotated, Literal
 
 import pyvips
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import imaging
+from immascan_api import imaging, photo_meta
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db
 from immascan_api.models import Photo
+from immascan_api.photo_meta import BatchIn, MetaIn, MetaOut
 
 router = APIRouter(prefix="/api/photos", tags=["photos"], dependencies=[Depends(require_session)])
 Status = Literal["processing", "review", "ready", "exported"]
 
 
-class PhotoOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class PhotoOut(MetaOut):
     id: str
     scan_id: str
     index: int
@@ -30,6 +30,20 @@ class PhotoOut(BaseModel):
     deskew_deg: float
     status: str
     updated_at: str
+
+
+def out(p: Photo) -> PhotoOut:
+    return PhotoOut(
+        id=p.id,
+        scan_id=p.scan_id,
+        index=p.index,
+        rotation=p.rotation,
+        orientation_unsure=p.orientation_unsure,
+        deskew_deg=p.deskew_deg,
+        status=p.status,
+        updated_at=p.updated_at,
+        **dict(photo_meta.meta_out(p)),
+    )
 
 
 class PhotoPage(BaseModel):
@@ -53,7 +67,7 @@ def list_photos(
     rows = list(db.scalars(stmt))
     page = rows[:limit]
     return PhotoPage(
-        items=[PhotoOut.model_validate(p) for p in page],
+        items=[out(p) for p in page],
         next_cursor=page[-1].id if len(rows) > limit else None,
     )
 
@@ -66,21 +80,38 @@ def _get(db: Session, photo_id: str) -> Photo:
 
 @router.get("/{photo_id}")
 def get_photo(photo_id: str, db: Db) -> PhotoOut:
-    return PhotoOut.model_validate(_get(db, photo_id))
+    return out(_get(db, photo_id))
 
 
-class PhotoPatch(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class PhotoPatch(MetaIn):
+    """Rotation plus the metadata fields; any other field is a 422."""
+
     rotation: Literal[0, 90, 180, 270] | None = None
 
 
 @router.patch("/{photo_id}")
 def patch_photo(photo_id: str, body: PhotoPatch, db: Db) -> PhotoOut:
+    photo_meta.check(db, body)
     photo = _get(db, photo_id)
     if body.rotation is not None:  # the user has decided, so the automatic guess no longer matters
         photo.rotation, photo.orientation_unsure = body.rotation, False
+    photo_meta.apply(photo, body)
     db.commit()
-    return PhotoOut.model_validate(photo)
+    return out(photo)
+
+
+@router.patch("")
+def patch_photos(body: BatchIn, db: Db) -> list[PhotoOut]:
+    """Metadata for several photos at once; all or nothing: one unknown id changes no photo."""
+    photo_meta.check(db, body)
+    ids = list(dict.fromkeys(body.ids))
+    photos = list(db.scalars(select(Photo).where(Photo.id.in_(ids))))
+    if len(photos) != len(ids):
+        raise HTTPException(404, "photo_not_found")
+    for p in photos:
+        photo_meta.apply(p, body)
+    db.commit()
+    return [out(p) for p in photos]
 
 
 @router.get("/{photo_id}/image")

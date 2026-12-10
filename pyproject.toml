@@ -34,6 +34,7 @@ target-version = "py314"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]  # Turkish letters are intended
 
 [tool.mypy]
 strict = true
@@ -44,6 +45,10 @@ explicit_package_bases = true
 [[tool.mypy.overrides]]
 module = "pyvips"
 ignore_missing_imports = true  # no stubs
+
+[[tool.mypy.overrides]]
+module = "immascan_api.tiles"
+disallow_untyped_calls = false  # the pmtiles package has no annotations
 
 [tool.pytest.ini_options]
 testpaths = ["apps/api/tests", "apps/model-runner/tests", "scripts/tests"]

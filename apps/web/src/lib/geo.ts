@@ -1,0 +1,45 @@
+import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
+import {api} from './api';
+
+export type Candidate = {
+  name: string;
+  lat: number;
+  lon: number;
+  source: 'favourite' | 'geonames' | 'nominatim';
+  source_ref: string | null;
+  place_id: string | null;
+};
+export type Favourite = {id: string; name: string; lat: number; lon: number; source: string; source_ref: string | null};
+export type Job = {id: string; status: 'queued' | 'running' | 'done' | 'failed'; error: string | null};
+
+/** `online` adds Nominatim; only ever set it for an explicit search, never while typing. */
+export const useGeocode = (q: string, online: boolean) =>
+  useQuery({
+    queryKey: ['geocode', q, online],
+    queryFn: () => api<{items: Candidate[]; failed: string[]}>(`/geocode?q=${encodeURIComponent(q)}${online ? '&online=true' : ''}`),
+    enabled: q.length >= 2,
+    staleTime: 60_000,
+  });
+
+export const useGeoConfig = () => useQuery({queryKey: ['geoconfig'], queryFn: () => api<{nominatim_url: string | null}>('/geo/config')});
+
+export const useFavourites = () =>
+  useQuery({queryKey: ['places'], queryFn: () => api<{items: Favourite[]}>('/places?limit=200')});
+
+/** Run a mutation, then refetch the queries whose keys start with `invalidate`. */
+export function useApi<V, R = unknown>(fn: (v: V) => Promise<R>, ...invalidate: string[]) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: () => Promise.all(invalidate.map((k) => qc.invalidateQueries({queryKey: [k]}))),
+  });
+}
+
+/** Polls a background job until it is done or failed. */
+export const useJob = (id: string | null) =>
+  useQuery({
+    queryKey: ['job', id],
+    queryFn: () => api<Job>(`/jobs/${id}`),
+    enabled: id !== null,
+    refetchInterval: (q) => (q.state.data && ['done', 'failed'].includes(q.state.data.status) ? false : 1000),
+  });

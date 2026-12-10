@@ -1,0 +1,387 @@
+"""Offline map regions: extract a bbox from a remote PMTiles archive (HTTP range requests) into
+a local archive under `<data>/tiles/`, served with range support for MapLibre.
+
+The extractor reads the source's directories, picks the tiles inside the bbox and copies only
+those. It needs a clustered archive with gzip directories, which is what Protomaps builds are.
+"""
+
+import bisect
+import math
+import tempfile
+import time
+import urllib.request
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import IO, Annotated, Any
+
+from fastapi import APIRouter, Depends
+from fastapi.responses import FileResponse
+from pmtiles.reader import Reader
+from pmtiles.tile import (
+    Compression,
+    Entry,
+    deserialize_directory,
+    deserialize_header,
+    zxy_to_tileid,
+)
+from pmtiles.writer import Writer
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+from starlette.exceptions import HTTPException
+
+from immascan_api import jobs
+from immascan_api.auth import require_session
+from immascan_api.config import Settings
+from immascan_api.db import Db, make_engine, new_id
+from immascan_api.models import GeoPack, Job, Setting, TileRegion
+
+GetBytes = Callable[[int, int], bytes]
+MAX_TILES = 1_000_000  # the writer keeps one entry per tile in memory (Pi)
+GAP = 64 << 10  # tiles closer than this share one range request
+SPAN = 8 << 20  # and one request never reads more than this
+MAX_LAT = 85.0511
+
+Bbox = Annotated[list[float], Field(min_length=4, max_length=4)]
+
+
+# ---- extraction ---------------------------------------------------------------------------
+
+
+def http_source(url: str, version: str) -> GetBytes:
+    def get(offset: int, length: int) -> bytes:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "Range": f"bytes={offset}-{offset + length - 1}",
+                "User-Agent": f"ImmaScan/{version}",
+            },
+        )
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    if r.status != 206:
+                        raise ValueError("range_unsupported")
+                    data: bytes = r.read(length + 1)  # a longer answer is caught below
+                    break
+            except OSError:  # URLError, HTTPError and timeouts
+                if attempt == 2:
+                    raise
+                time.sleep(1 + attempt)
+        if len(data) != length:
+            raise ValueError("short_read")
+        return data
+
+    return get
+
+
+def tile_range(bbox: list[float], z: int) -> tuple[int, int, int, int]:
+    n = 1 << z
+
+    def x(lon: float) -> int:
+        return min(n - 1, max(0, int((lon + 180) / 360 * n)))
+
+    def y(lat: float) -> int:
+        lat = min(MAX_LAT, max(-MAX_LAT, lat))
+        return min(
+            n - 1, max(0, int((1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * n))
+        )
+
+    return x(bbox[0]), x(bbox[2]), y(bbox[3]), y(bbox[1])  # x0, x1, y0 (north), y1 (south)
+
+
+def wanted_ids(bbox: list[float], minzoom: int, maxzoom: int) -> list[int]:
+    ranges = [tile_range(bbox, z) for z in range(minzoom, maxzoom + 1)]
+    if sum((x1 - x0 + 1) * (y1 - y0 + 1) for x0, x1, y0, y1 in ranges) > MAX_TILES:
+        raise ValueError("region_too_large")
+    ids = [
+        zxy_to_tileid(z, x, y)
+        for z, (x0, x1, y0, y1) in zip(range(minzoom, maxzoom + 1), ranges, strict=True)
+        for x in range(x0, x1 + 1)
+        for y in range(y0, y1 + 1)
+    ]
+    ids.sort()
+    return ids
+
+
+def select(get: GetBytes, header: Any, ids: list[int]) -> list[Entry]:
+    """The source's tile entries for `ids` (sorted), one per id that exists in the archive."""
+    out: list[Entry] = []
+
+    def walk(offset: int, length: int, depth: int) -> None:
+        if depth > 3:
+            raise ValueError("bad_archive")
+        entries = deserialize_directory(get(offset, length))
+        for i, e in enumerate(entries):
+            end = entries[i + 1].tile_id if i + 1 < len(entries) else ids[-1] + 1
+            lo = bisect.bisect_left(ids, e.tile_id)
+            if e.run_length == 0:  # pointer to a leaf directory covering [e.tile_id, end)
+                if lo < bisect.bisect_left(ids, end):
+                    walk(header["leaf_directory_offset"] + e.offset, e.length, depth + 1)
+            else:
+                hi = bisect.bisect_left(ids, e.tile_id + e.run_length)
+                out.extend(Entry(t, e.offset, e.length, 1) for t in ids[lo:hi])
+
+    if ids:
+        walk(header["root_offset"], header["root_length"], 0)
+    out.sort(key=lambda e: e.tile_id)
+    return out
+
+
+def open_source(get: GetBytes) -> Any:
+    header = deserialize_header(get(0, 127))
+    if header["internal_compression"] != Compression.GZIP or not header["clustered"]:
+        raise ValueError("unsupported_archive")
+    return header
+
+
+def estimate(get: GetBytes, bbox: list[float], maxzoom: int) -> tuple[int, int]:
+    """Tiles and bytes an extract would copy (like `pmtiles extract --dry-run`)."""
+    header = open_source(get)
+    sel = select(get, header, wanted_ids(bbox, 0, maxzoom))
+    return len(sel), sum({e.offset: e.length for e in sel}.values())
+
+
+def extract(get: GetBytes, dest: Path, bbox: list[float], maxzoom: int) -> None:
+    header = open_source(get)
+    sel = select(get, header, wanted_ids(bbox, 0, maxzoom))
+    if not sel:
+        raise ValueError("region_empty")
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp, dest.open("wb") as f:
+        # the writer buffers tile data in a temp file; keep it on the data volume (/tmp may be RAM)
+        tempfile.tempdir = tmp
+        try:
+            _copy(get, f, header, sel, bbox)
+        finally:
+            tempfile.tempdir = None
+
+
+def _copy(get: GetBytes, f: IO[bytes], header: Any, sel: list[Entry], bbox: list[float]) -> None:
+    base = header["tile_data_offset"]
+    w = Writer(f)
+    i = 0
+    while i < len(sel):  # one range request per run of nearby tiles
+        start = end = sel[i].offset
+        j = i
+        while j < len(sel) and start <= sel[j].offset <= end + GAP:
+            if sel[j].offset + sel[j].length - start > SPAN and j > i:
+                break
+            end = max(end, sel[j].offset + sel[j].length)
+            j += 1
+        chunk = get(base + start, end - start)
+        for e in sel[i:j]:
+            w.write_tile(e.tile_id, chunk[e.offset - start : e.offset - start + e.length])
+        i = j
+    out = dict(header)
+    out.update(
+        min_lon_e7=round(bbox[0] * 1e7), min_lat_e7=round(bbox[1] * 1e7),
+        max_lon_e7=round(bbox[2] * 1e7), max_lat_e7=round(bbox[3] * 1e7),
+        center_lon_e7=round((bbox[0] + bbox[2]) / 2 * 1e7),
+        center_lat_e7=round((bbox[1] + bbox[3]) / 2 * 1e7),
+    )  # fmt: skip
+    w.finalize(out, Reader(get).metadata())
+
+
+def extract_region(payload: dict[str, Any]) -> None:
+    """Job handler: extract into `<data>/tiles/<id>.pmtiles`, then record the region."""
+    settings = Settings.from_env()
+    folder = settings.data / "tiles"
+    folder.mkdir(parents=True, exist_ok=True)
+    rid: str = payload["id"]
+    final = folder / f"{rid}.pmtiles"
+    part = final.with_suffix(".part")
+    try:
+        extract(
+            http_source(payload["source_url"], settings.version),
+            part,
+            payload["bbox"],
+            payload["maxzoom"],
+        )
+        part.replace(final)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+    engine = make_engine(settings.data / "immascan.db")
+    try:
+        with Session(engine) as s, s.begin():
+            s.add(
+                TileRegion(
+                    id=rid,
+                    name=payload["name"],
+                    bbox=payload["bbox"],
+                    path=f"tiles/{rid}.pmtiles",
+                    bytes=final.stat().st_size,
+                )
+            )
+    finally:
+        engine.dispose()
+
+
+jobs.HANDLERS["tile_region"] = extract_region
+
+
+# ---- API ----------------------------------------------------------------------------------
+
+router = APIRouter(tags=["tiles"], dependencies=[Depends(require_session)])
+
+_default: tuple[float, str] | None = None
+
+
+def default_source() -> str:
+    """Latest daily Protomaps build that exists (they drop old ones, so probe back a week).
+
+    shortcut: this and `estimate` do slow outbound work inside the request (up to 7 HEADs; a
+    directory walk), which holds a threadpool worker for a while on a slow link. Fine for one
+    user; upgrade by turning the estimate into a job."""
+    global _default
+    if _default and time.monotonic() - _default[0] < 3600:
+        return _default[1]
+    for days in range(1, 8):
+        day = datetime.now(UTC) - timedelta(days=days)
+        url = f"https://build.protomaps.com/{day:%Y%m%d}.pmtiles"
+        try:
+            req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "ImmaScan"})
+            with urllib.request.urlopen(req, timeout=10):
+                _default = (time.monotonic(), url)
+                return url
+        except OSError:
+            continue
+    raise HTTPException(502, "tile_source_unreachable")
+
+
+class TileConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    online: bool = True  # draw the map from online tiles; off = use a downloaded region
+    source_url: Annotated[str, Field(pattern=r"^https?://\S+$", max_length=300)] | None = None
+
+
+def _config(db: Db) -> TileConfig:
+    row = db.get(Setting, "maps")
+    return TileConfig(**row.value) if row else TileConfig()
+
+
+@router.get("/api/tiles/config")
+def get_config(db: Db) -> TileConfig:
+    return _config(db)
+
+
+@router.put("/api/tiles/config")
+def put_config(body: TileConfig, db: Db) -> TileConfig:
+    db.merge(Setting(key="maps", value=body.model_dump()))
+    db.commit()
+    return body
+
+
+class RegionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    name: str
+    bbox: list[float]
+    bytes: int
+    downloaded_at: str
+
+
+@router.get("/api/tiles/regions")
+def list_regions(db: Db) -> dict[str, list[RegionOut]]:
+    rows = db.query(TileRegion).order_by(TileRegion.id)
+    return {"items": [RegionOut.model_validate(r) for r in rows]}
+
+
+class RegionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    bbox: Bbox  # min lon, min lat, max lon, max lat; no crossing of the antimeridian
+    maxzoom: int = Field(13, ge=0, le=15)
+
+    def check(self) -> None:
+        w, s, e, n = self.bbox
+        if not (-180 <= w < e <= 180 and -MAX_LAT <= s < n <= MAX_LAT):
+            raise HTTPException(422, "invalid_bbox")
+        try:
+            wanted_ids(self.bbox, 0, self.maxzoom)
+        except ValueError:
+            raise HTTPException(422, "region_too_large") from None
+
+
+class RegionCreate(RegionIn):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class Estimate(BaseModel):
+    tiles: int
+    bytes: int
+
+
+def _source(db: Db) -> str:
+    return _config(db).source_url or default_source()
+
+
+@router.post("/api/tiles/estimate")
+def estimate_region(body: RegionIn, db: Db) -> Estimate:
+    body.check()
+    source = _source(db)
+    try:
+        tiles, size = estimate(
+            http_source(source, Settings.from_env().version), body.bbox, body.maxzoom
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e) if str(e) in CODES else "tile_source_invalid") from None
+    except OSError:
+        raise HTTPException(502, "tile_source_unreachable") from None
+    return Estimate(tiles=tiles, bytes=size)
+
+
+CODES = {"unsupported_archive", "region_empty", "region_too_large"}  # the rest: invalid
+
+
+@router.post("/api/tiles/regions", status_code=202)
+def create_region(body: RegionCreate, db: Db) -> jobs.JobOut:
+    body.check()
+    job = Job(
+        kind="tile_region",
+        payload={
+            "id": new_id(),
+            "name": body.name,
+            "bbox": body.bbox,
+            "maxzoom": body.maxzoom,
+            "source_url": _source(db),
+        },
+    )
+    db.add(job)
+    db.commit()
+    return jobs.JobOut.model_validate(job)
+
+
+def _region(db: Db, rid: str) -> TileRegion:
+    if (r := db.get(TileRegion, rid)) is None:
+        raise HTTPException(404, "region_not_found")
+    return r
+
+
+@router.delete("/api/tiles/regions/{rid}", status_code=204)
+def delete_region(rid: str, db: Db) -> None:
+    r = _region(db, rid)
+    path = Settings.from_env().data / r.path
+    db.delete(r)
+    db.commit()
+    path.unlink(missing_ok=True)
+
+
+@router.get("/tiles/{rid}.pmtiles")
+def serve_region(rid: str, db: Db) -> FileResponse:
+    """FileResponse answers HTTP Range requests, which the PMTiles client relies on."""
+    path = Settings.from_env().data / _region(db, rid).path
+    return FileResponse(path, media_type="application/octet-stream")
+
+
+@router.get("/api/geo/packs/{pack}/bbox")
+def pack_bbox(pack: str, db: Db) -> Bbox:
+    """Bounding box of an installed pack, to start a region from a country. Overseas
+    territories stretch it (France, USA); the user can edit the numbers."""
+    if db.get(GeoPack, pack) is None:
+        raise HTTPException(404, "pack_not_found")
+    r = db.execute(
+        text("SELECT min(lon), min(lat), max(lon), max(lat) FROM geo_names WHERE pack = :p"),
+        {"p": pack},
+    ).one()
+    return [float(v) for v in r]

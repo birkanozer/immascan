@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx2 as httpx
 import pytest
 import smbprotocol.exceptions
+from conftest import write_jpeg
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -55,7 +56,7 @@ def add_photo(client: TestClient, data: Path, **kw: object) -> str:
         s.add(scan)
         s.flush()
         (data / "r").mkdir(exist_ok=True)
-        (data / "r" / "p.jpg").write_bytes(b"\xff\xd8jpeg-bytes" * 100)
+        write_jpeg(data / "r" / "p.jpg")
         (data / "r" / "m.tif").write_bytes(b"II*\x00master" * 100)
         photo = Photo(
             scan_id=scan.id,
@@ -186,7 +187,7 @@ def test_failed_export_is_retried_by_the_job(
         photo = s.get(Photo, pid)
         assert photo is not None and photo.status == "ready"  # never marked exported
         payload = s.get(Job, job).payload  # type: ignore[union-attr]
-    (data_dir / "r" / "p.jpg").write_bytes(b"\xff\xd8jpeg")
+    write_jpeg(data_dir / "r" / "p.jpg")
     run_export(payload)
     with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
         e = s.query(Export).one()
@@ -593,7 +594,7 @@ def test_candidates_list_ready_before_exported(
 # --- review round 2 ------------------------------------------------------------------------
 
 
-def test_strip_faces_is_rejected_until_the_metadata_writer_exists(
+def test_strip_faces_is_rejected_until_faces_exist(
     app_client: TestClient, data_dir: Path, root: Path
 ) -> None:
     pid = add_photo(app_client, data_dir)

@@ -10,11 +10,6 @@
 - [ ] t02 colour restoration (classical) with golden tests
 - [ ] t03 dust mask + Telea + MI-GAN, mask editor
 - [ ] t04 duplicate check (pHash/dHash, export hashes)
-### m04-metadata — dates, places, maps, descriptions written to EXIF/XMP · status: planned · est. ~4 h
-- [ ] t01 fuzzy dates + description + batch edit
-- [ ] t02 GeoNames packs + FTS geocoder, Nominatim provider, favourites
-- [ ] t03 map picker (online tiles + PMTiles region download)
-- [ ] t04 exiftool writer + round-trip tests
 ### m05-faces — name people across photos with life stages · status: planned · est. 4-5 h
 - [ ] t01 detection + sample crops + embeddings (model_id)
 - [ ] t02 people, stages, suggestions API + UI
@@ -33,9 +28,12 @@
 
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
+- [ ] Intermittent PytestUnhandledThreadExceptionWarning from the in-process SFTP test server thread in test_export.py (trivial)
 - [ ] Leak guard in the gate for the public repo (gitleaks + personal string lists, oafe `tools/leak_scan.py` pattern) (patch)
 
 ## Later
+- Lossless master exports (`include_master`) carry no metadata yet (TIFF tagging via exiftool).
+- Offline map labels (PMTiles extracts have no label layer/fonts yet); reverse geocoding of a map pin.
 - Measure split/orient/render timings and memory on a Raspberry Pi 5 (NFR-3); x86 reference: 2.6 s, 490 MB peak for a 300 dpi page with 2 prints.
 - Export: pre-provisioned target secrets via `*_FILE` env; SFTP key authentication; target edit form; verification against real SMB, FTPS (vsftpd/ProFTPD) and Immich servers.
 - Read printed date/place text on photo borders (OCR) to pre-fill metadata.

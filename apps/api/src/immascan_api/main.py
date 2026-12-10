@@ -16,13 +16,16 @@ from immascan_api import (
     auth,
     cleanup,
     exports,
+    geo,
     imports,
     jobs,
     photos,
+    places,
     scanners,
     scans,
     split,
     support,
+    tiles,
 )
 from immascan_api.config import Settings
 from immascan_api.db import make_engine, migrate
@@ -99,6 +102,9 @@ def create_app() -> FastAPI:
     app.include_router(support.router)
     app.include_router(split.router)
     app.include_router(photos.router)
+    app.include_router(places.router)
+    app.include_router(geo.router)
+    app.include_router(tiles.router)
 
     @app.exception_handler(HTTPException)
     async def http_problem(_: Request, exc: HTTPException) -> JSONResponse:

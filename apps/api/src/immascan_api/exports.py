@@ -5,6 +5,7 @@ import re
 import shutil
 import string
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -15,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import auth, imaging, jobs, vault
+from immascan_api import auth, imaging, jobs, metadata, vault
 from immascan_api.cleanup import after_export, setting
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, now
@@ -182,14 +183,24 @@ def filename(template: str, p: Photo) -> str:
     return slug(name)[:120]
 
 
-def export_file(data: Path, photo: Photo, quality: int | None, db_quality: int, tmp: Path) -> Path:
-    """The JPEG to upload. m04's metadata writer plugs in here. A render.jpg is copied unless a
-    quality is asked for; otherwise `imaging.render` (master + rotation) is encoded."""
-    out = tmp / "export.jpg"
+def export_file(
+    data: Path,
+    photo: Photo,
+    quality: int | None,
+    db_quality: int,
+    tmp: Path,
+    faces: Sequence[metadata.Face] = (),
+) -> Path:
+    """The JPEG to upload, with the photo's date, place, description and keywords written in.
+    A render.jpg is copied unless a quality is asked for; otherwise `imaging.render` (master +
+    rotation) is encoded. `faces` stays empty until m05 supplies named faces."""
+    plain = tmp / "plain.jpg"
     if photo.render_path and quality is None:  # a render is already a rotated JPEG
-        shutil.copyfile(data / photo.render_path, out)
+        shutil.copyfile(data / photo.render_path, plain)
     else:  # carries the rotation; a master is never rotated itself
-        imaging.render(data, photo).write_to_file(str(out), Q=quality or db_quality)
+        imaging.render(data, photo).write_to_file(str(plain), Q=quality or db_quality)
+    out = tmp / "export.jpg"
+    metadata.write(plain, out, photo, faces, version=Settings.from_env().version)
     return out
 
 
@@ -259,6 +270,8 @@ def _send(db: Session, data: Path, key: bytes, rows: list[Export], options: dict
                     _send_one(db, data, transport, e, options, template, db_quality)
                 except Exception as ex:
                     code = str(ex) if isinstance(ex, TransportError) else "upload_failed"
+                    if isinstance(ex, metadata.MetadataError):
+                        code = "metadata_failed"
                     log.warning("export %s failed: %s", e.id, code)
                     _fail(db, e, code)
                     failed += 1
@@ -416,7 +429,7 @@ class Options(BaseModel):
     model_config = ConfigDict(extra="forbid")
     jpeg_quality: int | None = Field(default=None, ge=1, le=100)
     include_master: bool = False
-    # `strip_faces` returns with m04's metadata writer; until then it is rejected (extra=forbid)
+    # `strip_faces` arrives with m05 (named faces); until then it is rejected (extra=forbid)
 
 
 class ExportIn(BaseModel):

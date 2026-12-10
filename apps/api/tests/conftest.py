@@ -1,12 +1,21 @@
+import os
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import immascan_api.db
 import pytest
+import pyvips
 from fastapi.testclient import TestClient
 from immascan_api.main import create_app
 from sqlalchemy import URL, create_engine
+
+# Exports run exiftool. Without a system one, use the copy scripts/dev_exiftool.sh extracts.
+_EXIFTOOL = Path.home() / ".cache" / "immascan" / "exiftool"
+if shutil.which("exiftool") is None and (_EXIFTOOL / "exiftool").exists():
+    os.environ["PATH"] = f"{_EXIFTOOL}{os.pathsep}{os.environ['PATH']}"
+    os.environ["PERL5LIB"] = str(_EXIFTOOL)
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +33,11 @@ def data_dir(
     monkeypatch.setattr(immascan_api.db, "create_engine", guarded)
     monkeypatch.setenv("IMMASCAN_DATA", str(tmp_path / "data"))
     return tmp_path / "data"
+
+
+def write_jpeg(path: Path) -> None:
+    """A real (tiny) JPEG: exports run exiftool over it, which refuses stand-in bytes."""
+    pyvips.Image.black(8, 8).write_to_file(str(path))
 
 
 CSRF = {"X-ImmaScan": "1"}
