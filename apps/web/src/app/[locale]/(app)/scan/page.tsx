@@ -48,8 +48,10 @@ export default function Page() {
         <small>{t('scan.colourHelp')}</small>
       </p>
       <Resumed />
-      <ScannerPanel colour={colour} />
-      <ImportPanel colour={colour} />
+      <div className="cols">
+        <ScannerPanel colour={colour} />
+        <ImportPanel colour={colour} />
+      </div>
       <RecentScans />
     </>
   );

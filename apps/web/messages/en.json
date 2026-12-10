@@ -381,6 +381,7 @@
   },
   "settings": {
     "title": "Settings",
+    "general": "General",
     "maps": {
       "title": "Maps",
       "online": "Online map",
@@ -481,7 +482,7 @@
     "delete": "Delete person",
     "deleteSample": "Delete sample",
     "confirmDelete": "Delete {name} with all their face samples, crops and recognition data? This cannot be undone. Their faces on photos still in ImmaScan are found again, unnamed.",
-    "sampleCount": "{count} samples",
+    "sampleCount": "{count, plural, one {# sample} other {# samples}}",
     "sampleLabel": "Face sample, {stage}",
     "stage": "Stage",
     "person": "Person"

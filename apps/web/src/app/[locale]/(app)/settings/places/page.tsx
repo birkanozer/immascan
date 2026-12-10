@@ -1,6 +1,7 @@
 'use client';
 import {useLocale, useTranslations} from 'next-intl';
 import {useEffect, useState} from 'react';
+import {SettingsNav} from '@/components/settings-nav';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {type Favourite, type Job, useApi, useFavourites, useGeoConfig, useJob} from '@/lib/geo';
@@ -151,6 +152,7 @@ export default function Page() {
   const t = useTranslations('settings.places');
   return (
     <>
+      <SettingsNav />
       <h1>{t('title')}</h1>
       <Favourites />
       <GeoPacks />

@@ -381,6 +381,7 @@
   },
   "settings": {
     "title": "Ayarlar",
+    "general": "Genel",
     "maps": {
       "title": "Haritalar",
       "online": "Çevrimiçi harita",

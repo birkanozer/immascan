@@ -158,7 +158,7 @@ function Split() {
         {working && <span aria-live="polite">{t('split.working')}</span>}
         <button
           type="button"
-          className="btn"
+          className="btn primary"
           disabled={working}
           onClick={() =>
             job(`/scans/${scan}/rects`, 'PUT', {rects: boxes.map(({key: _, ...b}) => b)}, () => router.push('/review'))

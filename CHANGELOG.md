@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.1.1] - 2026-12-10
+
+### Changed
+
+- Light theme uses the brand palette: paper background, ink text and indigo links. Every filled button is a primary action in carnelian with ink text, in both themes and PrimeReact's included (brand guide); before, there were rust, indigo and violet filled buttons. Other buttons are outlined, and destructive ones stay red. Carnelian also marks focus rings, active tabs and split/face boxes. Dark dialogs use indigo surfaces. Checkboxes, radios and sliders follow the theme.
+- PrimeReact buttons share the plain buttons' font, weight and padding. "Test connection" on an export target is outlined, so it no longer competes with Save target. "Accept → Review" on Split is the primary action.
+- Login and setup show the ImmaScan logo, with the language switch at the top right. EN/TR is a joined toggle, and pressed toggles get a tint as well as the underline.
+- Review: the photo is the hero. It is sized to the window height and centred in the free width, and it stays in view while one side panel (Faces, colour, dust, date, place, description, Ready) scrolls. To review / Ready, Previous / Next, the position and rotate share one toolbar above the photo; before, Previous / Next were below the fold at 1440×900. The map button reads "Pick on map".
+- Content screens (Scan, People, Export, Jobs, Settings) use one centred column of at most 60rem, with each section in a card. Scanner and Import sit side by side, as do Targets and Photos to export. Tables fill the column.
+- Settings has tabs (General, Places, Maps, Platform support) on every settings page, replacing the bullet list and the back links.
+
+### Fixed
+
+- Forms outside login and setup no longer sit centred mid-page (Add target, map region, Nominatim). Inline forms (add person, edit person, new person in the face panel) stay on one row instead of wrapping.
+- Selects and text fields stop at a readable width instead of spanning the whole window. Checkbox and radio labels sit beside their box (online map tiles, model choice), and long help text wraps at a readable line length.
+- Review: the photo column no longer leaves a wide gap before the Faces panel, and the empty space under the date field is gone. Multi-line notes (the map tiles notice, "No date yet") get a box instead of a squashed pill.
+- Native inputs in the light theme have the same soft border as in the dark theme instead of the browser's black one. PrimeReact inputs and buttons show a single focus ring. The delete confirmation dialog is no wider than 32rem.
+- "1 samples" now reads "1 sample" on a person's page.
+
 ## [v1.1.0] - 2026-12-10
 
 ### Added

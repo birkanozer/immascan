@@ -9,7 +9,7 @@ export function LocaleSwitch() {
   const router = useRouter();
   const pathname = usePathname();
   return (
-    <div role="group" aria-label={t('language')}>
+    <div className="locale-switch" role="group" aria-label={t('language')}>
       {locales.map((l) => (
         <button
           key={l}

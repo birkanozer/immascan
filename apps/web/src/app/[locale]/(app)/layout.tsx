@@ -20,6 +20,7 @@ export default function AppLayout({children}: {children: React.ReactNode}) {
   const passwordSet = setup.data?.password_set;
   const session = useSession(passwordSet === true);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  const wide = pathname.startsWith('/review') || pathname.startsWith('/split'); // photo screens use the full width
   const unauthorized = session.error instanceof ApiError && session.error.status === 401;
 
   useEffect(() => {
@@ -73,7 +74,7 @@ export default function AppLayout({children}: {children: React.ReactNode}) {
         </button>
       </header>
       {logoutError && <p role="alert">{t(errorKey(logoutError))}</p>}
-      <main>{children}</main>
+      <main className={wide ? 'wide' : undefined}>{children}</main>
     </>
   );
 }

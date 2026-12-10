@@ -1,7 +1,7 @@
 'use client';
 import {useQuery} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
-import {Link} from '@/i18n/navigation';
+import {SettingsNav} from '@/components/settings-nav';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import type {Platform} from '@/lib/scan';
@@ -14,9 +14,7 @@ export default function Page() {
 
   return (
     <>
-      <p>
-        <Link href="/settings">{t('nav.settings')}</Link>
-      </p>
+      <SettingsNav />
       <h1>{t('platform.title')}</h1>
       {platform.isError && <p role="alert">{t(errorKey(errorCode(platform.error)))}</p>}
       {platform.isPending && <p aria-busy="true">{t('app.loading')}</p>}

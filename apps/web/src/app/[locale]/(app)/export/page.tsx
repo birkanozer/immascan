@@ -8,8 +8,10 @@ export default function Page() {
   return (
     <>
       <h1>{useTranslations('export')('title')}</h1>
-      <ExportTargets />
-      <ExportSend />
+      <div className="cols">
+        <ExportTargets />
+        <ExportSend />
+      </div>
       <CleanupSettings />
     </>
   );

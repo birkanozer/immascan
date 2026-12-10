@@ -46,6 +46,7 @@ function TargetRow({target}: {target: Target}) {
       <Button
         type="button"
         size="small"
+        outlined
         label={t('export.test')}
         aria-label={`${t('export.test')}: ${target.name}`}
         loading={test.isPending}

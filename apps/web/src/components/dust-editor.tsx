@@ -1,6 +1,7 @@
 'use client';
 import {useTranslations} from 'next-intl';
 import {useEffect, useRef, useState} from 'react';
+import {keepRatio} from '@/components/compare';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {canvasPoint, moveCursor, toMask, toOverlay} from '@/lib/mask';
@@ -140,7 +141,7 @@ export function DustEditor({
     <figure className="compare-wrap">
       <div className="compare dust-editor">
         {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
-        <img src={image} alt={t('original')} />
+        <img src={image} alt={t('original')} onLoad={keepRatio} />
         {!held && split < 100 && (
           /* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */
           <img src={after} alt={tc('after')} className="dust-after" style={{clipPath: `inset(0 0 0 ${split}%)`}} />

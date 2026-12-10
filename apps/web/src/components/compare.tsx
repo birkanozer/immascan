@@ -5,6 +5,12 @@ import {useEffect, useState} from 'react';
 /** Before/after view: drag the split (or use the arrow keys on it); hold `\` or the button
  * to see the whole original. Both images must have the same aspect ratio. `children` are laid
  * over the photo (face boxes). */
+/** Lets CSS size the photo to the window: the figure gets the image's aspect ratio as `--ar`. */
+export const keepRatio = (e: React.SyntheticEvent<HTMLImageElement>) => {
+  const img = e.currentTarget;
+  img.closest('figure')?.style.setProperty('--ar', String(img.naturalWidth / img.naturalHeight));
+};
+
 export function Compare({
   before,
   after,
@@ -41,7 +47,7 @@ export function Compare({
     <figure className="compare-wrap">
       <div className="compare">
         {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
-        <img src={before} alt={label} />
+        <img src={before} alt={label} onLoad={keepRatio} />
         {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
         <img src={after} alt={t('after')} style={{clipPath: `inset(0 0 0 ${split}%)`}} />
         <span className="compare-line" style={{left: `${split}%`}} aria-hidden="true" />

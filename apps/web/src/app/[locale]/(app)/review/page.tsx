@@ -157,8 +157,15 @@ export default function Review() {
   return (
     <section>
       <h1>{t('review.title')}</h1>
-      {views}
       <div className="toolbar">
+        {views}
+        <button type="button" className="btn" disabled={i === 0 || !!editing} onClick={() => setAt(i - 1)}>
+          ◀ {t('review.prev')}
+        </button>
+        <span aria-live="polite">{t('review.position', {n: i + 1, total: items.length})}</span>
+        <button type="button" className="btn" disabled={i === items.length - 1 || !!editing} onClick={() => setAt(i + 1)}>
+          {t('review.next')} ▶
+        </button>
         <button type="button" className="btn" onClick={() => rotate(-90)} aria-label={t('review.rotateLeft')}>
           ⟲
         </button>
@@ -212,17 +219,9 @@ export default function Review() {
           </button>
         </aside>
       </div>
-      <div className="toolbar">
-        <button type="button" className="btn" disabled={i === 0 || !!editing} onClick={() => setAt(i - 1)}>
-          ◀ {t('review.prev')}
-        </button>
-        <span aria-live="polite">{t('review.position', {n: i + 1, total: items.length})}</span>
-        <button type="button" className="btn" disabled={i === items.length - 1 || !!editing} onClick={() => setAt(i + 1)}>
-          {t('review.next')} ▶
-        </button>
-        <span className="spacer" />
+      <p>
         <small>{t('review.hint')}</small>
-      </div>
+      </p>
       <details>
         <summary>{t('review.batch')}</summary>
         <ul className="picker">

@@ -3,6 +3,7 @@ import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {useLocale, useTranslations} from 'next-intl';
 import {useEffect, useState} from 'react';
 import {MapView} from '@/components/map-view';
+import {SettingsNav} from '@/components/settings-nav';
 import {api} from '@/lib/api';
 import {countryList, nameAfterPick} from '@/lib/countries';
 import {errorCode, errorKey} from '@/lib/errors';
@@ -203,6 +204,7 @@ export default function Page() {
   const t = useTranslations('settings.maps');
   return (
     <>
+      <SettingsNav />
       <h1>{t('title')}</h1>
       <Online />
       <Regions />

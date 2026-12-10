@@ -42,8 +42,8 @@ export function PlaceField({value, onChange}: {value: PhotoPlace | null; onChang
   };
 
   const mapButton = (
-    <button type="button" className="btn" aria-pressed={map} aria-label={t('map')} onClick={() => setMap(!map)}>
-      🗺
+    <button type="button" className="btn" aria-pressed={map} onClick={() => setMap(!map)}>
+      <span aria-hidden="true">🗺</span> {t('map')}
     </button>
   );
   return (
