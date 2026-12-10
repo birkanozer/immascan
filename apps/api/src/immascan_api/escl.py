@@ -5,23 +5,20 @@ log URLs here: they hold the device address.
 """
 
 import contextlib
-import ipaddress
 import re
-import socket
 import ssl
 import time
-from collections.abc import Iterator
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 from xml.etree.ElementTree import Element  # type only; parsing goes through defusedxml
 
 import defusedxml
 import defusedxml.ElementTree as ET
 import httpx2
 
+from immascan_api import outbound
 from immascan_api.jobs import JobError
+from immascan_api.outbound import Device
 
 BUSY_SECONDS = 60  # a busy device answers 503 until its previous job is finished
 MAX_CAPS_BYTES = 1_000_000
@@ -33,66 +30,12 @@ MODES = {"color": "RGB24", "gray": "Grayscale8", "lineart": "BlackAndWhite1"}
 FORMAT_ORDER = ("image/png", "image/tiff", "image/jpeg")  # lossless first
 EXT = {"image/png": ".png", "image/tiff": ".tif", "image/jpeg": ".jpg"}
 _sleep = time.sleep  # tests replace it
-# SSRF guard: a scanner lives on the LAN. No loopback, link-local (cloud metadata), unspecified,
-# multicast or public address.
-LAN = [
-    ipaddress.ip_network(n)
-    for n in (
-        "10.0.0.0/8",  # leak-scan: allow
-        "172.16.0.0/12",  # leak-scan: allow
-        "192.168.0.0/16",  # leak-scan: allow
-        "fc00::/7",
-    )
-]
-
-
-def _resolve(host: str) -> list[str]:
-    try:
-        return [str(i[4][0]) for i in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
-    except OSError as e:
-        raise JobError("scanner_unreachable") from e
-
-
-def _where(u: httpx2.URL) -> tuple[str, str, int | None]:
-    return u.scheme, u.host, u.port  # a default port is None on both sides
-
-
-@dataclass(frozen=True)
-class Device:
-    """A scanner pinned to the address that passed the LAN check. Every request of one sequence
-    connects to `base` (the IP), so DNS cannot change the target between check and use; the
-    original name travels in the Host header and, for TLS, as SNI/certificate name."""
-
-    base: str  # scheme://ip[:port]/prefix/eSCL
-    origin: str  # scheme://ip[:port]
-    host: str
-    netloc: str
-
-    def request(self, client: httpx2.Client, method: str, url: str, **kw: Any) -> httpx2.Request:
-        """Only the pinned scheme, address and port may be requested, whatever built `url`."""
-        want, got = httpx2.URL(self.origin), httpx2.URL(url)
-        if _where(got) != _where(want):
-            raise JobError("scanner_unsupported")
-        kw["headers"] = {"Host": self.netloc} | kw.get("headers", {})
-        return client.build_request(method, url, extensions={"sni_hostname": self.host}, **kw)
+CODES = outbound.Codes("invalid_scanner_url", "scanner_unreachable", "scanner_unsupported")
 
 
 def pin(url: str) -> Device:
     """Resolve the host once; every address must be a LAN address (else `invalid_scanner_url`)."""
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    addrs = _resolve(host)
-    for addr in addrs:
-        ip = ipaddress.ip_address(addr.split("%")[0])
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
-        if not any(ip in n for n in LAN):
-            raise JobError("invalid_scanner_url")
-    ip_host = addrs[0].split("%")[0]
-    ip_host = f"[{ip_host}]" if ":" in ip_host else ip_host
-    netloc = f"{ip_host}:{parts.port}" if parts.port else ip_host
-    origin = f"{parts.scheme}://{netloc}"
-    return Device(origin + parts.path, origin, host, parts.netloc.rpartition("@")[2])
+    return outbound.pin(url, lan=True, codes=CODES)
 
 
 JOB_ID = re.compile(r"/ScanJobs/([A-Za-z0-9._~-]+)/?")
@@ -142,11 +85,7 @@ def _send(client: httpx2.Client, dev: Device, method: str, url: str, **kw: Any) 
         waited, delay = waited + delay, min(delay * 2, 10)
 
 
-def _client(verify: bool, timeout: float = 30) -> httpx2.Client:
-    # per-device opt-in: `verify` is False only for a scanner the user accepted as self-signed
-    return httpx2.Client(
-        verify=verify, timeout=httpx2.Timeout(timeout, connect=10), follow_redirects=False
-    )
+_client = outbound.client
 
 
 def _text(el: Element, path: str) -> str | None:
@@ -168,7 +107,7 @@ def _capabilities(dev: Device, verify: bool) -> dict[str, Any]:
             body = bytearray()
             deadline = time.monotonic() + CAPS_SECONDS
             try:  # never buffer more than the cap, nor wait longer than the deadline
-                for chunk in _chunks(
+                for chunk in outbound.chunks(
                     r, deadline, MAX_CAPS_BYTES, "scanner_unsupported", "scanner_unreachable"
                 ):
                     body += chunk
@@ -278,23 +217,6 @@ def max_scan_bytes(caps: dict[str, Any], dpi: int) -> int:
     return int(px * 3 * 1.1) + 1024 * 1024
 
 
-def _chunks(
-    r: httpx2.Response,
-    deadline: float,
-    limit: int,
-    too_large: str = "scan_too_large",
-    late: str = "scan_failed",
-) -> Iterator[bytes]:
-    total = 0
-    for chunk in r.iter_bytes(65536):
-        total += len(chunk)
-        if total > limit:
-            raise JobError(too_large)
-        if time.monotonic() > deadline:
-            raise JobError(late)
-        yield chunk
-
-
 def scan(url: str, verify: bool, dpi: int, mode: str, out_path: Path) -> Path:
     """Scan the whole platen. `out_path` is the target without extension; the extension follows
     the format the device delivers. Bytes are stored exactly as received."""
@@ -333,7 +255,9 @@ def scan(url: str, verify: bool, dpi: int, mode: str, out_path: Path) -> Path:
                     raise JobError("scan_failed")
                 ctype = r.headers.get("Content-Type", fmt).split(";")[0].strip()
                 with tmp.open("wb") as f:
-                    for chunk in _chunks(r, deadline, max_scan_bytes(caps, dpi)):
+                    for chunk in outbound.chunks(
+                        r, deadline, max_scan_bytes(caps, dpi), "scan_too_large", "scan_failed"
+                    ):
                         f.write(chunk)
             path = out_path.with_suffix(EXT.get(ctype, EXT[fmt]))
             tmp.replace(path)

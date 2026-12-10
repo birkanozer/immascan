@@ -1,3 +1,4 @@
+import gzip
 import http.server
 import io
 import re
@@ -5,11 +6,21 @@ import threading
 from collections.abc import Iterator
 from pathlib import Path
 
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from immascan_api import tiles
+from immascan_api import outbound, tiles
+from immascan_api.db import new_id
+from immascan_api.jobs import JobError
+from immascan_api.models import Setting
 from pmtiles.reader import MemorySource, Reader
-from pmtiles.tile import Compression, TileType, tileid_to_zxy, zxy_to_tileid
+from pmtiles.tile import (
+    Compression,
+    MagicNumberNotFound,
+    TileType,
+    tileid_to_zxy,
+    zxy_to_tileid,
+)
 from pmtiles.writer import Writer
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
@@ -40,9 +51,15 @@ def make_archive(maxzoom: int = MAXZ) -> bytes:
 
 class RangeHandler(http.server.BaseHTTPRequestHandler):
     blob = b""
+    redirect: str | None = None  # answer every request with a redirect to this URL
     honour = True  # False: answer every request with the whole file, like a server without ranges
 
     def do_GET(self) -> None:
+        if RangeHandler.redirect:
+            self.send_response(302)
+            self.send_header("Location", RangeHandler.redirect)
+            self.end_headers()
+            return
         m = re.match(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
         if not m or not RangeHandler.honour:
             self.send_response(200)
@@ -64,7 +81,10 @@ def archive() -> bytes:
 
 
 @pytest.fixture
-def source(archive: bytes) -> Iterator[str]:
+def source(archive: bytes, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """A local range server. Loopback is blocked for real; this process (not the job workers)
+    lets it through."""
+    monkeypatch.setattr(outbound, "_blocked", lambda ip: False)
     RangeHandler.blob, RangeHandler.honour = archive, True
     server = http.server.HTTPServer(("127.0.0.1", 0), RangeHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -159,9 +179,10 @@ def test_region_lifecycle_and_range_serving(
     est = app_client.post("/api/tiles/estimate", json={"bbox": BBOX, "maxzoom": MAXZ}).json()
     assert est["tiles"] == 7 and est["bytes"] > 0
 
-    r = app_client.post("/api/tiles/regions", json=region_body())
-    assert r.status_code == 202
-    wait_for(app_client, r.json()["id"], "done")
+    # the job worker is another process, where loopback stays blocked: run the handler here
+    tiles.extract_region(
+        {"id": new_id(), "name": "Bursa", "bbox": BBOX, "maxzoom": MAXZ, "source_url": source}
+    )
     [region] = app_client.get("/api/tiles/regions").json()["items"]
     assert region["name"] == "Bursa" and region["bbox"] == BBOX
     assert region["bytes"] == (data_dir / "tiles" / f"{region['id']}.pmtiles").stat().st_size
@@ -181,10 +202,109 @@ def test_region_lifecycle_and_range_serving(
 def test_failed_extract_leaves_nothing(app_client: TestClient, source: str, data_dir: Path) -> None:
     app_client.put("/api/tiles/config", json={"source_url": source})
     RangeHandler.blob = b"not a pmtiles archive" * 20
-    r = app_client.post("/api/tiles/regions", json=region_body())
-    wait_for(app_client, r.json()["id"], "failed")
+    with pytest.raises(MagicNumberNotFound):
+        tiles.extract_region(
+            {"id": new_id(), "name": "x", "bbox": BBOX, "maxzoom": MAXZ, "source_url": source}
+        )
     assert app_client.get("/api/tiles/regions").json() == {"items": []}
     assert not list((data_dir / "tiles").glob("*.part"))
+
+
+def test_a_loopback_source_is_refused_when_saved_estimated_and_extracted(
+    app_client: TestClient, source: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.undo()  # `source` let loopback through for this process: put the guard back
+    r = app_client.put("/api/tiles/config", json={"source_url": source})
+    assert (r.status_code, r.json()["detail"]) == (422, "tile_source_invalid")
+    for bad in ("http://169.254.169.254/x.pmtiles", "http://[::1]/x.pmtiles"):  # leak-scan: allow
+        assert app_client.put("/api/tiles/config", json={"source_url": bad}).status_code == 422
+    # a setting stored before the check existed is caught on use
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    with Session(engine) as s, s.begin():
+        s.merge(Setting(key="maps", value={"online": False, "source_url": source}))
+    est = app_client.post("/api/tiles/estimate", json={"bbox": BBOX, "maxzoom": MAXZ})
+    assert (est.status_code, est.json()["detail"]) == (422, "tile_source_invalid")
+    r = app_client.post("/api/tiles/regions", json=region_body())
+    done = wait_for(app_client, r.json()["id"], "failed")
+    assert done["error"] == "tile_source_invalid"
+
+
+def test_source_redirects_are_not_followed(source: str) -> None:
+    RangeHandler.redirect = "http://169.254.169.254/x"  # leak-scan: allow
+    try:
+        with pytest.raises(JobError, match="tile_source_invalid"):
+            tiles.http_source(source, "test")(0, 7)
+    finally:
+        RangeHandler.redirect = None
+
+
+def set_header(archive: bytes, **fields: int) -> bytes:
+    """The archive with header fields changed: little-endian u64 at their PMTiles offsets."""
+    at = {"root_length": 16, "metadata_length": 32, "leaf_directory_length": 48}
+    out = bytearray(archive)
+    for k, v in fields.items():
+        out[at[k] : at[k] + 8] = v.to_bytes(8, "little")
+    return bytes(out)
+
+
+@pytest.mark.parametrize("field", ["root_length", "metadata_length", "leaf_directory_length"])
+def test_oversized_header_lengths_are_refused(archive: bytes, field: str) -> None:
+    got: list[tuple[int, int]] = []
+
+    def get(offset: int, length: int) -> bytes:
+        got.append((offset, length))
+        return bytes(
+            MemorySource(set_header(archive, **{field: tiles.MAX_DIR + 1}))(offset, length)
+        )
+
+    with pytest.raises(ValueError, match="archive_too_large"):
+        tiles.estimate(get, BBOX, 2)
+    assert got == [(0, 127)]  # nothing else was read
+
+
+def test_a_read_longer_than_a_directory_is_refused(source: str) -> None:
+    with pytest.raises(ValueError, match="archive_too_large"):
+        tiles.http_source(source, "test")(0, tiles.MAX_DIR + 1)
+
+
+def test_oversized_tile_entry_is_refused() -> None:
+    out = io.BytesIO()
+    w = Writer(out)
+    w.write_tile(0, b"x" * (tiles.SPAN + 1))
+    header = {
+        "version": 3, "tile_type": TileType.MVT, "tile_compression": Compression.NONE,
+        "min_lon_e7": -1800000000, "min_lat_e7": -850000000, "max_lon_e7": 1800000000,
+        "max_lat_e7": 850000000, "center_zoom": 0, "center_lon_e7": 0, "center_lat_e7": 0,
+    }  # fmt: skip
+    w.finalize(header, {})
+    with pytest.raises(ValueError, match="archive_too_large"):
+        tiles.estimate(MemorySource(out.getvalue()), BBOX, 0)
+
+
+def test_a_gzip_bomb_directory_or_metadata_is_refused() -> None:
+    bomb = gzip.compress(bytes(tiles.MAX_INFLATED + 1), 9)
+    assert len(bomb) < 1 << 20  # small on the wire, huge inflated
+    with pytest.raises(ValueError, match="archive_too_large"):
+        tiles.gunzip(bomb)
+    with pytest.raises(ValueError, match="archive_too_large"):
+        tiles.select(lambda o, n: bomb, {"root_offset": 0, "root_length": len(bomb)}, [1])
+    assert tiles.gunzip(gzip.compress(b"ok")) == b"ok"
+    for broken in (b"not gzip", gzip.compress(b"x" * 100)[:-9]):
+        with pytest.raises(ValueError, match="bad_archive"):
+            tiles.gunzip(broken)
+
+
+def test_a_body_longer_than_requested_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(outbound, "_resolve", lambda host: ["93.184.216.34"])  # leak-scan: allow
+    monkeypatch.setattr(
+        outbound,
+        "client",
+        lambda verify=True, timeout=30: httpx2.Client(
+            transport=httpx2.MockTransport(lambda req: httpx2.Response(206, content=b"x" * 5000))
+        ),
+    )
+    with pytest.raises(JobError, match="tile_source_invalid"):
+        tiles.http_source("http://a.test/w.pmtiles", "test")(0, 100)
 
 
 @pytest.mark.parametrize(

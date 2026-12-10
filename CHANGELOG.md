@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v0.6.1] - 2026-12-10
+
+### Fixed
+
+- Outbound requests to configured URLs (map tile source, Nominatim, GeoNames download) are guarded like scanners: http(s) only, the host is resolved once per request and the connection goes to that checked address, loopback, link-local (cloud metadata), unspecified, multicast and reserved addresses are refused (LAN servers stay allowed), redirects are refused (GeoNames: followed but every hop checked), and a bad URL is rejected when saved (`422`).
+- Remote PMTiles archives can no longer exhaust memory: root, leaf directory and metadata lengths are capped at 16 MiB, a tile at 8 MiB, response bodies are read against the requested length and decompressed directories and metadata are capped at 64 MiB (`archive_too_large`).
+
 ## [v0.6.0] - 2026-12-10
 
 ### Added

@@ -9,7 +9,7 @@ from typing import ClassVar
 
 import pytest
 from fastapi.testclient import TestClient
-from immascan_api import geo
+from immascan_api import geo, outbound
 from immascan_api.models import Job, Photo, Scan
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
@@ -186,6 +186,11 @@ class Nominatim(http.server.BaseHTTPRequestHandler):
             [{"display_name": "Bursa, Türkiye", "lat": "40.18", "lon": "29.06", "osm_type": "node",
               "osm_id": 7}]
         ).encode()  # fmt: skip
+        if "redirect" in self.path:
+            self.send_response(302)
+            self.send_header("Location", "http://169.254.169.254/latest")  # leak-scan: allow
+            self.end_headers()
+            return
         self.send_response(200 if "fail" not in self.path else 500)
         self.end_headers()
         self.wfile.write(body)
@@ -195,7 +200,8 @@ class Nominatim(http.server.BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def nominatim() -> Iterator[str]:
+def nominatim(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    monkeypatch.setattr(outbound, "_blocked", lambda ip: False)  # a local server, for this test
     Nominatim.seen = []
     server = http.server.HTTPServer(("127.0.0.1", 0), Nominatim)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -234,6 +240,34 @@ def test_nominatim_failure_is_reported_not_raised(app_client: TestClient, nomina
     assert (
         app_client.get("/api/geocode", params={"q": "fail", "online": True}).json()["failed"] == []
     )
+
+
+def test_nominatim_redirects_are_not_followed(app_client: TestClient, nominatim: str) -> None:
+    app_client.put("/api/geo/config", json={"nominatim_url": nominatim})
+    r = app_client.get("/api/geocode", params={"q": "redirect", "online": True}).json()
+    assert r == {"items": [], "failed": ["nominatim"]}
+    assert len(Nominatim.seen) == 1  # the redirect target was not requested
+
+
+def test_nominatim_url_must_not_be_loopback_or_metadata(app_client: TestClient) -> None:
+    for bad in (
+        "http://127.0.0.1:8080",
+        "http://169.254.169.254/",
+        "http://[::1]/",
+    ):  # leak-scan: allow
+        r = app_client.put("/api/geo/config", json={"nominatim_url": bad})
+        assert (r.status_code, r.json()["detail"]) == (422, "invalid_config")
+    assert app_client.get("/api/geo/config").json() == {"nominatim_url": None}
+
+
+def test_nominatim_url_stored_before_the_check_is_refused_on_use(
+    app_client: TestClient, nominatim: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app_client.put("/api/geo/config", json={"nominatim_url": nominatim})
+    monkeypatch.undo()  # the guard is back: the stored loopback URL fails at request time
+    r = app_client.get("/api/geocode", params={"q": "late", "online": True}).json()
+    assert r == {"items": [], "failed": ["nominatim"]}
+    assert Nominatim.seen == []
 
 
 def test_fold_turkish_i() -> None:

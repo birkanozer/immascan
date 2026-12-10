@@ -1,6 +1,7 @@
 """Offline place search: GeoNames packs imported into the FTS5 table `geo_names`, plus an
 optional Nominatim server. The packs are CC BY 4.0 (credit shown in Settings -> Places)."""
 
+import contextlib
 import csv
 import io
 import json
@@ -14,6 +15,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 from collections import OrderedDict
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -22,10 +24,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, text
 from starlette.exceptions import HTTPException
 
-from immascan_api import jobs
+from immascan_api import jobs, outbound
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, now
+from immascan_api.jobs import JobError
 from immascan_api.models import GeoPack, Job, Place, Setting
 
 log = logging.getLogger(__name__)
@@ -55,14 +58,26 @@ router = APIRouter(prefix="/api", tags=["geo"], dependencies=[Depends(require_se
 # ---- import job (runs in a worker process) -------------------------------------------------
 
 
+@contextlib.contextmanager
+def _download(url: str, version: str) -> Iterator[Iterator[bytes]]:
+    headers = {"User-Agent": UA.format(version)}
+    if url.startswith("file:"):  # operator-set, the tests' fake server: no network involved
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=60) as src:
+            yield iter(lambda: src.read(1 << 20), b"")
+    else:  # redirects are followed (a mirror may redirect) but every hop is checked
+        with outbound.stream(url, headers, hops=3, timeout=60) as r:
+            deadline = time.monotonic() + 3600
+            yield outbound.chunks(r, deadline, MAX_DOWNLOAD, "download_too_large", "unreachable")
+
+
 def _fetch(url: str, dest: Path, version: str) -> None:
-    req = urllib.request.Request(url, headers={"User-Agent": UA.format(version)})
     # one part file per process: two imports share the lookup files, and replace is atomic
     part = dest.with_suffix(f"{dest.suffix}.{os.getpid()}.part")
     try:
-        with urllib.request.urlopen(req, timeout=60) as src, part.open("wb") as out:
+        with _download(url, version) as src, part.open("wb") as out:
             size = 0
-            while chunk := src.read(1 << 20):
+            for chunk in src:
                 size += len(chunk)
                 if size > MAX_DOWNLOAD:
                     raise ValueError("download too large")
@@ -292,12 +307,10 @@ def search_nominatim(url: str, q: str, limit: int) -> list[Candidate]:
         time.sleep(max(0.0, _nom_last + 1.0 - time.monotonic()))
         _nom_last = time.monotonic()
         query = urllib.parse.urlencode({"q": q, "format": "jsonv2", "limit": limit})
-        req = urllib.request.Request(
-            f"{url.rstrip('/')}/search?{query}",
-            headers={"User-Agent": UA.format(Settings.from_env().version)},
-        )
-        with urllib.request.urlopen(req, timeout=8) as r:
-            data = r.read(1 << 20)
+        headers = {"User-Agent": UA.format(Settings.from_env().version)}
+        with outbound.stream(f"{url.rstrip('/')}/search?{query}", headers, timeout=8) as r:
+            deadline = time.monotonic() + 15
+            data = b"".join(outbound.chunks(r, deadline, 1 << 20, "unsupported", "unreachable"))
         found = [
             Candidate(
                 name=str(h["display_name"]),
@@ -358,6 +371,11 @@ def get_config(db: Db) -> GeoConfig:
 
 @router.put("/geo/config")
 def put_config(body: GeoConfig, db: Db) -> GeoConfig:
+    if body.nominatim_url:
+        try:
+            outbound.check(body.nominatim_url)
+        except JobError as e:
+            raise HTTPException(422, str(e)) from None
     db.merge(Setting(key="geocoder", value={"nominatim_url": body.nominatim_url}))
     db.commit()
     return body

@@ -12,7 +12,7 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from immascan_api import escl, jobs, sane, scans
+from immascan_api import escl, jobs, outbound, sane, scans
 from immascan_api.jobs import JobError
 from immascan_api.models import Scanner
 from PIL import Image
@@ -87,7 +87,7 @@ class Device:
 @pytest.fixture(autouse=True)
 def lan_host(monkeypatch: pytest.MonkeyPatch) -> None:
     """scanner.test resolves to a LAN address; tests never touch DNS."""
-    monkeypatch.setattr(escl, "_resolve", lambda host: ["192.168.1.50"])  # leak-scan: allow
+    monkeypatch.setattr(outbound, "_resolve", lambda host: ["192.168.1.50"])  # leak-scan: allow
 
 
 @pytest.fixture(autouse=True)
@@ -255,7 +255,7 @@ def test_only_lan_addresses_are_accepted(
 ) -> None:
     dev = Device()
     mock_escl(dev)
-    monkeypatch.setattr(escl, "_resolve", lambda host: addrs)
+    monkeypatch.setattr(outbound, "_resolve", lambda host: addrs)
     r = add_escl(app_client)
     assert (r.status_code, r.json()["detail"]) == (422, "invalid_scanner_url")
     assert dev.calls == []  # nothing was sent
@@ -269,7 +269,7 @@ def test_lan_addresses_pass(
     mock_escl: Any, monkeypatch: pytest.MonkeyPatch, addrs: list[str]
 ) -> None:
     mock_escl(Device())
-    monkeypatch.setattr(escl, "_resolve", lambda host: addrs)
+    monkeypatch.setattr(outbound, "_resolve", lambda host: addrs)
     assert escl.capabilities(BASE, True)["make_model"] == "Acme Test Series"
 
 
@@ -280,7 +280,7 @@ def test_address_is_checked_again_before_each_scan(
     mock_escl(dev)
     sid = add_escl(app_client).json()["id"]
     dev.calls.clear()
-    monkeypatch.setattr(escl, "_resolve", lambda host: ["169.254.169.254"])  # DNS changed
+    monkeypatch.setattr(outbound, "_resolve", lambda host: ["169.254.169.254"])  # DNS changed
     with pytest.raises(JobError, match="invalid_scanner_url"):
         scans.scan_job({"scanner_id": sid, "dpi": 300, "mode": "color"})
     assert dev.calls == []
@@ -305,7 +305,7 @@ def test_dns_rebinding_between_check_and_request_cannot_redirect_the_scan(
         return dev(req)
 
     mock_escl(handler)
-    monkeypatch.setattr(escl, "_resolve", resolve)
+    monkeypatch.setattr(outbound, "_resolve", resolve)
     escl.scan(BASE, True, 300, "color", tmp_path / "s")
     assert asked == ["scanner.test"] and len(seen) >= 5
     assert set(seen) == {("192.168.1.50", "scanner.test", "scanner.test")}  # leak-scan: allow
@@ -402,7 +402,7 @@ def test_capabilities_have_a_deadline_too(mock_escl: Any, monkeypatch: pytest.Mo
                 yield b" "
 
     clock = iter(range(0, 10_000, 30))
-    monkeypatch.setattr(escl.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
     mock_escl(lambda req: httpx2.Response(200, stream=Trickle()))
     with pytest.raises(JobError, match="scanner_unreachable"):
         escl.capabilities(BASE, True)
@@ -424,7 +424,7 @@ def test_unresolvable_host_is_just_unreachable(
     def gone(host: str) -> list[str]:
         raise JobError("scanner_unreachable")
 
-    monkeypatch.setattr(escl, "_resolve", gone)
+    monkeypatch.setattr(outbound, "_resolve", gone)
     r = add_escl(app_client)
     assert (r.status_code, r.json()["detail"]) == (502, "scanner_unreachable")
 

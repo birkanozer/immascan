@@ -6,10 +6,12 @@ those. It needs a clustered archive with gzip directories, which is what Protoma
 """
 
 import bisect
+import json
 import math
 import tempfile
 import time
 import urllib.request
+import zlib
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,7 +19,6 @@ from typing import IO, Annotated, Any
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse
-from pmtiles.reader import Reader
 from pmtiles.tile import (
     Compression,
     Entry,
@@ -31,16 +32,20 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import jobs
+from immascan_api import jobs, outbound
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, new_id
+from immascan_api.jobs import JobError
 from immascan_api.models import GeoPack, Job, Setting, TileRegion
 
 GetBytes = Callable[[int, int], bytes]
 MAX_TILES = 1_000_000  # the writer keeps one entry per tile in memory (Pi)
 GAP = 64 << 10  # tiles closer than this share one range request
-SPAN = 8 << 20  # and one request never reads more than this
+SPAN = 8 << 20  # and one request never reads more than this (a tile entry is capped to it too)
+MAX_DIR = 16 << 20  # root, leaf directory and metadata blobs of a remote archive, as stored
+MAX_INFLATED = 64 << 20  # and as decompressed (a gzip bomb stays below this)
+OUTBOUND = outbound.Codes("tile_source_invalid", "tile_source_unreachable", "tile_source_invalid")
 MAX_LAT = 85.0511
 
 Bbox = Annotated[list[float], Field(min_length=4, max_length=4)]
@@ -49,24 +54,42 @@ Bbox = Annotated[list[float], Field(min_length=4, max_length=4)]
 # ---- extraction ---------------------------------------------------------------------------
 
 
+def gunzip(data: bytes) -> bytes:
+    """Inflate a gzip blob: over MAX_INFLATED is `archive_too_large`, broken is `bad_archive`."""
+    d = zlib.decompressobj(31)
+    try:
+        out = d.decompress(data, MAX_INFLATED)
+    except zlib.error:
+        raise ValueError("bad_archive") from None
+    if not d.eof:  # the cap was hit, or the stream is truncated
+        raise ValueError("archive_too_large" if len(out) >= MAX_INFLATED else "bad_archive")
+    return out
+
+
 def http_source(url: str, version: str) -> GetBytes:
+    """Range reads from `url`: pinned to one checked address per request, redirects refused, the
+    body read against the length asked for."""
+
     def get(offset: int, length: int) -> bytes:
-        req = urllib.request.Request(
-            url,
-            headers={
-                "Range": f"bytes={offset}-{offset + length - 1}",
-                "User-Agent": f"ImmaScan/{version}",
-            },
-        )
+        if not 0 < length <= MAX_DIR:  # lengths come from the remote header and directories
+            raise ValueError("archive_too_large")
+        headers = {
+            "Range": f"bytes={offset}-{offset + length - 1}",
+            "User-Agent": f"ImmaScan/{version}",
+        }
         for attempt in range(3):
             try:
-                with urllib.request.urlopen(req, timeout=60) as r:
-                    if r.status != 206:
+                with outbound.stream(url, headers, timeout=60, codes=OUTBOUND) as r:
+                    if r.status_code != 206:
                         raise ValueError("range_unsupported")
-                    data: bytes = r.read(length + 1)  # a longer answer is caught below
-                    break
-            except OSError:  # URLError, HTTPError and timeouts
-                if attempt == 2:
+                    deadline = time.monotonic() + 120
+                    body = outbound.chunks(
+                        r, deadline, length, OUTBOUND.unsupported, OUTBOUND.unreachable
+                    )
+                    data = b"".join(body)
+                break
+            except JobError as e:  # retry only a transient failure
+                if str(e) != OUTBOUND.unreachable or attempt == 2:
                     raise
                 time.sleep(1 + attempt)
         if len(data) != length:
@@ -112,7 +135,12 @@ def select(get: GetBytes, header: Any, ids: list[int]) -> list[Entry]:
     def walk(offset: int, length: int, depth: int) -> None:
         if depth > 3:
             raise ValueError("bad_archive")
-        entries = deserialize_directory(get(offset, length))
+        raw = get(offset, length)
+        gunzip(raw)  # the library inflates without a limit: check the size first
+        try:
+            entries = deserialize_directory(raw)
+        except EOFError:
+            raise ValueError("bad_archive") from None
         for i, e in enumerate(entries):
             end = entries[i + 1].tile_id if i + 1 < len(entries) else ids[-1] + 1
             lo = bisect.bisect_left(ids, e.tile_id)
@@ -120,6 +148,8 @@ def select(get: GetBytes, header: Any, ids: list[int]) -> list[Entry]:
                 if lo < bisect.bisect_left(ids, end):
                     walk(header["leaf_directory_offset"] + e.offset, e.length, depth + 1)
             else:
+                if e.length > SPAN:
+                    raise ValueError("archive_too_large")
                 hi = bisect.bisect_left(ids, e.tile_id + e.run_length)
                 out.extend(Entry(t, e.offset, e.length, 1) for t in ids[lo:hi])
 
@@ -131,6 +161,11 @@ def select(get: GetBytes, header: Any, ids: list[int]) -> list[Entry]:
 
 def open_source(get: GetBytes) -> Any:
     header = deserialize_header(get(0, 127))
+    if (
+        max(header["root_length"], header["metadata_length"], header["leaf_directory_length"])
+        > MAX_DIR
+    ):
+        raise ValueError("archive_too_large")
     if header["internal_compression"] != Compression.GZIP or not header["clustered"]:
         raise ValueError("unsupported_archive")
     return header
@@ -180,7 +215,7 @@ def _copy(get: GetBytes, f: IO[bytes], header: Any, sel: list[Entry], bbox: list
         center_lon_e7=round((bbox[0] + bbox[2]) / 2 * 1e7),
         center_lat_e7=round((bbox[1] + bbox[3]) / 2 * 1e7),
     )  # fmt: skip
-    w.finalize(out, Reader(get).metadata())
+    w.finalize(out, json.loads(gunzip(get(header["metadata_offset"], header["metadata_length"]))))
 
 
 def extract_region(payload: dict[str, Any]) -> None:
@@ -268,6 +303,11 @@ def get_config(db: Db) -> TileConfig:
 
 @router.put("/api/tiles/config")
 def put_config(body: TileConfig, db: Db) -> TileConfig:
+    if body.source_url:
+        try:
+            outbound.check(body.source_url, codes=OUTBOUND)
+        except JobError as e:
+            raise HTTPException(422, str(e)) from None
     db.merge(Setting(key="maps", value=body.model_dump()))
     db.commit()
     return body
@@ -326,6 +366,8 @@ def estimate_region(body: RegionIn, db: Db) -> Estimate:
         )
     except ValueError as e:
         raise HTTPException(422, str(e) if str(e) in CODES else "tile_source_invalid") from None
+    except JobError as e:
+        raise HTTPException(422 if str(e) == OUTBOUND.invalid else 502, str(e)) from None
     except OSError:
         raise HTTPException(502, "tile_source_unreachable") from None
     return Estimate(tiles=tiles, bytes=size)
