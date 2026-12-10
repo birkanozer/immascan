@@ -77,22 +77,22 @@ def test_failed_migration_leaves_schema_unchanged(
     shutil.copytree(
         src / "migrations", tmp_path / "migrations", ignore=shutil.ignore_patterns("__pycache__")
     )
-    (tmp_path / "migrations" / "versions" / "0004_bad.py").write_text(
+    (tmp_path / "migrations" / "versions" / "0005_bad.py").write_text(
         "import sqlalchemy as sa\nfrom alembic import op\n\n"
-        'revision = "0004"\ndown_revision = "0003"\n\n\n'
+        'revision = "0005"\ndown_revision = "0004"\n\n\n'
         "def upgrade() -> None:\n"
         '    op.create_table("half", sa.Column("id", sa.Integer, primary_key=True))\n'
         f"    {body}\n"
     )
     engine = make_engine(tmp_path / "t.db")
-    migrate(engine)  # the real migrations: head is 0003
+    migrate(engine)  # the real migrations: head is 0004
     tables = set(inspect(engine).get_table_names())
     monkeypatch.setattr(immascan_api.db, "__file__", str(tmp_path / "db.py"))
     with pytest.raises(Exception, match=error):
         migrate(engine)
     assert set(inspect(engine).get_table_names()) == tables
     with engine.connect() as c:
-        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0003"
+        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0004"
         assert c.execute(text("PRAGMA foreign_keys")).scalar() == 1  # back on for app connections
 
 

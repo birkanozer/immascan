@@ -15,11 +15,11 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Engine, select, update
+from sqlalchemy import Engine, or_, select, update
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import imaging, jobs
+from immascan_api import embeddings, imaging, jobs
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine
@@ -367,11 +367,17 @@ def distance(a: str, b: str) -> int:
     return (int(a, 16) ^ int(b, 16)).bit_count()
 
 
-def find_duplicate(s: Session, photo: Photo) -> tuple[str | None, str | None]:
-    """(id, level) of the closest earlier picture by pHash: a photo still here or an exported
-    one's hash; level "duplicate", "possible" or None. Warn only. An exported photo is not
-    checked against export hashes (its own is there)."""
+def find_duplicate(
+    s: Session, photo: Photo, turns: NDArray[np.float32] | None = None
+) -> tuple[str | None, str | None, str | None]:
+    """(id, level, reason) of the closest earlier picture: a photo still here or an exported
+    one's hash row; level "duplicate", "possible" or None; reason "hash" (pHash/dHash),
+    "embedding" (image vector, `turns` = the photo's quarter turns from embeddings.embed, or its
+    stored vector) or "both" when they point at the same picture. The stronger level wins, the
+    hash on a tie. Warn
+    only. An exported photo is not checked against export hashes (its own is there)."""
     assert photo.phash and photo.dhash
+    exported = photo.status == "exported"
     others = list(
         s.execute(
             select(Photo.id, Photo.phash, Photo.dhash).where(
@@ -379,16 +385,50 @@ def find_duplicate(s: Session, photo: Photo) -> tuple[str | None, str | None]:
             )
         )
     )
-    if photo.status != "exported":
+    if not exported:
         others += s.execute(select(ExportHash.id, ExportHash.phash, ExportHash.dhash))
     best = min(
         ((distance(photo.phash, p), distance(photo.dhash, d), i) for i, p, d in others if p and d),
         default=None,
     )
-    if best is None or best[0] > POSSIBLE:
+    by_hash: tuple[str | None, str | None] = (None, None)
+    if best is not None and best[0] <= POSSIBLE:
+        p, d, i = best
+        by_hash = i, "duplicate" if p <= DUPLICATE and d <= DHASH_AGREES else "possible"
+    by_vec = _closest_vector(s, photo, turns, exported)
+    rank = {None: 0, "possible": 1, "duplicate": 2}
+    stronger = by_vec if rank[by_vec[1]] > rank[by_hash[1]] else by_hash
+    if by_hash[0] is not None and by_hash[0] == by_vec[0]:
+        return *stronger, "both"
+    if stronger[1] is None:
+        return None, None, None
+    return *stronger, "embedding" if stronger is by_vec else "hash"
+
+
+def _closest_vector(
+    s: Session, photo: Photo, turns: NDArray[np.float32] | None, exported: bool
+) -> tuple[str | None, str | None]:
+    """(id, level) by cosine of the image vectors of the same model: the best of the photo's
+    quarter turns against each stored (upright) vector, so a wrongly turned rescan still matches."""
+    model: str | None = embeddings.MODEL_ID
+    if turns is None:
+        if photo.embedding is None:
+            return None, None
+        turns, model = np.frombuffer(photo.embedding, np.float32)[None], photo.embedding_model
+    tables: list[Any] = [Photo] + ([] if exported else [ExportHash])
+    ids, vecs = [], []
+    for t in tables:
+        query = select(t.id, t.embedding).where(t.embedding_model == model)
+        for i, v in s.execute(query.where(t.id != photo.id) if t is Photo else query):
+            ids.append(i)
+            vecs.append(np.frombuffer(v, np.float32))
+    if not ids:
         return None, None
-    p, d, i = best
-    return i, "duplicate" if p <= DUPLICATE and d <= DHASH_AGREES else "possible"
+    cos = (np.stack(vecs) @ turns.T).max(axis=1)
+    k = int(cos.argmax())
+    if cos[k] < embeddings.POSSIBLE:
+        return None, None
+    return ids[k], "duplicate" if cos[k] >= embeddings.DUPLICATE else "possible"
 
 
 def stats(data: Path, photo: Photo, adv: AdvancedIn | None = None) -> dict[str, Any]:
@@ -473,8 +513,10 @@ def enqueue_render(s: Session, photo: Photo) -> None:
 
 def queue_missing_renders(engine: Engine) -> None:
     """At start (after crashed jobs are re-queued): photos still in review or ready without a
-    render (cut before renders existed) get one queued. Not those with a render waiting, nor
-    those whose last render failed (the Jobs view retries it), nor exported ones."""
+    render (cut before renders existed), or without a vector of the current embedding model
+    (rendered before it, or by another one) while it is available, get one queued. Not those
+    with a render waiting, nor those whose last render failed (the Jobs view retries it), nor
+    exported ones."""
     with Session(engine) as s, s.begin():
         last: dict[str, str] = {}  # photo id -> status of its newest render job
         for pid, status in s.execute(
@@ -483,11 +525,10 @@ def queue_missing_renders(engine: Engine) -> None:
             .order_by(Job.id)
         ):
             last[pid] = status
-        todo = s.scalars(
-            select(Photo.id).where(
-                Photo.render_path.is_(None), Photo.status.in_(("review", "ready"))
-            )
-        )
+        stale: list[Any] = [Photo.render_path.is_(None)]
+        if embeddings.available():
+            stale.append(Photo.embedding_model.is_distinct_from(embeddings.MODEL_ID))
+        todo = s.scalars(select(Photo.id).where(or_(*stale), Photo.status.in_(("review", "ready"))))
         for pid in todo:
             if last.get(pid) not in (JobStatus.QUEUED, JobStatus.FAILED):
                 s.add(Job(kind="photo_render", payload={"photo_id": pid}))
@@ -516,6 +557,7 @@ def photo_render(payload: dict[str, Any]) -> None:
             tmp = folder / "render.tmp.jpg"
             process(data, photo).jpegsave(str(tmp), Q=RENDER_Q)
             small = pyvips.Image.thumbnail(str(tmp), HASH_SIDE).numpy()
+            turns = embeddings.embed(np.ascontiguousarray(small[..., :3]))
             # take the write lock first, then look again: a PATCH that drops the render cannot
             # land between the check and the commit (it waits for this one)
             s.execute(update(Photo).where(Photo.id == photo.id).values(id=photo.id))
@@ -527,7 +569,11 @@ def photo_render(payload: dict[str, Any]) -> None:
             os.replace(tmp, folder / "render.jpg")
             photo.render_path = f"photos/{photo.id}/render.jpg"
             photo.phash, photo.dhash = hashes(np.ascontiguousarray(small[..., :3]))
-            photo.duplicate_of, photo.duplicate_level = find_duplicate(s, photo)
+            photo.embedding = None if turns is None else turns[0].tobytes()
+            photo.embedding_model = None if turns is None else embeddings.MODEL_ID
+            photo.duplicate_of, photo.duplicate_level, photo.duplicate_reason = find_duplicate(
+                s, photo, turns
+            )
             s.commit()
     finally:
         engine.dispose()

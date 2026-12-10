@@ -144,6 +144,9 @@ class Photo(Base):
     # a photo id or an export_hashes id, so no foreign key
     duplicate_of: Mapped[str | None] = mapped_column(String, default=None)
     duplicate_level: Mapped[str | None] = mapped_column(String, default=None)
+    duplicate_reason: Mapped[str | None] = mapped_column(String, default=None)
+    embedding: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)  # float32, unit
+    embedding_model: Mapped[str | None] = mapped_column(String, default=None)
     date_kind: Mapped[str] = mapped_column(String, default="none")
     date_from: Mapped[str | None] = mapped_column(String, default=None)
     date_to: Mapped[str | None] = mapped_column(String, default=None)
@@ -259,6 +262,8 @@ class ExportHash(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
     phash: Mapped[str] = mapped_column(String)
     dhash: Mapped[str] = mapped_column(String)
+    embedding: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)
+    embedding_model: Mapped[str | None] = mapped_column(String, default=None)
     exported_at: Mapped[str] = mapped_column(String, default=now)
     label: Mapped[str | None] = mapped_column(String, default=None)
 

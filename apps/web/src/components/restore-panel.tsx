@@ -96,11 +96,13 @@ export function DustControls({dust, editing, onChange, onEdit}: {dust: Dust; edi
 }
 
 /** FR-17 warning: the photo looks like another one still here (compare them) or like one
- * exported earlier (only its hash is kept). Never blocks anything. */
-export function DuplicateChip({of, level, comparing, onCompare}: {of: string; level: string; comparing: boolean; onCompare: () => void}) {
+ * exported earlier (only its hash and image vector are kept), with the reason: the image hash
+ * matches, or the picture does (a turned, cropped or recoloured rescan). Never blocks anything. */
+export function DuplicateChip({of, level, reason, comparing, onCompare}: {of: string; level: string; reason: string | null; comparing: boolean; onCompare: () => void}) {
   const t = useTranslations('restore');
   const other = useQuery({queryKey: ['photo', of], queryFn: () => api(`/photos/${of}`), retry: false});
-  const text = level === 'duplicate' ? t('duplicate') : t('possibleDuplicate');
+  const what = level === 'duplicate' ? t('duplicate') : t('possibleDuplicate');
+  const text = reason === 'embedding' ? t('duplicateByPicture', {what}) : reason === 'both' ? t('duplicateByBoth', {what}) : t('duplicateByHash', {what});
   if (other.isPending) return null;
   return (
     <span className="chip" role="status">

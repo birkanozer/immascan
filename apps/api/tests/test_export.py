@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import httpx2 as httpx
+import numpy as np
 import pytest
 import smbprotocol.exceptions
 from conftest import write_jpeg
@@ -18,7 +19,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
-from immascan_api import jobs, outbound, transports, vault
+from immascan_api import embeddings, jobs, outbound, transports, vault
 from immascan_api.exports import filename, run_export
 from immascan_api.models import Export, ExportHash, ExportTarget, Job, Photo, Scan
 from immascan_api.transports import (
@@ -180,7 +181,8 @@ def test_folder_symlink_escape_rejected(root: Path, tmp_path: Path) -> None:
 
 
 def test_folder_export_end_to_end(app_client: TestClient, root: Path, data_dir: Path) -> None:
-    pid = add_photo(app_client, data_dir)
+    vec = np.arange(384, dtype=np.float32).tobytes()
+    pid = add_photo(app_client, data_dir, embedding=vec, embedding_model=embeddings.MODEL_ID)
     run(app_client, data_dir, [pid], folder_target(app_client), include_master=True)
     names = sorted(p.name for p in (root / "inbox").iterdir())
     assert names == ["1975-06-01_Izmir_Konak_001-master.tif", "1975-06-01_Izmir_Konak_001.jpg"]
@@ -189,7 +191,8 @@ def test_folder_export_end_to_end(app_client: TestClient, root: Path, data_dir: 
         photo = s.get(Photo, pid)
         assert e.status == "done" and e.attempts == 1 and photo is not None
         assert photo.status == "exported" and photo.exported_at
-        assert s.query(ExportHash).one().phash == "aa"
+        h = s.query(ExportHash).one()
+        assert (h.phash, h.embedding, h.embedding_model) == ("aa", vec, embeddings.MODEL_ID)
 
 
 def test_a_photo_without_hashes_is_hashed_on_export(

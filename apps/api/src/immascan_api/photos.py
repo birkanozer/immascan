@@ -35,6 +35,7 @@ class PhotoOut(MetaOut):
     rendered: bool  # render.jpg matches the settings; until then `preview` is the master
     duplicate_of: str | None
     duplicate_level: str | None
+    duplicate_reason: str | None  # hash, embedding or both
 
 
 def out(p: Photo) -> PhotoOut:
@@ -53,6 +54,7 @@ def out(p: Photo) -> PhotoOut:
         rendered=p.render_path is not None,
         duplicate_of=p.duplicate_of,
         duplicate_level=p.duplicate_level,
+        duplicate_reason=p.duplicate_reason,
         **dict(photo_meta.meta_out(p)),
     )
 

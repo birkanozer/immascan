@@ -19,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import auth, imaging, jobs, metadata, restore, transports, vault
+from immascan_api import auth, embeddings, imaging, jobs, metadata, restore, transports, vault
 from immascan_api.cleanup import after_export, setting
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, now
@@ -321,9 +321,14 @@ def _send_one(
     with tempfile.TemporaryDirectory(prefix="immascan-export-") as tmp:
         faces = [] if options.get("strip_faces") else named_faces(db, photo.id)
         jpg = export_file(data, photo, options.get("jpeg_quality"), db_quality, Path(tmp), faces)
-        if not (photo.phash and photo.dhash):  # render pending or failed: hash what is sent
+        if not (photo.phash and photo.dhash) or photo.embedding_model != embeddings.MODEL_ID:
+            # render pending or failed (or made without the model): hash what is sent
             small = pyvips.Image.thumbnail(str(jpg), restore.HASH_SIDE).colourspace("srgb")
-            photo.phash, photo.dhash = restore.hashes(np.ascontiguousarray(small.numpy()[..., :3]))
+            rgb = np.ascontiguousarray(small.numpy()[..., :3])
+            if not (photo.phash and photo.dhash):
+                photo.phash, photo.dhash = restore.hashes(rgb)
+            if (turns := embeddings.embed(rgb)) is not None:
+                photo.embedding, photo.embedding_model = turns[0].tobytes(), embeddings.MODEL_ID
         # a retry reuses the name its failed attempt chose, so a JPEG that did land is overwritten
         name = e.remote_ref or unique(t, base, ".jpg", photo.id)
         e.remote_ref = name
@@ -349,7 +354,15 @@ def _send_one(
             )
         )
     ):
-        db.add(ExportHash(phash=photo.phash, dhash=photo.dhash, label=name))
+        db.add(
+            ExportHash(
+                phash=photo.phash,
+                dhash=photo.dhash,
+                embedding=photo.embedding,
+                embedding_model=photo.embedding_model,
+                label=name,
+            )
+        )
     db.commit()
 
 

@@ -22,6 +22,7 @@ type Photo = PhotoMeta & {
   dust: Dust;
   duplicate_of: string | null;
   duplicate_level: string | null;
+  duplicate_reason: string | null;
 };
 
 const POLL_MS = 10 * 60_000; // a render on a Pi takes seconds to a minute; a long queue more
@@ -177,6 +178,7 @@ export default function Review() {
           <DuplicateChip
             of={photo.duplicate_of}
             level={photo.duplicate_level}
+            reason={photo.duplicate_reason}
             comparing={against === photo.id}
             onCompare={() => setAgainst(against === photo.id ? null : photo.id)}
           />

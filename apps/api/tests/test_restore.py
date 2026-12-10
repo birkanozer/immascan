@@ -8,14 +8,20 @@ import numpy as np
 import pytest
 import pyvips
 from fastapi.testclient import TestClient
-from immascan_api import imaging, restore
+from immascan_api import embeddings, imaging, restore
 from immascan_api.models import ExportHash, Job, Photo, Scan
 from numpy.typing import NDArray
 from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
+from test_faces import FIXTURE
 from test_photos import split_page
 from test_split import THREE, add_scan, photos, run_job
+
+EMBED_MODEL = imaging.weights_file(embeddings.MODEL_FILE)
+needs_embedding_model = pytest.mark.skipif(
+    EMBED_MODEL is None, reason="embedding model missing: run scripts/dev_models.sh"
+)
 
 
 def idle(client: TestClient) -> None:
@@ -328,6 +334,115 @@ def test_duplicates_are_flagged(app_client: TestClient, data_dir: Path) -> None:
     assert app_client.get(f"/api/photos/{photo.id}").json()["duplicate_of"] != body["duplicate_of"]
 
 
+def _unit(*xs: float) -> NDArray[np.float32]:
+    v = np.zeros(384, np.float32)
+    v[: len(xs)] = xs
+    return v / np.linalg.norm(v)
+
+
+def test_hash_or_embedding_decides_with_its_reason(app_client: TestClient, data_dir: Path) -> None:
+    a, b, c = split_page(app_client, data_dir)
+    idle(app_client)  # rendered without the embedding model (hidden in tests)
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    model = embeddings.MODEL_ID
+    with Session(engine) as s:
+        pa, pb, pc = (s.get_one(Photo, p.id) for p in (a, b, c))
+        pa.phash = pa.dhash = "0" * 16
+        pb.phash = pb.dhash = "f" * 16  # hashes 64 bits apart: only the vectors can match
+        pc.phash = pc.dhash = "00ff" * 4
+        pa.embedding, pa.embedding_model = _unit(1).tobytes(), model
+        pc.embedding, pc.embedding_model = _unit(0, 1).tobytes(), model
+        s.flush()
+        # b is a turned rescan of a: its third quarter turn matches a's upright vector
+        turns = np.stack(
+            [_unit(0, 0, 1), _unit(0, 0, 0, 1), _unit(0.97, 0.2), _unit(0, 0, 0, 0, 1)]
+        )
+        assert restore.find_duplicate(s, pb, turns) == (pa.id, "duplicate", "embedding")
+        turns[2] = _unit(0.82, 0.57)  # cosine ~0.82
+        assert restore.find_duplicate(s, pb, turns) == (pa.id, "possible", "embedding")
+        turns[2] = _unit(0.5, 0.5)
+        assert restore.find_duplicate(s, pb, turns) == (None, None, None)
+        pa.embedding_model = "another-model"  # vectors of another model are never compared
+        s.flush()
+        assert restore.find_duplicate(s, pb, np.stack([_unit(1)] * 4)) == (None, None, None)
+        pa.embedding_model = model
+        pc.phash = pc.dhash = "0" * 15 + "1"  # a's hashes, 1 bit apart
+        s.flush()
+        pc.embedding = None  # without its own vector the stored one is used: none here
+        assert restore.find_duplicate(s, pc) == (pa.id, "duplicate", "hash")
+        assert restore.find_duplicate(s, pc, np.stack([_unit(1)] * 4)) == (
+            pa.id,
+            "duplicate",
+            "both",
+        )
+        pc.phash = pc.dhash = "0" * 14 + "ff"  # 8 bits: "possible" by hash, same picture
+        s.flush()
+        assert restore.find_duplicate(s, pc, np.stack([_unit(1)] * 4)) == (
+            pa.id,
+            "duplicate",
+            "both",
+        )
+        # a weak hash match loses to a strong vector match elsewhere
+        pc.phash = pc.dhash = "0" * 14 + "ff"  # 8 bits: "possible" by hash
+        s.flush()
+        s.add(ExportHash(phash="1" * 16, dhash="1" * 16, embedding=_unit(0, 1).tobytes(),
+                         embedding_model=model))  # fmt: skip
+        s.flush()
+        hit = restore.find_duplicate(s, pc, np.stack([_unit(0, 1)] * 4))
+        assert hit[1:] == ("duplicate", "embedding") and hit[0] != pa.id
+        s.rollback()
+
+
+@needs_embedding_model
+def test_embedding_finds_a_turned_cropped_recoloured_rescan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert EMBED_MODEL is not None
+    monkeypatch.setenv("IMMASCAN_WEIGHTS_DIR", str(EMBED_MODEL.parent))
+    rgb = cv2.imread(str(FIXTURE))[..., ::-1]
+    h, w = rgb.shape[:2]
+    rescan = rgb[h // 20 :, : w - w // 20]  # 5 % cropped off two sides
+    rescan = np.clip(rescan * np.array([1.1, 1.0, 0.85]) + 12, 0, 255).astype(np.uint8)
+    _, jpg = cv2.imencode(
+        ".jpg", np.ascontiguousarray(np.rot90(rescan)), [cv2.IMWRITE_JPEG_QUALITY, 60]
+    )
+    rescan = cv2.imdecode(jpg, cv2.IMREAD_UNCHANGED)  # turned a quarter, recompressed
+    original, again = embeddings.embed(np.ascontiguousarray(rgb)), embeddings.embed(rescan)
+    assert original is not None and again is not None, "model does not match its pinned sha256"
+    assert original.shape == (4, 384) and np.allclose(np.linalg.norm(original, axis=1), 1)
+    assert (again @ original[0]).max() >= embeddings.DUPLICATE
+    other = (scene(1200, 1800) * 255).astype(np.uint8)  # a different picture
+    assert (embeddings.embed(other) @ original[0]).max() < embeddings.POSSIBLE  # type: ignore[union-attr]
+
+
+@pytest.fixture
+def embedding_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shows the embedding model again; request it before app_client (workers copy the env)."""
+    assert EMBED_MODEL is not None
+    monkeypatch.setenv("IMMASCAN_WEIGHTS_DIR", str(EMBED_MODEL.parent))
+
+
+@needs_embedding_model
+def test_render_stores_the_vector_and_a_rescan_matches_both_ways(
+    embedding_model: None, app_client: TestClient, data_dir: Path
+) -> None:
+    first = split_page(app_client, data_dir)
+    idle(app_client)
+    again = split_page(app_client, data_dir)  # the same page scanned twice
+    idle(app_client)
+    for p, q in zip(first, again, strict=True):
+        r = row(app_client, q.id)
+        assert r.embedding_model == embeddings.MODEL_ID and r.embedding is not None
+        assert len(r.embedding) == 384 * 4
+        body = app_client.get(f"/api/photos/{q.id}").json()
+        assert (body["duplicate_of"], body["duplicate_level"], body["duplicate_reason"]) == (
+            p.id,
+            "duplicate",
+            "both",
+        )
+        assert "embedding" not in body
+
+
 def test_a_diagonal_hair_is_not_sent_to_migan(monkeypatch: pytest.MonkeyPatch) -> None:
     img = (scene(1200, 1800) * 255).astype(np.uint8)
     mask = np.zeros(img.shape[:2], np.uint8)
@@ -381,6 +496,26 @@ def test_photos_without_a_render_get_one_at_start(data_dir: Path) -> None:
         with Session(engine) as s:
             new = s.scalars(select(Job).where(Job.kind == "photo_render", Job.id.not_in(before)))
             assert not list(new)  # the crashed render was re-run, nothing else was queued
+
+
+@needs_embedding_model
+def test_photos_without_a_vector_get_one_at_start(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from immascan_api.main import create_app
+
+    with TestClient(create_app()) as c:  # the model is hidden: rendered without vectors
+        c.headers["X-ImmaScan"] = "1"
+        c.post("/api/setup", json={"password": "correct horse"})
+        c.post("/api/login", json={"password": "correct horse"})
+        rows = split_page(c, data_dir)
+        idle(c)
+        assert all(row(c, p.id).embedding is None for p in rows)
+    assert EMBED_MODEL is not None
+    monkeypatch.setenv("IMMASCAN_WEIGHTS_DIR", str(EMBED_MODEL.parent))
+    with TestClient(create_app()) as c:
+        idle(c)
+        assert all(row(c, p.id).embedding_model == embeddings.MODEL_ID for p in rows)
 
 
 def test_a_rotation_renders_before_faces_are_searched(

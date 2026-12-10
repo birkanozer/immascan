@@ -5,9 +5,7 @@
 
 ## Milestones
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
-### m10-near-duplicates — embedding-based near-duplicate detection (DINOv2 ViT-S/14) · status: in progress
-- [ ] t01 DINOv2 ViT-S/14 (registers, Apache-2.0) as ONNX fetched at build (sha256), CLS embedding of the oriented render, stored per photo and per export hash; thresholds tuned on synthetic rescans (rotation, crop, colour, JPEG)
-- [ ] t02 duplicate decision uses hash OR embedding, reason shown in the UI, docs
+
 ### m11-worker-container — separate worker container for faces and image processing · status: planned
 - [ ] t01 worker entrypoint + compose service; API keeps the queue; Pi memory notes
 

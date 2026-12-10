@@ -51,6 +51,7 @@ Daily self-updates, tags and overrides: [deploy/README.md](deploy/README.md). To
 | YuNet | face detection, orientation | MIT | in the image |
 | SFace | face recognition | Apache-2.0 | in the image (fetched at build, sha256-pinned) |
 | MI-GAN | filling larger dust and scratch defects | MIT | in the image (fetched at build, sha256-pinned) |
+| DINOv2 ViT-S/14 with registers (8-bit ONNX) | near-duplicate detection (turned, cropped or recoloured rescans) | Apache-2.0 | in the image (fetched at build, sha256-pinned) |
 | InsightFace buffalo_l | optional, more accurate recognition | non-commercial | optional model-runner container: you read the licence and download the weights yourself |
 
 Nothing is downloaded at run time unless you start the optional runner. Licence texts ship next to the weights.

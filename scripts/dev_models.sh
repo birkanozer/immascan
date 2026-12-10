@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Dev helper: fetch the weights that are not in the repo into ~/.cache/immascan/models, where the
 # API finds them when IMMASCAN_WEIGHTS_DIR is unset: SFace face embedder (Apache-2.0, OpenCV Zoo),
-# MI-GAN inpainting (MIT) and our orientation classifier (release asset of this repo). The image
+# MI-GAN inpainting (MIT), DINOv2 ViT-S/14 with registers for near-duplicates (Apache-2.0,
+# onnx-community 8-bit export) and our orientation classifier (release asset of this repo). The image
 # build fetches the same files with the same checksums.
 # Tests that need them skip, saying so, when they are absent.
 set -euo pipefail
@@ -28,6 +29,9 @@ fetch face_recognition_sface_2021dec.onnx \
 fetch migan_pipeline_v2.onnx \
     https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/migan_pipeline_v2.onnx \
     6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b
+fetch dinov2_with_registers_small_quantized.onnx \
+    https://huggingface.co/onnx-community/dinov2-with-registers-small/resolve/ec7abea1a8757ec4f9f7b26399d31234ffaa6e6a/onnx/model_quantized.onnx \
+    d7d5064eb17fd64cc6d1823198939180dd0ee7d274f78a12b9d6463037afacf9
 fetch orientation-v1.onnx \
     https://github.com/birkanozer/immascan/releases/download/orientation-v1/orientation-v1.onnx \
     89991849c486286ae058c116bd169419bbca7acca78d997e7f71d1ba2bffc5af optional

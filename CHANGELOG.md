@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.3.0] - 2026-12-11
+
+### Added
+
+- Near-duplicates (m10): every photo also gets an image embedding (DINOv2 ViT-S/14 with registers, Apache-2.0, an 8-bit ONNX export fetched at image build and pinned by sha256; CPU only). It finds a rescan the image hashes miss: turned (all four quarter turns are compared, so a rescan oriented wrongly still matches), cropped a little, recoloured or recompressed. Cosine 0.85 or more is a duplicate, 0.80 or more a possible duplicate. The hashes still run; the stronger signal wins. Nothing is ever deleted for you.
+- The duplicate chip in Review says why: same image hash, similar picture, or both. `GET /api/photos/{id}` has `duplicate_reason` (`hash`, `embedding`, `both`).
+- Export hashes keep the embedding, so a rescan of a photo exported earlier is caught too. Photos still in Review or Ready get their embedding at the next start (their render is queued again once).
+- Migration 0004: `embedding` and `embedding_model` on photos and export hashes, `duplicate_reason` on photos. Each vector keeps its model id; vectors of different models are never compared.
+
 ## [v1.2.0] - 2026-12-10
 
 ### Added
