@@ -5,10 +5,9 @@
 
 ## Milestones
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
-### m10-dinov2-embeddings — DINOv2 embeddings: near-duplicate detection + orientation model v2 · status: planned (start after the weekly token reset)
-- [ ] t01 DINOv2 ViT-S/14 and ViT-B/14 (with registers, Apache-2.0) as ONNX; compare both on the orientation held-out set (clean + old-print look) and on Pi-relevant timings; pick one or ship S with B optional
-- [ ] t02 orientation-v2: frozen backbone + small head trained on the CC BY 2.0 set, four-turn averaging; target ≥ 95 % clean / ≥ 90 % degraded; orientation-v1 stays as the fallback
-- [ ] t03 near-duplicates: cosine search on the same embeddings, thresholds on real rescans (replaces the planned DINOv2/SigLIP2 study)
+### m10-near-duplicates — embedding-based near-duplicate detection (DINOv2 ViT-S/14) · status: in progress
+- [ ] t01 DINOv2 ViT-S/14 (registers, Apache-2.0) as ONNX fetched at build (sha256), CLS embedding of the oriented render, stored per photo and per export hash; thresholds tuned on synthetic rescans (rotation, crop, colour, JPEG)
+- [ ] t02 duplicate decision uses hash OR embedding, reason shown in the UI, docs
 ### m11-worker-container — separate worker container for faces and image processing · status: planned
 - [ ] t01 worker entrypoint + compose service; API keeps the queue; Pi memory notes
 
@@ -25,6 +24,10 @@
 - [ ] t04 gallery page: finished photos only, saved version only, large view, "back to edit" under each
 - [ ] t05 face auto-tagging above a confidence bar (default: the current "likely" bar, adjustable in Settings); shown as auto, one click to confirm or change; unconfirmed auto tags are not recognition samples
 - [ ] t06 desktop visual pass (1440x900, EN and TR, every screen) if not shipped earlier as a patch
+
+### m15-orientation-v2 — orientation model v2 on DINOv2 · status: planned (start after the weekly token reset)
+- [ ] t01 compare DINOv2 ViT-S/14 and ViT-B/14 (registers, Apache-2.0) on the orientation held-out set (clean + old-print look) and Pi-relevant timings; pick one or ship S with B optional
+- [ ] t02 frozen backbone + small head trained on the CC BY 2.0 set, four-turn averaging; target ≥ 95 % clean / ≥ 90 % degraded; orientation-v1 stays as the fallback
 
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
