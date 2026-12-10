@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- The outbound address guard also judges IPv4 hidden in IPv6 (mapped, 6to4, Teredo) and refuses CGNAT 100.64.0.0/10 and NAT64 prefixes.
 - PMTiles directories with more than one gzip member are refused (the extra member would have been inflated without the size cap).
 
 ## [v0.6.1] - 2026-12-10

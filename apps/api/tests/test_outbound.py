@@ -55,6 +55,10 @@ def read(url: str, **kw: Any) -> bytes:
         "::ffff:127.0.0.1",
         "::ffff:169.254.169.254",
         "fd00:ec2::254",
+        "100.100.100.200",
+        "2002:7f00:1::",
+        "2001:0:4136:e378:8000:63bf:80ff:fffe",
+        "64:ff9b::a9fe:a9fe",
     ],  # leak-scan: allow
 )
 def test_blocked_addresses(monkeypatch: pytest.MonkeyPatch, addr: str) -> None:

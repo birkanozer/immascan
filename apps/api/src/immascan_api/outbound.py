@@ -42,8 +42,9 @@ LAN = [
     )
 ]
 NEVER = [
-    ipaddress.ip_network(n) for n in ("0.0.0.0/8", "fd00:ec2::/32")
-]  # "this" net, AWS IPv6 IMDS
+    ipaddress.ip_network(n)
+    for n in ("0.0.0.0/8", "100.64.0.0/10", "fd00:ec2::/32", "64:ff9b::/96", "64:ff9b:1::/48")
+]  # "this" net, CGNAT (some cloud metadata lives there), AWS IPv6 IMDS, NAT64
 
 
 def _resolve(host: str) -> list[str]:
@@ -51,6 +52,10 @@ def _resolve(host: str) -> list[str]:
 
 
 def _blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):  # IPv4 hidden in IPv6 is judged as that IPv4
+        inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
+        if inner is not None and _blocked(inner):
+            return True
     return (
         ip.is_loopback
         or ip.is_link_local
