@@ -1,0 +1,137 @@
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
+from immascan_api.db import make_engine, migrate
+from immascan_api.models import (
+    Base,
+    Export,
+    ExportTarget,
+    FaceEmbedding,
+    FaceSample,
+    Person,
+    Photo,
+    PhotoFace,
+    Place,
+    Scan,
+)
+from sqlalchemy import Engine, inspect, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+TABLES = {
+    "settings", "jobs", "scanners", "scans", "photos", "places", "people", "face_samples",
+    "face_embeddings", "photo_faces", "export_targets", "exports", "export_hashes", "geo_packs",
+    "geo_names", "tile_regions", "models",
+}  # fmt: skip
+
+
+@pytest.fixture
+def engine(tmp_path: Path) -> Iterator[Engine]:
+    e = make_engine(tmp_path / "schema.db")
+    migrate(e)
+    yield e
+    e.dispose()
+
+
+def test_upgrade_creates_every_table(engine: Engine) -> None:
+    assert set(inspect(engine).get_table_names()) >= TABLES
+
+
+def test_models_match_migration(engine: Engine) -> None:
+    def ours(name: object, type_: str, parent: object) -> bool:
+        return not (type_ == "table" and str(name).startswith("geo_names"))  # FTS5 + shadows
+
+    with engine.connect() as conn:
+        ctx = MigrationContext.configure(conn, opts={"include_name": ours})
+        assert compare_metadata(ctx, Base.metadata) == []
+
+
+def photo(s: Session, **kw: object) -> Photo:
+    scan = Scan(source="import", path="scans/a.tif", width=10, height=10)
+    s.add(scan)
+    s.flush()
+    p = Photo(scan_id=scan.id, index=0, rect={}, master_path="photos/x/master.tif", **kw)
+    s.add(p)
+    s.flush()
+    return p
+
+
+def test_deleting_a_scan_removes_its_photos_and_their_faces_and_exports(engine: Engine) -> None:
+    with Session(engine) as s, s.begin():
+        p = photo(s)
+        sample = FaceSample(crop_path="faces/a.png", source_photo_id=p.id)
+        target = ExportTarget(kind="folder", name="t", config={})
+        s.add_all([sample, target])
+        s.flush()
+        s.add_all([
+            PhotoFace(photo_id=p.id, box={}, sample_id=sample.id),
+            Export(photo_id=p.id, target_id=target.id),
+        ])  # fmt: skip
+        s.flush()
+        s.execute(text("DELETE FROM scans"))
+        for table in ("photos", "photo_faces", "exports"):
+            assert s.execute(text(f"SELECT count(*) FROM {table}")).scalar() == 0
+        # cleanup keeps the sample and its crop, only the link to the photo goes
+        s.expire_all()
+        assert sample.source_photo_id is None
+
+
+def test_deleting_a_person_leaves_the_sample_unnamed(engine: Engine) -> None:
+    with Session(engine) as s, s.begin():
+        person = Person(name="A")
+        s.add(person)
+        s.flush()
+        sample = FaceSample(person_id=person.id, crop_path="faces/a.png")
+        s.add(sample)
+        s.flush()
+        s.execute(text("DELETE FROM people"))
+        s.expire_all()
+        assert sample.person_id is None
+
+
+def test_deleting_a_place_keeps_the_photo(engine: Engine) -> None:
+    with Session(engine) as s, s.begin():
+        place = Place(name="P", lat=1.0, lon=2.0, source="map")
+        s.add(place)
+        s.flush()
+        p = photo(s, place_id=place.id)
+        s.execute(text("DELETE FROM places"))
+        s.expire_all()
+        assert p.place_id is None
+
+
+def test_deleting_a_sample_removes_its_embeddings(engine: Engine) -> None:
+    with Session(engine) as s, s.begin():
+        sample = FaceSample(crop_path="faces/a.png")
+        s.add(sample)
+        s.flush()
+        s.add(FaceEmbedding(sample_id=sample.id, model_id="m", vector=b"\0" * 8))
+        s.flush()
+        s.execute(text("DELETE FROM face_samples"))
+        assert s.execute(text("SELECT count(*) FROM face_embeddings")).scalar() == 0
+
+
+def test_dangling_reference_is_rejected(engine: Engine) -> None:
+    with pytest.raises(IntegrityError), Session(engine) as s, s.begin():
+        s.add(Photo(scan_id="nope", index=0, rect={}, master_path="x"))
+
+
+def test_fts5_match(engine: Engine) -> None:
+    with engine.begin() as c:
+        c.execute(
+            text(
+                "INSERT INTO geo_names(name, ascii, alt_names, admin1, country, lat, lon, "
+                "population, geonameid, pack) VALUES ('İstanbul', 'Istanbul', 'Constantinople', "
+                "'Istanbul', 'TR', 41.0, 28.9, 15000000, 745044, 'TR')"
+            )
+        )
+        row = c.execute(
+            text("SELECT geonameid, lat FROM geo_names WHERE geo_names MATCH 'constantinople'")
+        ).one()
+    assert (row.geonameid, row.lat) == (745044, 41.0)
+    with engine.begin() as c:  # one pack can be removed on its own
+        c.execute(text("DELETE FROM geo_names WHERE pack = 'TR'"))
+        assert c.execute(text("SELECT count(*) FROM geo_names")).scalar() == 0

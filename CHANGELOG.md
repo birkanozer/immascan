@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v0.3.0] - 2026-12-10
+
+### Added
+
+- Full data model (migration 0002): scanners, scans, photos, places, people, face samples and embeddings, photo faces, export targets, exports, export hashes, GeoNames (FTS5), tile regions, models.
+- Scanning: a direct eSCL client for network scanners (HTTPS, best JPEG quality the device offers, full platen, jobs always finished, LAN-only addresses pinned against DNS rebinding, hardened XML and size limits) and SANE (`scanimage`) for USB and other devices; scanner registry API with a per-device self-signed certificate opt-in; scan jobs that store the bytes as received.
+- File import (JPEG, PNG, TIFF): magic-byte check, size and 200 Mpx limits, untrusted libvips loaders blocked; previews built in the worker.
+- Scan page (scanner picker, add by URL, resolution and mode, progress, drop zone, recent scans) and Settings → Platform support, with the support matrix in the README.
+- Probe report for the Epson L3350 (Wi-Fi eSCL up to 1200 dpi, JPEG only; USB not supported by free SANE backends or epsonscan2 6.7.80).
+
+### Changed
+
+- The image uses the pyvips binary wheel (LGPL libvips) instead of Debian's libvips package.
+
 ## [v0.2.2] - 2026-12-10
 
 ### Added

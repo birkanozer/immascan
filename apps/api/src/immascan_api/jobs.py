@@ -19,6 +19,10 @@ log = logging.getLogger(__name__)
 POLL_SECONDS = 0.2
 
 
+class JobError(Exception):
+    """Raised by handlers; the message is a snake_case code and becomes `jobs.error` as is."""
+
+
 def noop(payload: dict[str, Any]) -> None:
     """Does nothing; exists so tests can drive the dispatcher."""
 
@@ -93,7 +97,8 @@ async def run_dispatcher(engine: Engine, workers: int) -> None:
                 pool = ProcessPoolExecutor(workers)
             used.shutdown(wait=False)
         except Exception as e:
-            error = f"{type(e).__name__}: {e}"[:500]  # no traceback, bounded size
+            # no traceback, bounded size
+            error = str(e) if isinstance(e, JobError) else f"{type(e).__name__}: {e}"[:500]
         try:
             await asyncio.to_thread(_finish, engine, job_id, error)
         except Exception:  # row stays `running` and is re-queued on the next start

@@ -11,12 +11,101 @@
   },
   "header": {"language": "Dil", "logout": "Çıkış yap"},
   "placeholder": {
-    "scan": "Tarama burada görünecek.",
     "review": "İnceleme burada görünecek.",
     "people": "Kişiler burada görünecek.",
     "export": "Dışa aktarma burada görünecek.",
-    "jobs": "İşler burada görünecek.",
-    "settings": "Ayarlar burada görünecek."
+    "jobs": "İşler burada görünecek."
+  },
+  "job": {
+    "queued": "Sırada…",
+    "running": "Çalışıyor…",
+    "done": "Tamamlandı",
+    "failed": "Başarısız oldu"
+  },
+  "scan": {
+    "scanner": "Tarayıcı",
+    "noScanners": "Tarayıcı bulunamadı. Bir eSCL tarayıcıyı adresiyle ekleyin.",
+    "addByUrl": "Adresle ekle…",
+    "resolution": "Çözünürlük",
+    "dpi": "{dpi} dpi",
+    "mode": "Renk modu",
+    "modes": {
+      "color": "Renkli",
+      "gray": "Gri tonlama",
+      "lineart": "Siyah beyaz"
+    },
+    "lossy": "Bu tarayıcı yalnızca JPEG veriyor; JPEG kayıplı bir biçimdir.",
+    "lowDpi": "Bu tarayıcının en yüksek çözünürlüğü 600 dpi'nin altında; bu, küçük baskılarda kaliteyi sınırlar.",
+    "tip": "İpucu: baskılar daha iyi ayrışsın diye üzerlerini koyu renkli bir kâğıtla örtün.",
+    "start": "Tara",
+    "job": "Tarama"
+  },
+  "add": {
+    "title": "Tarayıcıyı adresle ekle",
+    "url": "Tarayıcı adresi",
+    "hint": "Örneğin https://scanner.local/eSCL. Yalnızca yerel ağınızdaki adresler kabul edilir.",
+    "submit": "Ekle",
+    "cancel": "Vazgeç",
+    "untrusted": "Bu tarayıcı kendinden imzalı bir sertifika kullanıyor; tarayıcılarda bu olağandır ama doğrulanamaz. Yalnızca bu tarayıcı için güvenilsin mi?",
+    "trust": "Güven ve ekle"
+  },
+  "import": {
+    "title": "Dosya içe aktar",
+    "drop": "JPEG, PNG veya TIFF dosyalarını buraya bırakın",
+    "choose": "Dosya seç",
+    "uploading": "Yükleniyor…",
+    "skipped": "JPEG, PNG veya TIFF dosyası değil: {names}"
+  },
+  "recent": {
+    "title": "Son taramalar",
+    "empty": "Henüz tarama veya içe aktarma yok.",
+    "previewAlt": "{name} önizlemesi",
+    "source": {
+      "scan": "Tarama",
+      "import": "İçe aktarma"
+    },
+    "size": "{width} × {height} piksel"
+  },
+  "platform": {
+    "title": "Platform desteği",
+    "thisInstall": "Bu kurulum",
+    "arch": "Mimari",
+    "version": "Sürüm",
+    "saneBackends": "SANE sürücüleri",
+    "none": "yok",
+    "usb": "USB veri yolu görünüyor",
+    "mdns": "mDNS keşfi mümkün",
+    "scanners": "Bulunan tarayıcılar",
+    "scannersValue": "{sane} SANE ile, {escl} adresle eklenmiş",
+    "yes": "Evet",
+    "no": "Hayır",
+    "matrix": "Platforma göre destek",
+    "feature": "Özellik",
+    "platforms": {
+      "linux_amd64": "Linux amd64",
+      "linux_arm64": "Linux arm64 (Pi 4/5)",
+      "macos_docker": "macOS Docker Desktop",
+      "windows_docker": "Windows Docker Desktop"
+    },
+    "features": {
+      "import": "Dosya içe aktarma",
+      "escl_url": "eSCL ağ taraması, adresle",
+      "escl_mdns": "eSCL ağ taraması, mDNS keşfi",
+      "usb_sane": "USB tarama (ücretsiz SANE sürücüleri)",
+      "epsonscan2": "epsonscan2 sürümü",
+      "model_runners": "İsteğe bağlı model çalıştırıcılar"
+    },
+    "values": {
+      "yes": "Evet",
+      "no": "Hayır",
+      "planned": "Planlandı",
+      "pending": "Doğrulama bekliyor"
+    },
+    "notes": {
+      "escl_l3350": "Epson L3350 üzerinde doğrulandı: eSCL ağ taraması 1200 dpi'ye kadar, JPEG olarak çalışıyor.",
+      "usb_l3350": "Ücretsiz SANE sürücüleri Epson L3350'yi USB üzerinden desteklemiyor (USB kimliği 04b8:1407).",
+      "epsonscan2_pending": "epsonscan2 desteğinin doğrulanması bekleniyor."
+    }
   },
   "setup": {
     "title": "ImmaScan'e hoş geldiniz",
@@ -33,6 +122,22 @@
     "password_too_short": "Parola en az 8 karakter olmalı.",
     "not_authenticated": "Oturumunuz sona erdi. Lütfen tekrar giriş yapın.",
     "network": "Sunucuya ulaşılamıyor.",
+    "scanner_unreachable": "Tarayıcıya ulaşılamıyor. Açık olduğunu ve aynı ağda bulunduğunu kontrol edin.",
+    "scanner_busy": "Tarayıcı meşgul. Bir dakika sonra yeniden deneyin.",
+    "scanner_unsupported": "Bu tarayıcı desteklenmiyor.",
+    "scanner_tls_untrusted": "Tarayıcının sertifikası doğrulanamıyor.",
+    "invalid_scanner_url": "Bu, yerel ağınızda geçerli bir tarayıcı adresi değil.",
+    "scanner_exists": "Bu tarayıcı zaten ekli.",
+    "scanner_not_found": "Tarayıcı artık yok.",
+    "invalid_scan_options": "Tarayıcı bu ayarları desteklemiyor.",
+    "scan_failed": "Tarama başarısız oldu.",
+    "scan_too_large": "Tarayıcı, bir sayfaya sığabilecekten fazla veri gönderdi.",
+    "unsupported_image": "Dosya, okunabilir bir JPEG, PNG veya TIFF görüntüsü değil.",
+    "unsupported_file_type": "Yalnızca JPEG, PNG ve TIFF dosyaları içe aktarılabilir.",
+    "image_too_large": "Görüntü 200 megapikselden büyük.",
+    "file_too_large": "Dosya yükleme sınırından büyük.",
+    "invalid_upload": "Yükleme anlaşılamıyor.",
+    "no_files": "Hiç dosya gönderilmedi.",
     "unknown": "Bir şeyler ters gitti."
   }
 }

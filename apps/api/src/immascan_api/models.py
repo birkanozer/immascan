@@ -1,7 +1,19 @@
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import JSON, CheckConstraint, Float, Index, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    true,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from immascan_api.db import new_id, now
@@ -41,3 +53,242 @@ class Setting(Base):
 
     key: Mapped[str] = mapped_column(String, primary_key=True)
     value: Mapped[Any] = mapped_column(JSON)
+
+
+# Tables below follow plans/archive/20261209_2057_initial-specs/03-data-model.md. Paths are
+# relative to the data dir. `geo_names` (FTS5) is a virtual table made in migration 0002 and
+# is not mapped. Enum-like columns are plain text with a CHECK, like jobs.status.
+
+
+class Scanner(Base):
+    __tablename__ = "scanners"
+    __table_args__ = (CheckConstraint("kind IN ('sane', 'escl_manual')", name="scanners_kind"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String)
+    kind: Mapped[str] = mapped_column(String)
+    sane_device: Mapped[str | None] = mapped_column(String, default=None)
+    url: Mapped[str | None] = mapped_column(String, default=None)
+    # self-signed certs are normal on LAN scanners; verification is off per configured device
+    tls_verify: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    capabilities: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class Scan(Base):
+    __tablename__ = "scans"
+    __table_args__ = (
+        CheckConstraint("source IN ('scan', 'import')", name="scans_source"),
+        CheckConstraint("status IN ('new', 'split', 'done')", name="scans_status"),
+        Index("scans_status", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    source: Mapped[str] = mapped_column(String)
+    original_name: Mapped[str | None] = mapped_column(String, default=None)
+    path: Mapped[str] = mapped_column(String)
+    dpi: Mapped[int | None] = mapped_column(Integer, default=None)
+    width: Mapped[int] = mapped_column(Integer)
+    height: Mapped[int] = mapped_column(Integer)
+    bit_depth: Mapped[int | None] = mapped_column(Integer, default=None)
+    status: Mapped[str] = mapped_column(String, default="new")
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class Place(Base):
+    __tablename__ = "places"
+    __table_args__ = (
+        CheckConstraint("source IN ('geonames', 'nominatim', 'map')", name="places_source"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String)
+    lat: Mapped[float] = mapped_column(Float)
+    lon: Mapped[float] = mapped_column(Float)
+    source: Mapped[str] = mapped_column(String)
+    source_ref: Mapped[str | None] = mapped_column(String, default=None)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class Photo(Base):
+    __tablename__ = "photos"
+    __table_args__ = (
+        CheckConstraint("rotation IN (0, 90, 180, 270)", name="photos_rotation"),
+        CheckConstraint(
+            "date_kind IN ('exact', 'month', 'year', 'season', 'decade', 'range', 'none')",
+            name="photos_date_kind",
+        ),
+        CheckConstraint(
+            "status IN ('processing', 'review', 'ready', 'exported')", name="photos_status"
+        ),
+        Index("photos_scan_id", "scan_id"),
+        Index("photos_place_id", "place_id"),
+        Index("photos_status", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    scan_id: Mapped[str] = mapped_column(ForeignKey("scans.id", ondelete="CASCADE"))
+    index: Mapped[int] = mapped_column(Integer)
+    rect: Mapped[dict[str, Any]] = mapped_column(JSON)  # cx, cy, w, h, angle in scan px
+    master_path: Mapped[str] = mapped_column(String)
+    rotation: Mapped[int] = mapped_column(Integer, default=0)
+    orientation_unsure: Mapped[bool] = mapped_column(Boolean, default=False)
+    deskew_deg: Mapped[float] = mapped_column(Float, default=0.0)
+    colour: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    dust: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    render_path: Mapped[str | None] = mapped_column(String, default=None)
+    phash: Mapped[str | None] = mapped_column(String, default=None)
+    dhash: Mapped[str | None] = mapped_column(String, default=None)
+    # a photo id or an export_hashes id, so no foreign key
+    duplicate_of: Mapped[str | None] = mapped_column(String, default=None)
+    duplicate_level: Mapped[str | None] = mapped_column(String, default=None)
+    date_kind: Mapped[str] = mapped_column(String, default="none")
+    date_from: Mapped[str | None] = mapped_column(String, default=None)
+    date_to: Mapped[str | None] = mapped_column(String, default=None)
+    date_text: Mapped[str | None] = mapped_column(String, default=None)
+    place_name: Mapped[str | None] = mapped_column(String, default=None)
+    lat: Mapped[float | None] = mapped_column(Float, default=None)
+    lon: Mapped[float | None] = mapped_column(Float, default=None)
+    place_id: Mapped[str | None] = mapped_column(
+        ForeignKey("places.id", ondelete="SET NULL"), default=None
+    )
+    description: Mapped[str | None] = mapped_column(Text, default=None)
+    status: Mapped[str] = mapped_column(String, default="processing")
+    exported_at: Mapped[str | None] = mapped_column(String, default=None)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+    updated_at: Mapped[str] = mapped_column(String, default=now, onupdate=now)
+
+
+class Person(Base):
+    __tablename__ = "people"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String)  # not unique: relatives can share a name
+    note: Mapped[str | None] = mapped_column(Text, default=None)
+    birth_year: Mapped[int | None] = mapped_column(Integer, default=None)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class FaceSample(Base):
+    __tablename__ = "face_samples"
+    __table_args__ = (
+        CheckConstraint(
+            "stage IN ('childhood', 'youth', 'adulthood', 'unknown')", name="face_samples_stage"
+        ),
+        Index("face_samples_person_id", "person_id"),
+        Index("face_samples_source_photo_id", "source_photo_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    # a deleted person leaves the sample unnamed; samples and crops are never cascaded away
+    person_id: Mapped[str | None] = mapped_column(
+        ForeignKey("people.id", ondelete="SET NULL"), default=None
+    )
+    stage: Mapped[str] = mapped_column(String, default="unknown")
+    crop_path: Mapped[str] = mapped_column(String)
+    source_photo_id: Mapped[str | None] = mapped_column(
+        ForeignKey("photos.id", ondelete="SET NULL"), default=None
+    )
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class FaceEmbedding(Base):
+    __tablename__ = "face_embeddings"
+
+    sample_id: Mapped[str] = mapped_column(
+        ForeignKey("face_samples.id", ondelete="CASCADE"), primary_key=True
+    )
+    model_id: Mapped[str] = mapped_column(String, primary_key=True)  # no FK: models come and go
+    vector: Mapped[bytes] = mapped_column(LargeBinary)  # float32
+
+
+class PhotoFace(Base):
+    __tablename__ = "photo_faces"
+    __table_args__ = (
+        Index("photo_faces_photo_id", "photo_id"),
+        Index("photo_faces_sample_id", "sample_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    photo_id: Mapped[str] = mapped_column(ForeignKey("photos.id", ondelete="CASCADE"))
+    box: Mapped[dict[str, Any]] = mapped_column(JSON)  # normalised x, y, w, h
+    sample_id: Mapped[str] = mapped_column(ForeignKey("face_samples.id", ondelete="CASCADE"))
+    confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class ExportTarget(Base):
+    __tablename__ = "export_targets"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('folder', 'smb', 'ftp', 'sftp', 'immich')", name="export_targets_kind"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    kind: Mapped[str] = mapped_column(String)
+    name: Mapped[str] = mapped_column(String)
+    config: Mapped[dict[str, Any]] = mapped_column(JSON)
+    secret: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)  # encrypted, write-only
+
+
+class Export(Base):
+    __tablename__ = "exports"
+    __table_args__ = (
+        CheckConstraint("status IN ('queued', 'running', 'done', 'failed')", name="exports_status"),
+        Index("exports_photo_id", "photo_id"),
+        Index("exports_target_id", "target_id"),
+        Index("exports_status", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    photo_id: Mapped[str] = mapped_column(ForeignKey("photos.id", ondelete="CASCADE"))
+    target_id: Mapped[str] = mapped_column(ForeignKey("export_targets.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String, default="queued")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text, default=None)
+    remote_ref: Mapped[str | None] = mapped_column(String, default=None)
+    finished_at: Mapped[str | None] = mapped_column(String, default=None)
+
+
+class ExportHash(Base):
+    __tablename__ = "export_hashes"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    phash: Mapped[str] = mapped_column(String)
+    dhash: Mapped[str] = mapped_column(String)
+    exported_at: Mapped[str] = mapped_column(String, default=now)
+    label: Mapped[str | None] = mapped_column(String, default=None)
+
+
+class GeoPack(Base):
+    __tablename__ = "geo_packs"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)  # e.g. TR, cities500
+    downloaded_at: Mapped[str] = mapped_column(String, default=now)
+    rows: Mapped[int] = mapped_column(Integer)
+
+
+class TileRegion(Base):
+    __tablename__ = "tile_regions"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String)
+    bbox: Mapped[list[float]] = mapped_column(JSON)
+    path: Mapped[str] = mapped_column(String)
+    bytes: Mapped[int] = mapped_column(Integer)
+    downloaded_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class Model(Base):
+    __tablename__ = "models"
+    __table_args__ = (
+        CheckConstraint("kind IN ('detect', 'embed', 'inpaint')", name="models_kind"),
+        CheckConstraint("location IN ('builtin', 'runner')", name="models_location"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    kind: Mapped[str] = mapped_column(String)
+    location: Mapped[str] = mapped_column(String)
+    url: Mapped[str | None] = mapped_column(String, default=None)
+    licence: Mapped[str | None] = mapped_column(String, default=None)
+    healthy_at: Mapped[str | None] = mapped_column(String, default=None)

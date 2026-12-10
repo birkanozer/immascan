@@ -21,6 +21,8 @@ dev = [
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
+    "types-defusedxml>=0.7.0.20260504",
+    "pillow>=13.0.0",
 ]
 
 [tool.ruff]
@@ -35,6 +37,10 @@ strict = true
 files = ["apps/api/src", "apps/model-runner/src"]
 mypy_path = ["apps/api/src", "apps/model-runner/src"]
 explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = "pyvips"
+ignore_missing_imports = true  # no stubs
 
 [tool.pytest.ini_options]
 testpaths = ["apps/api/tests", "apps/model-runner/tests", "scripts/tests"]

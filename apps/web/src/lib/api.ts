@@ -15,8 +15,9 @@ export async function api<T = unknown>(path: string, method = 'GET', body?: unkn
     res = await fetch(`/api${path}`, {
       method,
       credentials: 'include',
-      headers: {'X-ImmaScan': '1', ...(body === undefined ? {} : {'Content-Type': 'application/json'})},
-      body: body === undefined ? undefined : JSON.stringify(body),
+      // FormData sets its own multipart Content-Type (with the boundary)
+      headers: {'X-ImmaScan': '1', ...(body === undefined || body instanceof FormData ? {} : {'Content-Type': 'application/json'})},
+      body: body === undefined || body instanceof FormData ? (body as FormData | undefined) : JSON.stringify(body),
     });
   } catch {
     throw new ApiError(0, 'network');

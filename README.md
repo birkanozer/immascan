@@ -26,7 +26,20 @@ Open <http://localhost:8470>, choose a password and log in. Do this right after 
 
 Release images are on GHCR (`ghcr.io/birkanozer/immascan`, amd64 and arm64) once the repo is public. [deploy/README.md](deploy/README.md) covers the install, the daily self-update (the compose file ships inside the image and is updated with it) and override examples. `compose.yaml` here stays the build-it-yourself example.
 
-Platform support matrix: lands in m1, once scanner access is verified per platform.
+## Platform support
+
+| | Linux amd64 | Linux arm64 (Pi 4/5) | macOS Docker Desktop | Windows Docker Desktop |
+|---|---|---|---|---|
+| File import | yes | yes | yes | yes |
+| eSCL network scan, by address | yes | yes | yes | yes |
+| eSCL network scan, mDNS discovery | planned (host network) | planned (host network) | no | no |
+| USB scan (free SANE backends) | yes (`/dev/bus/usb`) | yes | no | no |
+| epsonscan2 variant | pending verification (user-built) | no | no | no |
+| Optional model runners | yes | yes (RAM permitting) | yes | yes |
+
+- Verified on an Epson L3350: eSCL network scanning works up to 1200 dpi, as JPEG.
+- The free SANE backends do not support the Epson L3350 over USB (USB id 04b8:1407); epsonscan2 is pending verification.
+- The same matrix, plus what this install detects (architecture, SANE backends, USB bus, mDNS, scanners), is in the app under Settings, Platform support.
 
 ## Contributing
 

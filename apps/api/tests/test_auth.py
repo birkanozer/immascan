@@ -1,4 +1,5 @@
 import logging
+import re
 import stat
 import threading
 import time
@@ -252,10 +253,9 @@ def test_every_api_route_needs_a_session_except_the_public_ones(anon_client: Tes
         for method in item
     }
     assert public <= routes  # the allow-list names real routes
-    assert ("/api/jobs", "get") in routes
+    assert {("/api/jobs", "get"), ("/api/scanners", "get"), ("/api/scans", "post")} <= routes
     for path, method in sorted(routes - public):
-        url = path.replace("{job_id}", "x")  # path params are all job ids so far
-        assert "{" not in url, f"teach this test the parameter in {path}"
+        url = re.sub(r"\{\w+\}", "x", path)  # any path parameter; the guard runs before lookup
         r = anon_client.request(method, url, headers=CSRF)  # session check runs before the body
         assert (r.status_code, r.json()["detail"]) == (401, "not_authenticated"), (method, path)
 

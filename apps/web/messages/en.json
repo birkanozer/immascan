@@ -11,12 +11,101 @@
   },
   "header": {"language": "Language", "logout": "Log out"},
   "placeholder": {
-    "scan": "Scanning will appear here.",
     "review": "Review will appear here.",
     "people": "People will appear here.",
     "export": "Export will appear here.",
-    "jobs": "Jobs will appear here.",
-    "settings": "Settings will appear here."
+    "jobs": "Jobs will appear here."
+  },
+  "job": {
+    "queued": "Waiting…",
+    "running": "Working…",
+    "done": "Done",
+    "failed": "Failed"
+  },
+  "scan": {
+    "scanner": "Scanner",
+    "noScanners": "No scanner found. Add an eSCL scanner by its address.",
+    "addByUrl": "Add by address…",
+    "resolution": "Resolution",
+    "dpi": "{dpi} dpi",
+    "mode": "Colour mode",
+    "modes": {
+      "color": "Colour",
+      "gray": "Grayscale",
+      "lineart": "Black and white"
+    },
+    "lossy": "This scanner delivers JPEG only, which is lossy.",
+    "lowDpi": "This scanner's highest resolution is below 600 dpi, which limits the quality of small prints.",
+    "tip": "Tip: cover the prints with a dark sheet for better separation.",
+    "start": "Scan",
+    "job": "Scan"
+  },
+  "add": {
+    "title": "Add a scanner by address",
+    "url": "Scanner address",
+    "hint": "For example https://scanner.local/eSCL. Only addresses on your local network are accepted.",
+    "submit": "Add",
+    "cancel": "Cancel",
+    "untrusted": "This scanner uses a self-signed certificate, which is normal for scanners but cannot be verified. Trust it for this scanner only?",
+    "trust": "Trust and add"
+  },
+  "import": {
+    "title": "Import files",
+    "drop": "Drop JPEG, PNG or TIFF files here",
+    "choose": "Choose files",
+    "uploading": "Uploading…",
+    "skipped": "Not a JPEG, PNG or TIFF file: {names}"
+  },
+  "recent": {
+    "title": "Recent scans",
+    "empty": "Nothing scanned or imported yet.",
+    "previewAlt": "Preview of {name}",
+    "source": {
+      "scan": "Scan",
+      "import": "Import"
+    },
+    "size": "{width} × {height} px"
+  },
+  "platform": {
+    "title": "Platform support",
+    "thisInstall": "This install",
+    "arch": "Architecture",
+    "version": "Version",
+    "saneBackends": "SANE backends",
+    "none": "none",
+    "usb": "USB bus visible",
+    "mdns": "mDNS discovery possible",
+    "scanners": "Scanners found",
+    "scannersValue": "{sane} via SANE, {escl} added by address",
+    "yes": "Yes",
+    "no": "No",
+    "matrix": "Support by platform",
+    "feature": "Feature",
+    "platforms": {
+      "linux_amd64": "Linux amd64",
+      "linux_arm64": "Linux arm64 (Pi 4/5)",
+      "macos_docker": "macOS Docker Desktop",
+      "windows_docker": "Windows Docker Desktop"
+    },
+    "features": {
+      "import": "File import",
+      "escl_url": "eSCL network scan, by address",
+      "escl_mdns": "eSCL network scan, mDNS discovery",
+      "usb_sane": "USB scan (free SANE backends)",
+      "epsonscan2": "epsonscan2 variant",
+      "model_runners": "Optional model runners"
+    },
+    "values": {
+      "yes": "Yes",
+      "no": "No",
+      "planned": "Planned",
+      "pending": "Pending verification"
+    },
+    "notes": {
+      "escl_l3350": "Verified on an Epson L3350: eSCL network scanning works up to 1200 dpi, as JPEG.",
+      "usb_l3350": "The free SANE backends do not support the Epson L3350 over USB (USB id 04b8:1407).",
+      "epsonscan2_pending": "epsonscan2 support is pending verification."
+    }
   },
   "setup": {
     "title": "Welcome to ImmaScan",
@@ -33,6 +122,22 @@
     "password_too_short": "The password must be at least 8 characters.",
     "not_authenticated": "Your session has ended. Please log in again.",
     "network": "Cannot reach the server.",
+    "scanner_unreachable": "The scanner cannot be reached. Check that it is on and on the same network.",
+    "scanner_busy": "The scanner is busy. Try again in a minute.",
+    "scanner_unsupported": "This scanner is not supported.",
+    "scanner_tls_untrusted": "The scanner's certificate cannot be verified.",
+    "invalid_scanner_url": "That is not a valid scanner address on your local network.",
+    "scanner_exists": "This scanner is already added.",
+    "scanner_not_found": "The scanner no longer exists.",
+    "invalid_scan_options": "The scanner does not support these settings.",
+    "scan_failed": "The scan failed.",
+    "scan_too_large": "The scanner sent more data than a page can hold.",
+    "unsupported_image": "The file is not a readable JPEG, PNG or TIFF image.",
+    "unsupported_file_type": "Only JPEG, PNG and TIFF files can be imported.",
+    "image_too_large": "The image is larger than 200 megapixels.",
+    "file_too_large": "The file is larger than the upload limit.",
+    "invalid_upload": "The upload was not understood.",
+    "no_files": "No files were sent.",
     "unknown": "Something went wrong."
   }
 }

@@ -23,7 +23,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libvips42t64 sane-utils sane-airscan libimage-exiftool-perl \
+    && apt-get install -y --no-install-recommends sane-utils sane-airscan libimage-exiftool-perl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin immascan \
     && mkdir /data && chown immascan:immascan /data

@@ -15,3 +15,4 @@ One line per decision, newest last.
 - next-intl without middleware for the static export: `[locale]` segment + `generateStaticParams` + `setRequestLocale`; `/` picks saved → browser → en client-side (m0 ruling).
 - Version comes from the tag via the `IMMASCAN_VERSION` build arg; manifests stay at 0.0.0 (m0 ruling).
 - Brand identity: "night" palette (indigo tiles, carnelian wedge, teal scan line), Space Grotesk/Inter, voice and claims guard in [docs/brand/brand-guide.md](brand/brand-guide.md); marketing claims follow CHANGELOG only.
+- [0009 — eSCL is driven directly (httpx), SANE stays for USB; scans are stored as received](../plans/archive/20261210_0112_m01-scan-probe/decisions/0009-escl-direct-client.md)

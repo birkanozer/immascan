@@ -2,6 +2,7 @@
 .env.*
 .local/
 .progress/
+.leak-scan-personal.txt
 .superpowers/
 .claude/worktrees/
 .playwright-mcp/
@@ -17,3 +18,4 @@ apps/web/.next/
 apps/web/out/
 data/
 .leak-scan-personal.txt
+*.swp

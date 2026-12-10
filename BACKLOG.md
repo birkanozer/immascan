@@ -5,11 +5,6 @@
 
 ## Milestones
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
-### m01-scan-probe — scan from a real scanner (or import) into ImmaScan · status: planned (needs the L3350 online) · est. 2-3 h
-- [ ] t01 hardware probe on the Epson L3350 (eSCL capabilities, WSD, USB via free SANE backends, epsonscan2); results in reports/
-- [ ] t02 scanner list/options/scan via `scanimage`, manual eSCL URL (airscan.conf)
-- [ ] t03 file import (multipart, magic-byte allow-list, pixel and size limits)
-- [ ] t04 platform capability detection + in-app support page; README matrix
 ### m02-split-crop — split a multi-photo page into straight, oriented photos · status: planned · est. 4-5 h
 - [ ] t01 pyvips ingest + preview, synthetic test-page generator
 - [ ] t02 print detection (OpenCV) + deskew + master crops
@@ -37,11 +32,22 @@
 - [ ] t01 final platform matrix, screenshots from synthetic data, docs
 - [ ] t02 hardening review + e2e; decision on going public + GHCR
 
+### m09-orientation-model — orientation classifier trained on CC-BY data (replaces the face vote as primary signal) · status: planned
+- [ ] t01 dataset (CC-BY images, licence list), training script, small ONNX model
+- [ ] t02 integrate with the face vote; accuracy report
+### m10-near-duplicates — embedding-based near-duplicate detection (DINOv2 / SigLIP2) · status: planned
+- [ ] t01 embedding model (licence check), cosine search, thresholds on real rescans
+### m11-worker-container — separate worker container for faces and image processing · status: planned
+- [ ] t01 worker entrypoint + compose service; API keeps the queue; Pi memory notes
+
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
 - [ ] Leak guard in the gate for the public repo (gitleaks + personal string lists, oafe `tools/leak_scan.py` pattern) (patch)
 
 ## Later
+- Read printed date/place text on photo borders (OCR) to pre-fill metadata.
+- mDNS discovery of network scanners (host network on Linux); manual URL only for now.
+- USB scanning for the Epson L3350: retest with epsonscan2 6.7.93+ (6.7.80 lacks the device).
 - Dark mode (deferred in m0).
 - Progress reporting from job handlers (the dispatcher only sets progress 0 to 1 on completion).
 - Multi-user support.
@@ -49,9 +55,5 @@
 - iCloud export (experimental, unofficial pyicloud upload).
 - Other scanner brands: test matrix and brand notes.
 - Reverse-proxy / internet exposure example with TLS (then revisit unauthenticated first-run setup).
-- Orientation classifier trained on CC-BY data.
-- Embedding-based near-duplicate detection (DINOv2/SigLIP2).
-- Separate worker container for faces/processing.
-- Back-side scanning (dropped from v1; may return on request).
 
 ## Debate

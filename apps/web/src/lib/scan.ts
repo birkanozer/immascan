@@ -1,0 +1,42 @@
+export type Scanner = {id: string; kind: 'sane' | 'escl_manual'; name: string};
+export type Options = {resolutions: number[]; modes: string[]; formats: string[]};
+export type JobStatus = 'queued' | 'running' | 'done' | 'failed';
+export type Job = {id: string; status: JobStatus; progress: number; error: string | null};
+export type ScanRow = {
+  id: string;
+  source: 'scan' | 'import';
+  original_name: string | null;
+  width: number;
+  height: number;
+  created_at: string;
+};
+export type ImportResult = {items: {name: string | null; job: Job | null; error: string | null}[]};
+export type Platform = {
+  arch: string;
+  version: string;
+  sane_backends: string[];
+  usb_bus: boolean;
+  mdns: boolean;
+  scanners: {sane: number; escl: number};
+  matrix: {platforms: string[]; features: {id: string; support: Record<string, string>}[]; notes: string[]};
+};
+
+export const jobActive = (s: JobStatus) => s === 'queued' || s === 'running';
+
+/** 600 dpi when offered (the default of the spec), else the closest below it, else the lowest. */
+export function pickDpi(resolutions: number[]): number | undefined {
+  const below = resolutions.filter((d) => d <= 600);
+  return below.length ? Math.max(...below) : resolutions.length ? Math.min(...resolutions) : undefined;
+}
+
+/** True when the only image format the scanner delivers is JPEG (lossy); PDF does not count. */
+export function lossyOnly(formats: string[]): boolean {
+  const images = formats.filter((f) => f.startsWith('image/'));
+  return images.length > 0 && images.every((f) => f === 'image/jpeg');
+}
+
+/** True when the scanner cannot reach 600 dpi, the spec's default for prints. */
+export const lowDpi = (resolutions: number[]) => resolutions.length > 0 && Math.max(...resolutions) < 600;
+
+/** Client-side pre-filter by extension; the server still checks the content. */
+export const importable = (name: string) => /\.(jpe?g|png|tiff?)$/i.test(name);

@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 from starlette.staticfiles import StaticFiles
 
-from immascan_api import auth, jobs
+from immascan_api import auth, imports, jobs, scanners, scans, support
 from immascan_api.config import Settings
 from immascan_api.db import make_engine, migrate
 
@@ -50,6 +50,9 @@ class WebFiles(StaticFiles):
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = Settings.from_env()
     settings.data.mkdir(parents=True, exist_ok=True)
+    # nothing is running yet, so every .part left in scans/ is debris of a killed process
+    for part in (settings.data / "scans").glob("*.part"):
+        part.unlink(missing_ok=True)
     app.state.secret_key = auth.load_secret_key(settings.data / "secret.key")
     app.state.engine = engine = make_engine(settings.data / "immascan.db")
     migrate(engine)
@@ -75,6 +78,10 @@ def create_app() -> FastAPI:
     app.state.limiter = auth.RateLimiter()
     app.include_router(auth.router)
     app.include_router(jobs.router)
+    app.include_router(scanners.router)
+    app.include_router(scans.router)
+    app.include_router(imports.router)
+    app.include_router(support.router)
 
     @app.exception_handler(HTTPException)
     async def http_problem(_: Request, exc: HTTPException) -> JSONResponse:

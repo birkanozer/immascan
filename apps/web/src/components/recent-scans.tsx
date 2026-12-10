@@ -1,0 +1,36 @@
+'use client';
+import {useQuery} from '@tanstack/react-query';
+import {useFormatter, useTranslations} from 'next-intl';
+import {api} from '@/lib/api';
+import {errorCode, errorKey} from '@/lib/errors';
+import type {ScanRow} from '@/lib/scan';
+
+export function RecentScans() {
+  const t = useTranslations();
+  const format = useFormatter();
+  const scans = useQuery({queryKey: ['scans'], queryFn: () => api<{items: ScanRow[]}>('/scans?limit=12')});
+  const items = scans.data?.items;
+
+  return (
+    <section aria-labelledby="recent-title">
+      <h2 id="recent-title">{t('recent.title')}</h2>
+      {scans.isError && <p role="alert">{t(errorKey(errorCode(scans.error)))}</p>}
+      {items && items.length === 0 && <p>{t('recent.empty')}</p>}
+      <ul className="scans">
+        {items?.map((s) => {
+          const name = s.original_name ?? format.dateTime(new Date(s.created_at), {dateStyle: 'medium', timeStyle: 'short'});
+          return (
+            <li key={s.id}>
+              {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served JPEG */}
+              <img src={`/api/scans/${s.id}/preview`} alt={t('recent.previewAlt', {name})} loading="lazy" />
+              <span>{name}</span>
+              <small>
+                {t(`recent.source.${s.source}`)} · {t('recent.size', {width: s.width, height: s.height})}
+              </small>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}

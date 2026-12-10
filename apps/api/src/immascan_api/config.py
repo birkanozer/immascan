@@ -7,6 +7,7 @@ from pathlib import Path
 class Settings:
     data: Path
     workers: int
+    max_upload_mb: int
     version: str
     web_dir: Path
 
@@ -24,6 +25,7 @@ class Settings:
         return cls(
             data=Path(env("IMMASCAN_DATA", "/data")),
             workers=num("IMMASCAN_WORKERS", 1),
+            max_upload_mb=num("IMMASCAN_MAX_UPLOAD_MB", 500),
             web_dir=Path(env("IMMASCAN_WEB_DIR", "/app/web")),
             version=env("IMMASCAN_VERSION", "dev"),
         )
