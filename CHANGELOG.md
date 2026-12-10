@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v0.4.0] - 2026-12-10
+
+### Added
+
+- Export (m06): targets for a local folder (confined to `IMMASCAN_EXPORT_ROOT`), SMB, FTP/FTPS, SFTP and Immich; credentials are encrypted at rest with `secret.key` and write-only in the API; SFTP host keys are pinned on first use and shown in the UI; changing a target's server needs the secret again.
+- Export jobs with per-photo status, retry, filename template (date, place, sequence), optional lossless master; Export screen with targets, photo choice, options and progress; Immich face-import hint.
+- Cleanup after export: policies `auto`, `manual`, `after_days` (daily pass) and "Clear exported" with confirmation; people, face samples, embeddings, export hashes and places are kept.
+
+### Changed
+
+- Settings page lists the Platform page and the cleanup policy.
+
 ## [v0.3.0] - 2026-12-10
 
 ### Added

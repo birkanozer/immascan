@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 from starlette.staticfiles import StaticFiles
 
-from immascan_api import auth, imports, jobs, scanners, scans, support
+from immascan_api import auth, cleanup, exports, imports, jobs, scanners, scans, support
 from immascan_api.config import Settings
 from immascan_api.db import make_engine, migrate
 
@@ -57,12 +57,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.engine = engine = make_engine(settings.data / "immascan.db")
     migrate(engine)
     dispatcher = asyncio.create_task(jobs.run_dispatcher(engine, settings.workers))
+    daily = asyncio.create_task(cleanup.daily())
     try:
         yield
     finally:
-        dispatcher.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await dispatcher
+        for task in (daily, dispatcher):
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
         engine.dispose()
 
 
@@ -78,6 +80,8 @@ def create_app() -> FastAPI:
     app.state.limiter = auth.RateLimiter()
     app.include_router(auth.router)
     app.include_router(jobs.router)
+    app.include_router(exports.router)
+    app.include_router(cleanup.router)
     app.include_router(scanners.router)
     app.include_router(scans.router)
     app.include_router(imports.router)

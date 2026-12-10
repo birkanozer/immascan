@@ -21,7 +21,10 @@ dev = [
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
+    "pyftpdlib>=2.2.0",
+    "pyopenssl>=26.5.1",
     "types-defusedxml>=0.7.0.20260504",
+    "types-paramiko>=5.1.0.20261125",
     "pillow>=13.0.0",
 ]
 
@@ -46,3 +49,7 @@ ignore_missing_imports = true  # no stubs
 testpaths = ["apps/api/tests", "apps/model-runner/tests", "scripts/tests"]
 pythonpath = ["scripts"]
 addopts = "-q"
+
+[[tool.mypy.overrides]]
+module = ["smbclient", "smbprotocol", "smbprotocol.*"]
+ignore_missing_imports = true

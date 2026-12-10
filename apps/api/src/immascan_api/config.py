@@ -10,6 +10,7 @@ class Settings:
     max_upload_mb: int
     version: str
     web_dir: Path
+    export_root: Path
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -27,5 +28,6 @@ class Settings:
             workers=num("IMMASCAN_WORKERS", 1),
             max_upload_mb=num("IMMASCAN_MAX_UPLOAD_MB", 500),
             web_dir=Path(env("IMMASCAN_WEB_DIR", "/app/web")),
+            export_root=Path(env("IMMASCAN_EXPORT_ROOT", "/export")),
             version=env("IMMASCAN_VERSION", "dev"),
         )

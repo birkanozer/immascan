@@ -24,10 +24,6 @@
 - [ ] t01 detection + sample crops + embeddings (model_id)
 - [ ] t02 people, stages, suggestions API + UI
 - [ ] t03 model runner image + registry (InsightFace user download) + embedder switch/re-embed
-### m06-export — send photos to folder/SMB/FTP/SFTP/Immich and clean up · status: planned · est. ~3 h
-- [ ] t01 targets + encrypted secrets + export jobs (folder, SFTP, FTP/FTPS)
-- [ ] t02 SMB + Immich (+ face-import hint)
-- [ ] t03 cleanup policies (auto / manual / after N days)
 ### m07-release-1-0 — v1.0.0 ready for others · status: planned · est. ~2 h
 - [ ] t01 final platform matrix, screenshots from synthetic data, docs
 - [ ] t02 hardening review + e2e; decision on going public + GHCR
@@ -45,6 +41,7 @@
 - [ ] Leak guard in the gate for the public repo (gitleaks + personal string lists, oafe `tools/leak_scan.py` pattern) (patch)
 
 ## Later
+- Export: pre-provisioned target secrets via `*_FILE` env; SFTP key authentication; target edit form; verification against real SMB, FTPS (vsftpd/ProFTPD) and Immich servers.
 - Read printed date/place text on photo borders (OCR) to pre-fill metadata.
 - mDNS discovery of network scanners (host network on Linux); manual URL only for now.
 - USB scanning for the Epson L3350: retest with epsonscan2 6.7.93+ (6.7.80 lacks the device).

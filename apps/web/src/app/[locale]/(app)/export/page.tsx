@@ -1,6 +1,16 @@
 'use client';
 import {useTranslations} from 'next-intl';
+import {CleanupSettings} from '@/components/cleanup-settings';
+import {ExportSend} from '@/components/export-send';
+import {ExportTargets} from '@/components/export-targets';
 
 export default function Page() {
-  return <p>{useTranslations('placeholder')('export')}</p>;
+  return (
+    <>
+      <h1>{useTranslations('export')('title')}</h1>
+      <ExportTargets />
+      <ExportSend />
+      <CleanupSettings />
+    </>
+  );
 }

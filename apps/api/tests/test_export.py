@@ -1,0 +1,766 @@
+import contextlib
+import datetime
+import logging
+import os
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+
+import httpx2 as httpx
+import pytest
+import smbprotocol.exceptions
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+from fastapi.testclient import TestClient
+from immascan_api import jobs, transports, vault
+from immascan_api.exports import filename, run_export
+from immascan_api.models import Export, ExportHash, ExportTarget, Job, Photo, Scan
+from immascan_api.transports import (
+    FolderTransport,
+    FtpTransport,
+    ImmichTransport,
+    SftpTransport,
+    SmbTransport,
+    TransportError,
+    fingerprint,
+)
+from pyftpdlib.authorizers import DummyAuthorizer
+from pyftpdlib.handlers import FTPHandler, TLS_FTPHandler
+from pyftpdlib.servers import ThreadedFTPServer
+from sftp_server import PASSWORD, USER, SftpServer
+from sqlalchemy.orm import Session
+
+
+@pytest.fixture(autouse=True)
+def hold_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tests run export jobs themselves; the dispatcher must not race them."""
+    monkeypatch.setattr(jobs, "_claim", lambda engine: None)
+
+
+@pytest.fixture
+def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    r = tmp_path / "export-root"
+    r.mkdir()
+    monkeypatch.setenv("IMMASCAN_EXPORT_ROOT", str(r))
+    return r
+
+
+def add_photo(client: TestClient, data: Path, **kw: object) -> str:
+    """A ready photo whose render is a stand-in JPEG file under the data dir."""
+    engine = client.app.state.engine  # type: ignore[attr-defined]
+    with Session(engine) as s, s.begin():
+        scan = Scan(source="import", path="scans/a.tif", width=10, height=10)
+        s.add(scan)
+        s.flush()
+        (data / "r").mkdir(exist_ok=True)
+        (data / "r" / "p.jpg").write_bytes(b"\xff\xd8jpeg-bytes" * 100)
+        (data / "r" / "m.tif").write_bytes(b"II*\x00master" * 100)
+        photo = Photo(
+            scan_id=scan.id,
+            index=0,
+            rect={},
+            master_path="r/m.tif",
+            render_path="r/p.jpg",
+            status="ready",
+            date_kind="exact",
+            date_from="1975-06-01",
+            place_name="Izmir / Konak",
+            phash="aa",
+            dhash="bb",
+            **kw,
+        )
+        s.add(photo)
+        s.flush()
+        return photo.id
+
+
+def folder_target(client: TestClient, path: str = "inbox") -> str:
+    r = client.post("/api/targets", json={"kind": "folder", "name": "f", "config": {"path": path}})
+    assert r.status_code == 201, r.text
+    return str(r.json()["id"])
+
+
+def run(client: TestClient, data: Path, photo_ids: list[str], target_id: str, **opt: object) -> str:
+    r = client.post(
+        "/api/exports", json={"photo_ids": photo_ids, "target_id": target_id, "options": opt}
+    )
+    assert r.status_code == 202, r.text
+    engine = client.app.state.engine
+    with Session(engine) as s:
+        job = s.get(Job, r.json()["job_id"])
+        assert job is not None
+        with contextlib.suppress(RuntimeError):  # failures are asserted on the rows
+            run_export(job.payload)
+    return str(r.json()["job_id"])
+
+
+# --- secrets -------------------------------------------------------------------------------
+
+
+def test_vault_round_trip_and_key_binding() -> None:
+    token = vault.seal(b"k" * 32, "hunter2")
+    assert b"hunter2" not in token
+    assert vault.unseal(b"k" * 32, token) == "hunter2"
+    with pytest.raises(Exception):  # noqa: B017 - InvalidToken
+        vault.unseal(b"j" * 32, token)
+
+
+def test_secret_is_write_only_and_encrypted(app_client: TestClient, root: Path) -> None:
+    body = {
+        "kind": "ftp",
+        "name": "nas",
+        "config": {"host": "h", "username": "u"},
+        "secret": "s3cret-pw",  # leak-scan: allow (test-only fake)
+    }
+    r = app_client.post("/api/targets", json=body)
+    assert r.status_code == 201 and r.json()["has_secret"] is True
+    tid = r.json()["id"]
+    listing = app_client.get("/api/targets")
+    assert "s3cret-pw" not in listing.text and "secret" not in listing.json()[0]
+    assert "s3cret-pw" not in app_client.patch(f"/api/targets/{tid}", json={"name": "n2"}).text
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        t = s.get(ExportTarget, tid)
+        assert t is not None and t.secret is not None and b"s3cret-pw" not in t.secret
+    assert app_client.post("/api/targets", json=body | {"extra": 1}).status_code == 422
+
+
+def test_validation_errors_do_not_echo_the_secret(app_client: TestClient) -> None:
+    body = {"kind": "bogus", "name": "x", "config": {}}
+    body["secret"] = "zzz-top"  # leak-scan: allow (test-only fake)
+    r = app_client.post("/api/targets", json=body)
+    assert r.status_code == 422 and "zzz-top" not in r.text
+
+
+# --- folder --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["../x", "a/../../x", "/etc", "/"])
+def test_folder_path_must_stay_under_root(app_client: TestClient, root: Path, path: str) -> None:
+    r = app_client.post(
+        "/api/targets", json={"kind": "folder", "name": "f", "config": {"path": path}}
+    )
+    assert r.status_code == 422 and r.json()["detail"] == "path_outside_root"
+
+
+def test_folder_symlink_escape_rejected(root: Path, tmp_path: Path) -> None:
+    (tmp_path / "outside").mkdir()
+    (root / "link").symlink_to(tmp_path / "outside")
+    with pytest.raises(TransportError, match="path_outside_root"):
+        FolderTransport(root, "link")
+    assert FolderTransport(root, "sub/dir").dir == (root / "sub" / "dir").resolve()
+
+
+def test_folder_export_end_to_end(app_client: TestClient, root: Path, data_dir: Path) -> None:
+    pid = add_photo(app_client, data_dir)
+    run(app_client, data_dir, [pid], folder_target(app_client), include_master=True)
+    names = sorted(p.name for p in (root / "inbox").iterdir())
+    assert names == ["1975-06-01_Izmir_Konak_001-master.tif", "1975-06-01_Izmir_Konak_001.jpg"]
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        e = s.query(Export).one()
+        photo = s.get(Photo, pid)
+        assert e.status == "done" and e.attempts == 1 and photo is not None
+        assert photo.status == "exported" and photo.exported_at
+        assert s.query(ExportHash).one().phash == "aa"
+
+
+def test_filename_collision_gets_suffix(app_client: TestClient, root: Path, data_dir: Path) -> None:
+    pid = add_photo(app_client, data_dir)
+    tid = folder_target(app_client)
+    run(app_client, data_dir, [pid], tid)
+    run(app_client, data_dir, [pid], tid)
+    assert len(list((root / "inbox").iterdir())) == 2
+
+
+def test_failed_export_is_retried_by_the_job(
+    app_client: TestClient, root: Path, data_dir: Path
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    tid = folder_target(app_client)
+    (data_dir / "r" / "p.jpg").unlink()  # the render is missing: upload_failed
+    job = run(app_client, data_dir, [pid], tid)
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        e = s.query(Export).one()
+        assert (e.status, e.error) == ("failed", "upload_failed")
+        photo = s.get(Photo, pid)
+        assert photo is not None and photo.status == "ready"  # never marked exported
+        payload = s.get(Job, job).payload  # type: ignore[union-attr]
+    (data_dir / "r" / "p.jpg").write_bytes(b"\xff\xd8jpeg")
+    run_export(payload)
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        e = s.query(Export).one()
+        assert (e.status, e.attempts, e.error) == ("done", 2, None)
+
+
+def test_export_rejects_unready_photo(app_client: TestClient, root: Path, data_dir: Path) -> None:
+    pid = add_photo(app_client, data_dir)
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        photo = s.get(Photo, pid)
+        assert photo is not None
+        photo.status = "review"
+    r = app_client.post(
+        "/api/exports", json={"photo_ids": [pid], "target_id": folder_target(app_client)}
+    )
+    assert r.status_code == 409 and r.json()["detail"] == "photo_not_ready"
+
+
+def test_handler_is_registered_with_the_dispatcher() -> None:
+    assert jobs.HANDLERS["export"] is run_export
+    # (a worker process cannot be pointed at the test's data dir, so the job itself is run
+    # in-process by the tests above)
+
+
+def test_filename_template() -> None:
+    p = Photo(index=4, date_kind="year", date_from="1975-01-01", place_name=None)
+    assert filename("{date}_{place}_{seq}", p) == "1975_unknown_005"
+    assert filename("../{bad}", p) == "1975_unknown_005"  # unknown token: default template
+    assert "/" not in filename("a/../b", p) and not filename("../../x", p).startswith(".")
+
+
+# --- SFTP ----------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def sftp(tmp_path: Path) -> Iterator[tuple[SftpServer, Path]]:
+    srv_root = tmp_path / "sftp-root"
+    srv_root.mkdir()
+    srv = SftpServer(srv_root)
+    yield srv, srv_root
+    srv.close()
+
+
+def sftp_cfg(srv: SftpServer, **kw: object) -> dict[str, object]:
+    return {"host": "127.0.0.1", "port": srv.port, "username": USER, "path": "in/box"} | kw
+
+
+def test_sftp_trust_on_first_use(sftp: tuple[SftpServer, Path], tmp_path: Path) -> None:
+    srv, srv_root = sftp
+    pinned: list[str] = []
+    src = tmp_path / "a.jpg"
+    src.write_bytes(b"x" * 5000)
+    with SftpTransport(sftp_cfg(srv), PASSWORD, pinned.append) as t:
+        assert not t.exists("a.jpg")
+        assert t.put(src, "a.jpg")
+        assert t.exists("a.jpg")
+    assert pinned == [fingerprint(srv.key)]
+    assert (srv_root / "in/box/a.jpg").read_bytes() == b"x" * 5000
+    assert not list((srv_root / "in/box").glob(".*"))  # no leftover .part
+    # a stored fingerprint is honoured silently, a different one is refused before login
+    SftpTransport(sftp_cfg(srv, host_key=pinned[0]), PASSWORD, pytest.fail).close()
+    with pytest.raises(TransportError, match="host_key_mismatch"):
+        SftpTransport(sftp_cfg(srv, host_key="SHA256:other"), PASSWORD, pytest.fail)
+
+
+def test_sftp_bad_password_and_unreachable(sftp: tuple[SftpServer, Path]) -> None:
+    srv, _ = sftp
+    with pytest.raises(TransportError, match="auth_failed"):
+        SftpTransport(sftp_cfg(srv), "wrong", lambda fp: None)
+    with pytest.raises(TransportError, match="connect_failed"):
+        SftpTransport(sftp_cfg(srv, port=1), PASSWORD, lambda fp: None)
+
+
+def test_sftp_target_pins_via_test_endpoint(
+    app_client: TestClient, sftp: tuple[SftpServer, Path]
+) -> None:
+    srv, _ = sftp
+    body = {"kind": "sftp", "name": "s", "config": sftp_cfg(srv), "secret": PASSWORD}
+    tid = app_client.post("/api/targets", json=body).json()["id"]
+    r = app_client.post(f"/api/targets/{tid}/test").json()
+    assert r == {"ok": True, "error": None}
+    assert app_client.get("/api/targets").json()[0]["config"]["host_key"] == fingerprint(srv.key)
+    # editing without touching host/port keeps the pin; another server must not match it
+    app_client.patch(f"/api/targets/{tid}", json={"config": sftp_cfg(srv, path="x")})
+    assert app_client.get("/api/targets").json()[0]["config"]["host_key"] == fingerprint(srv.key)
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        t = s.get(ExportTarget, tid)
+        assert t is not None
+        t.config = t.config | {"host_key": "SHA256:someone-else"}  # as if the server changed key
+    r = app_client.post(f"/api/targets/{tid}/test").json()
+    assert r["ok"] is False and r["error"] == "host_key_mismatch"
+
+
+# --- FTP -----------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def ftpd(tmp_path: Path) -> Iterator[tuple[int, Path]]:
+    home = tmp_path / "ftp-home"
+    home.mkdir()
+    auth = DummyAuthorizer()
+    auth.add_user("u", "pw", str(home), perm="elradfmw")
+    handler = type("H", (FTPHandler,), {"authorizer": auth})
+    server = ThreadedFTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(
+        target=server.serve_forever, kwargs={"handle_exit": False}, daemon=True
+    ).start()
+    yield server.address[1], home
+    server.close_all()
+
+
+def test_ftp_upload_and_errors(ftpd: tuple[int, Path], tmp_path: Path) -> None:
+    port, home = ftpd
+    cfg = {
+        "host": "127.0.0.1",
+        "port": port,
+        "username": "u",
+        "path": "a/b",
+        "tls": False,
+        "tls_verify": True,
+    }
+    src = tmp_path / "a.jpg"
+    src.write_bytes(b"y" * 3000)
+    with FtpTransport(cfg, "pw") as t:
+        assert not t.exists("a.jpg")
+        t.put(src, "a.jpg")
+        assert t.exists("a.jpg")
+    assert (home / "a/b/a.jpg").read_bytes() == b"y" * 3000
+    assert not list((home / "a/b").glob(".*"))
+    with pytest.raises(TransportError, match="auth_failed"):
+        FtpTransport(cfg, "nope")
+    with pytest.raises(TransportError, match="connect_failed"):
+        FtpTransport(cfg | {"port": 1}, "pw")
+
+
+# --- SMB (smbclient faked over a temp dir: no SMB server in the test environment) ----------
+
+
+class FakeSmb:
+    """The smbclient calls SmbTransport uses, backed by a local directory."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.sessions: list[dict[str, object]] = []
+        self.path = self
+
+    def real(self, unc: str) -> Path:
+        host, _, rest = unc.lstrip("\\").partition("\\")
+        assert host == "nas"
+        return self.root / rest.replace("\\", "/")
+
+    def register_session(self, host: str, **kw: object) -> None:
+        if kw["password"] != "pw":
+            raise smbprotocol.exceptions.LogonFailure()
+        self.sessions.append(kw)
+
+    def makedirs(self, p: str, exist_ok: bool = False) -> None:
+        self.real(p).mkdir(parents=True, exist_ok=exist_ok)
+
+    def exists(self, p: str) -> bool:
+        return self.real(p).exists()
+
+    def open_file(self, p: str, mode: str) -> object:
+        return self.real(p).open(mode)
+
+    def stat(self, p: str) -> os.stat_result:
+        return self.real(p).stat()
+
+    def replace(self, a: str, b: str) -> None:
+        self.real(a).replace(self.real(b))
+
+    def remove(self, p: str) -> None:
+        self.real(p).unlink()
+
+    def delete_session(self, host: str) -> None:
+        pass
+
+
+@pytest.fixture
+def smb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    share = tmp_path / "smb"
+    (share / "photos").mkdir(parents=True)
+    monkeypatch.setattr(transports, "smbclient", FakeSmb(share))
+    return share
+
+
+SMB_CFG = {"host": "nas", "share": "photos", "username": "u", "path": "in\\box"}
+
+
+def test_smb_upload_and_errors(smb: Path, tmp_path: Path) -> None:
+    src = tmp_path / "a.jpg"
+    src.write_bytes(b"z" * 4000)
+    with SmbTransport(SMB_CFG, "pw") as t:
+        assert not t.exists("a.jpg")
+        t.put(src, "a.jpg")
+        assert t.exists("a.jpg")
+    assert (smb / "photos/in/box/a.jpg").read_bytes() == b"z" * 4000
+    assert not list((smb / "photos/in/box").glob(".*"))
+    with pytest.raises(TransportError, match="auth_failed"):
+        SmbTransport(SMB_CFG, "bad")
+
+
+def test_smb_config_rejects_dotdot_and_hides_nothing(app_client: TestClient) -> None:
+    for path in ("../x", "a\\..\\b"):
+        body = {"kind": "smb", "name": "n", "config": SMB_CFG | {"path": path}}
+        assert app_client.post("/api/targets", json=body).status_code == 422
+
+
+def test_smb_export_end_to_end(
+    app_client: TestClient, smb: Path, root: Path, data_dir: Path
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    body = {"kind": "smb", "name": "n", "config": SMB_CFG, "secret": "pw"}
+    tid = app_client.post("/api/targets", json=body).json()["id"]
+    assert app_client.post(f"/api/targets/{tid}/test").json()["ok"] is True
+    run(app_client, data_dir, [pid], tid)
+    assert (smb / "photos/in/box/1975-06-01_Izmir_Konak_001.jpg").exists()
+
+
+# --- Immich (httpx MockTransport) ----------------------------------------------------------
+
+IMMICH = {"url": "http://immich.test/", "tls_verify": True}
+
+
+class FakeImmich:
+    def __init__(self, status: int = 201, body: dict[str, str] | None = None) -> None:
+        self.uploads: list[httpx.Request] = []
+        self.status, self.body = status, body or {"id": "asset-1", "status": "created"}
+
+    def handler(self, req: httpx.Request) -> httpx.Response:
+        if req.headers.get("x-api-key") != "key-1":
+            return httpx.Response(401, json={"message": "no"})
+        if req.url.path == "/api/users/me":
+            return httpx.Response(200, json={"id": "u"})
+        assert req.url.path == "/api/assets" and req.method == "POST"
+        self.uploads.append(req)
+        return httpx.Response(self.status, json=self.body)
+
+    def client(self) -> httpx.Client:
+        return httpx.Client(transport=httpx.MockTransport(self.handler))
+
+
+def test_immich_upload_sends_key_date_and_ids(tmp_path: Path) -> None:
+    fake = FakeImmich()
+    src = tmp_path / "a.jpg"
+    src.write_bytes(b"\xff\xd8x")
+    with ImmichTransport(IMMICH, "key-1", fake.client()) as t:
+        ref = t.put(src, "a.jpg", created="1975-06-01T00:00:00+00:00", ident="photo-9")
+    assert ref == "asset-1"
+    body = fake.uploads[0].content
+    for needle in (
+        b'name="deviceAssetId"\r\n\r\nphoto-9',
+        b"1975-06-01T00:00:00+00:00",
+        b'name="assetData"',
+    ):
+        assert needle in body
+    assert fake.uploads[0].headers["content-type"].startswith("multipart/form-data")
+
+
+def test_immich_duplicate_counts_as_done_and_errors_are_codes(tmp_path: Path) -> None:
+    src = tmp_path / "a.jpg"
+    src.write_bytes(b"x")
+    dup = FakeImmich(200, {"id": "asset-0", "status": "duplicate"})
+    assert ImmichTransport(IMMICH, "key-1", dup.client()).put(src, "a.jpg") == "asset-0"
+    with pytest.raises(TransportError, match="auth_failed"):
+        ImmichTransport(IMMICH, "wrong", FakeImmich().client())
+    with pytest.raises(TransportError, match="upload_failed"):
+        ImmichTransport(IMMICH, "key-1", FakeImmich(500).client()).put(src, "a.jpg")
+
+
+def test_immich_export_end_to_end(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeImmich()
+    real = httpx.Client
+    monkeypatch.setattr(
+        transports.httpx,
+        "Client",
+        lambda **kw: real(transport=httpx.MockTransport(fake.handler)),
+    )
+    pid = add_photo(app_client, data_dir)
+    body = {
+        "kind": "immich",
+        "name": "i",
+        "config": {"url": "http://immich.test"},
+        "secret": "key-1",
+    }
+    tid = app_client.post("/api/targets", json=body).json()["id"]
+    assert app_client.post(f"/api/targets/{tid}/test").json()["ok"] is True
+    run(app_client, data_dir, [pid], tid)
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        e = s.query(Export).one()
+        assert (e.status, e.remote_ref) == ("done", "asset-1")
+    assert b"1975-06-01T00:00:00+00:00" in fake.uploads[0].content
+    assert (
+        app_client.post("/api/targets", json=body | {"config": {"url": "ftp://x"}}).status_code
+        == 422
+    )
+
+
+# --- a stored secret cannot be redirected --------------------------------------------------
+
+
+def make(
+    client: TestClient, kind: str, config: dict[str, object], secret: str | None = "pw"
+) -> str:
+    body = {"kind": kind, "name": "n", "config": config, "secret": secret}
+    r = client.post("/api/targets", json=body)
+    assert r.status_code == 201, r.text
+    return str(r.json()["id"])
+
+
+@pytest.mark.parametrize(
+    ("kind", "config", "change"),
+    [
+        ("ftp", {"host": "a", "username": "u"}, {"host": "evil"}),
+        ("ftp", {"host": "a", "username": "u"}, {"port": 2121}),
+        ("ftp", {"host": "a", "username": "u"}, {"username": "other"}),
+        ("ftp", {"host": "a", "username": "u"}, {"tls": True}),
+        ("ftp", {"host": "a", "username": "u", "tls": True}, {"tls_verify": False}),
+        ("sftp", {"host": "a", "username": "u"}, {"host": "evil"}),
+        ("smb", SMB_CFG, {"host": "evil"}),
+        ("smb", SMB_CFG, {"share": "other"}),
+        ("smb", SMB_CFG, {"path": "elsewhere"}),
+        ("immich", {"url": "http://good"}, {"url": "http://evil"}),
+        ("immich", {"url": "http://good"}, {"tls_verify": False}),
+    ],
+)
+def test_changing_the_endpoint_needs_the_secret_again(
+    app_client: TestClient, kind: str, config: dict[str, object], change: dict[str, object]
+) -> None:
+    tid = make(app_client, kind, config)
+    new = config | change
+    r = app_client.patch(f"/api/targets/{tid}", json={"config": new})
+    assert r.status_code == 422 and r.json()["detail"] == "secret_required"
+    assert app_client.get("/api/targets").json()[0]["config"].get("host") == config.get("host")
+    ok = app_client.patch(
+        f"/api/targets/{tid}",
+        json={"config": new, "secret": "new-pw"},  # leak-scan: allow (test-only fake)
+    )  # leak-scan: allow (test-only fake)
+    assert ok.status_code == 200 and ok.json()["has_secret"] is True
+
+
+def test_harmless_edits_keep_the_secret_and_pin(app_client: TestClient) -> None:
+    cfg = {"host": "a", "username": "u", "path": "x"}
+    tid = make(app_client, "sftp", cfg)
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        t = s.get(ExportTarget, tid)
+        assert t is not None
+        t.config = t.config | {"host_key": "SHA256:abc"}
+    r = app_client.patch(
+        f"/api/targets/{tid}", json={"name": "renamed", "config": cfg | {"path": "y"}}
+    )
+    assert r.status_code == 200 and r.json()["config"]["host_key"] == "SHA256:abc"
+    assert r.json()["config"]["path"] == "y" and r.json()["has_secret"] is True
+
+
+def test_repinning_the_host_key_needs_the_secret_again(app_client: TestClient) -> None:
+    cfg = {"host": "a", "username": "u"}
+    tid = make(app_client, "sftp", cfg)
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        t = s.get(ExportTarget, tid)
+        assert t is not None
+        t.config = t.config | {"host_key": "SHA256:abc"}
+    r = app_client.patch(f"/api/targets/{tid}", json={"config": cfg | {"host_key": None}})
+    assert r.status_code == 422 and r.json()["detail"] == "secret_required"
+
+
+def test_host_change_resets_the_pin_even_with_a_new_secret(app_client: TestClient) -> None:
+    cfg = {"host": "a", "username": "u"}
+    tid = make(app_client, "sftp", cfg)
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        t = s.get(ExportTarget, tid)
+        assert t is not None
+        t.config = t.config | {"host_key": "SHA256:abc"}
+    r = app_client.patch(
+        f"/api/targets/{tid}",
+        json={"config": cfg | {"host": "b", "host_key": "SHA256:abc"}, "secret": "n"},
+    )
+    assert r.status_code == 200 and r.json()["config"]["host_key"] is None
+
+
+def test_targets_without_a_secret_can_be_repointed(app_client: TestClient) -> None:
+    tid = make(app_client, "ftp", {"host": "a", "username": "u"}, secret=None)
+    r = app_client.patch(f"/api/targets/{tid}", json={"config": {"host": "b", "username": "u"}})
+    assert r.status_code == 200
+
+
+def test_candidates_list_ready_before_exported(
+    app_client: TestClient, data_dir: Path, root: Path
+) -> None:
+    ready = add_photo(app_client, data_dir)
+    done = add_photo(app_client, data_dir)
+    review = add_photo(app_client, data_dir)
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        for pid, status in ((done, "exported"), (review, "review")):
+            photo = s.get(Photo, pid)
+            assert photo is not None
+            photo.status = status
+    got = app_client.get("/api/exports/candidates").json()
+    assert [c["id"] for c in got] == [ready, done]
+
+
+# --- review round 2 ------------------------------------------------------------------------
+
+
+def test_strip_faces_is_rejected_until_the_metadata_writer_exists(
+    app_client: TestClient, data_dir: Path, root: Path
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    r = app_client.post(
+        "/api/exports",
+        json={
+            "photo_ids": [pid],
+            "target_id": folder_target(app_client),
+            "options": {"strip_faces": True},
+        },
+    )
+    assert r.status_code == 422
+
+
+def test_exports_filter_by_job(app_client: TestClient, data_dir: Path, root: Path) -> None:
+    tid = folder_target(app_client)
+    a, b = add_photo(app_client, data_dir), add_photo(app_client, data_dir)
+    first = app_client.post("/api/exports", json={"photo_ids": [a], "target_id": tid}).json()
+    app_client.post("/api/exports", json={"photo_ids": [b], "target_id": tid})
+    got = app_client.get("/api/exports", params={"job_id": first["job_id"]}).json()["items"]
+    assert [e["photo_id"] for e in got] == [a]
+    assert app_client.get("/api/exports", params={"job_id": "nope"}).status_code == 404
+
+
+def test_bad_templates_fall_back_to_the_default() -> None:
+    p = Photo(index=0, date_kind="year", date_from="1975-01-01", place_name="Bursa")
+    for bad in ("{date.__class__}", "{date:>999999999}", "{date!r}", "{x}", "{", "{0}", "{seq[0]}"):
+        assert filename(bad, p) == "1975_Bursa_001", bad
+
+
+def test_unreadable_secret_has_its_own_code(app_client: TestClient) -> None:
+    tid = make(app_client, "ftp", {"host": "a", "username": "u"})
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        t = s.get(ExportTarget, tid)
+        assert t is not None
+        t.secret = vault.seal(b"x" * 32, "pw")  # sealed by another secret.key
+    r = app_client.post(f"/api/targets/{tid}/test").json()
+    assert r["ok"] is False and r["error"] == "secret_unreadable"
+
+
+def test_resending_overwrites_its_own_suffixed_name(
+    app_client: TestClient, root: Path, data_dir: Path
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    tid = folder_target(app_client)
+    for _ in range(3):
+        run(app_client, data_dir, [pid], tid)
+    assert len(list((root / "inbox").iterdir())) == 2  # base name + the photo's suffixed name
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        assert s.query(ExportHash).count() == 1
+
+
+def test_retry_after_a_failed_master_does_not_send_a_second_jpeg(
+    app_client: TestClient, root: Path, data_dir: Path
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    tid = folder_target(app_client)
+    (data_dir / "r" / "m.tif").rename(data_dir / "r" / "m.bak")
+    job = run(app_client, data_dir, [pid], tid, include_master=True)
+    assert len(list((root / "inbox").iterdir())) == 1  # the JPEG landed, the master failed
+    (data_dir / "r" / "m.bak").rename(data_dir / "r" / "m.tif")
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        payload = s.get(Job, job).payload  # type: ignore[union-attr]
+    run_export(payload)
+    assert sorted(p.name for p in (root / "inbox").iterdir()) == [
+        "1975-06-01_Izmir_Konak_001-master.tif",
+        "1975-06-01_Izmir_Konak_001.jpg",
+    ]
+
+
+def test_secrets_never_reach_the_log(
+    app_client: TestClient, root: Path, data_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    pid = add_photo(app_client, data_dir)
+    tid = make(app_client, "ftp", {"host": "127.0.0.1", "port": 1, "username": "u"}, "zz-s3cret")
+    run(app_client, data_dir, [pid], tid)
+    app_client.post(f"/api/targets/{tid}/test")
+    assert "zz-s3cret" not in caplog.text and caplog.records  # it did log, just not the secret
+
+
+def test_immich_scoped_key_may_get_403_on_the_probe(tmp_path: Path) -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/users/me":
+            return httpx.Response(403, json={})
+        return httpx.Response(201, json={"id": "a1", "status": "created"})
+
+    src = tmp_path / "a.jpg"
+    src.write_bytes(b"x")
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    assert ImmichTransport(IMMICH, "key-1", http).put(src, "a.jpg") == "a1"
+
+
+def test_smb_config_has_no_port(app_client: TestClient) -> None:
+    body = {"kind": "smb", "name": "n", "config": SMB_CFG | {"port": 4450}}
+    assert app_client.post("/api/targets", json=body).status_code == 422
+
+
+# --- FTPS: real TLS against pyftpdlib -----------------------------------------------------
+
+
+@pytest.fixture
+def ftpsd(tmp_path: Path) -> Iterator[tuple[int, Path]]:
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.datetime.now(datetime.UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    pem = tmp_path / "cert.pem"
+    pem.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        + cert.public_bytes(serialization.Encoding.PEM)
+    )
+    home = tmp_path / "ftps-home"
+    home.mkdir()
+    auth = DummyAuthorizer()
+    auth.add_user("u", "pw", str(home), perm="elradfmw")
+    handler = type(
+        "H",
+        (TLS_FTPHandler,),
+        {
+            "authorizer": auth,
+            "certfile": str(pem),
+            "tls_control_required": True,
+            "tls_data_required": True,
+        },
+    )
+    server = ThreadedFTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(
+        target=server.serve_forever, kwargs={"handle_exit": False}, daemon=True
+    ).start()
+    yield server.address[1], home
+    server.close_all()
+
+
+def test_ftps_upload_reuses_the_tls_session(
+    ftpsd: tuple[int, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    port, home = ftpsd
+    cfg = {"host": "127.0.0.1", "port": port, "username": "u", "path": "x", "tls": True}
+    src = tmp_path / "a.jpg"
+    src.write_bytes(b"s" * 5000)
+    with pytest.raises(TransportError):  # a self-signed certificate is refused by default
+        FtpTransport(cfg | {"tls_verify": True}, "pw")
+    reused: list[bool] = []
+    orig = transports.ReuseTLS.ntransfercmd
+
+    def spy(self: transports.ReuseTLS, *a: object, **k: object) -> tuple[object, int | None]:
+        conn, size = orig(self, *a, **k)  # type: ignore[arg-type]
+        reused.append(conn.session_reused)  # type: ignore[attr-defined]
+        return conn, size
+
+    monkeypatch.setattr(transports.ReuseTLS, "ntransfercmd", spy)
+    with FtpTransport(cfg | {"tls_verify": False}, "pw") as t:
+        t.put(src, "a.jpg")
+        assert t.exists("a.jpg")
+    assert (home / "x/a.jpg").read_bytes() == b"s" * 5000
+    assert reused and all(reused)
