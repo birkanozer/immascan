@@ -21,7 +21,11 @@ import paramiko
 import smbclient
 import smbprotocol.exceptions
 
+from immascan_api import outbound
+from immascan_api.jobs import JobError
+
 TIMEOUT = 20
+CODES = outbound.Codes("invalid_config", "connect_failed", "connect_failed")
 
 
 class TransportError(Exception):
@@ -45,6 +49,28 @@ class Transport:
 
     def __exit__(self, *_: object) -> None:
         self.close()
+
+
+def vet(host: str) -> list[str]:
+    """Resolve `host` once; return every address (all vetted) to try in turn. A target may be on
+    the LAN or the internet, so only the always-bad destinations are refused (`invalid_config`):
+    loopback, link-local, metadata, CGNAT, NAT64, embedded IPv4. No answer is `connect_failed`."""
+    try:
+        return list(dict.fromkeys(a.split("%")[0] for a in outbound.vet(host, codes=CODES)))
+    except JobError as e:
+        raise TransportError(str(e)) from None
+
+
+def first[T](host: str, connect: Callable[[str], T]) -> T:
+    """`connect` to the vetted addresses of `host` in turn (a dual-stack host may answer on only
+    one family); the first that works wins, else the last error is raised."""
+    err = OSError("no address")
+    for addr in vet(host):
+        try:
+            return connect(addr)
+        except OSError as e:
+            err = e
+    raise err
 
 
 def safe_dir(root: Path, sub: str) -> Path:
@@ -108,12 +134,17 @@ class SftpTransport(Transport):
     ) -> None:
         self.t: paramiko.Transport | None = None
         try:
-            sock = socket.create_connection((cfg["host"], cfg["port"]), TIMEOUT)
+            sock = first(
+                cfg["host"], lambda addr: socket.create_connection((addr, cfg["port"]), TIMEOUT)
+            )
             self.t = paramiko.Transport(sock)
             self.t.start_client(timeout=TIMEOUT)
         except OSError, paramiko.SSHException:
             self.close()
             raise TransportError("connect_failed") from None
+        except TransportError:  # a refused address
+            self.close()
+            raise
         try:
             seen = fingerprint(self.t.get_remote_server_key())
             if (pinned := cfg.get("host_key")) is None:
@@ -199,7 +230,8 @@ class FtpTransport(Transport):
         else:
             self.ftp = ftplib.FTP(timeout=TIMEOUT)
         try:
-            self.ftp.connect(cfg["host"], cfg["port"])
+            first(cfg["host"], lambda addr: self.ftp.connect(addr, cfg["port"]))
+            self.ftp.host = cfg["host"]  # TLS server name and certificate check use the name
             self.ftp.login(cfg["username"], password or "")
             if isinstance(self.ftp, ftplib.FTP_TLS):
                 self.ftp.prot_p()
@@ -209,6 +241,9 @@ class FtpTransport(Transport):
         except OSError, ftplib.Error:
             self.close()
             raise TransportError("connect_failed") from None
+        except TransportError:  # a refused address
+            self.close()
+            raise
         try:
             for part in (p for p in cfg.get("path", "").split("/") if p):
                 try:
@@ -256,6 +291,10 @@ class FtpTransport(Transport):
 class SmbTransport(Transport):
     def __init__(self, cfg: dict[str, Any], password: str | None) -> None:
         self.host = cfg["host"]
+        # shortcut: smbclient resolves the name itself (an IP breaks Kerberos and IPv6 UNC paths),
+        # so DNS could change between this check and the connect; upgrade to connecting by the
+        # checked address if SMB targets ever need to be safe against a hostile resolver.
+        vet(self.host)
         parts = [cfg["share"], *(p for p in cfg.get("path", "").replace("\\", "/").split("/") if p)]
         self.base = "\\\\" + "\\".join([self.host, *parts])
         try:
@@ -308,14 +347,32 @@ class ImmichTransport(Transport):
     """`POST /api/assets` with the API key; a duplicate (Immich answers 200) counts as done."""
 
     def __init__(self, cfg: dict[str, Any], api_key: str | None, http: httpx.Client | None = None):
-        self.http = http or httpx.Client(timeout=60, verify=cfg["tls_verify"])
-        self.base = cfg["url"].rstrip("/")
-        self.headers = {"x-api-key": api_key or "", "Accept": "application/json"}
-        try:
-            r = self.http.get(f"{self.base}/api/users/me", headers=self.headers)
-        except httpx.HTTPError:
+        self.http = http or httpx.Client(
+            timeout=60, verify=cfg["tls_verify"], follow_redirects=False
+        )
+        try:  # pinned: every request goes to an address that passed the check, no redirects
+            devices = outbound.pins(cfg["url"], codes=CODES)
+        except JobError as e:
             self.close()
-            raise TransportError("connect_failed") from None
+            raise TransportError(str(e)) from None
+        self.headers = {"x-api-key": api_key or "", "Accept": "application/json"}
+        r = None
+        for self.dev in devices:  # the first address that connects stays pinned for the rest
+            self.base = self.dev.base.rstrip("/")
+            try:
+                r = self.http.send(
+                    self.dev.request(
+                        self.http, "GET", f"{self.base}/api/users/me", headers=self.headers
+                    )
+                )
+                break
+            except httpx.ConnectError, httpx.ConnectTimeout:
+                continue
+            except httpx.HTTPError:
+                break
+        if r is None:
+            self.close()
+            raise TransportError("connect_failed")
         # only a 401 is a bad key: a key scoped to uploads gets 403 here and still uploads fine
         if r.status_code == 401:
             self.close()
@@ -332,12 +389,15 @@ class ImmichTransport(Transport):
         }
         try:
             with src.open("rb") as f:
-                r = self.http.post(
+                req = self.dev.request(
+                    self.http,
+                    "POST",
                     f"{self.base}/api/assets",
                     headers=self.headers,
                     data=fields,
                     files={"assetData": (name, f, MIME.get(src.suffix.lower(), "image/jpeg"))},
                 )
+                r = self.http.send(req)
             asset = r.json()["id"] if r.status_code in (200, 201) else None
         except httpx.HTTPError, OSError, ValueError, KeyError:
             raise TransportError("upload_failed") from None

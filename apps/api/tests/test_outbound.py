@@ -87,6 +87,34 @@ def test_one_bad_answer_is_enough_and_lan_mode_refuses_public(
         outbound.pin("http://h.test/", lan=True)
 
 
+@pytest.mark.parametrize(
+    ("addr", "ok"),
+    [
+        ("192.168.1.10", True),  # leak-scan: allow
+        ("10.0.0.5", True),  # leak-scan: allow
+        ("172.18.0.3", True),  # a compose service  # leak-scan: allow
+        ("::ffff:192.168.1.10", True),  # leak-scan: allow
+        ("fd12::7", True),
+        ("fd00:ec2::254", False),  # AWS IPv6 IMDS sits inside fc00::/7
+        ("::ffff:127.0.0.1", False),
+        ("127.0.0.1", False),
+        ("169.254.169.254", False),  # leak-scan: allow
+        ("fe80::1", False),
+        ("::ffff:169.254.169.254", False),  # leak-scan: allow
+        ("fd20:ce::254", False),  # GCE IPv6 metadata
+    ],
+)
+def test_lan_mode_still_applies_the_blocklist(
+    monkeypatch: pytest.MonkeyPatch, addr: str, ok: bool
+) -> None:
+    monkeypatch.setattr(outbound, "_resolve", lambda host: [addr])
+    if ok:
+        assert outbound.pin("http://h.test/", lan=True)
+    else:
+        with pytest.raises(JobError, match="invalid_config"):
+            outbound.pin("http://h.test/", lan=True)
+
+
 @pytest.mark.parametrize("url", ["ftp://a.test/x", "file:///etc/passwd", "http:///x", "http://a:b"])
 def test_only_http_with_a_host(url: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(outbound, "_resolve", lambda host: [PUBLIC])

@@ -1,9 +1,12 @@
 import contextlib
 import datetime
+import ftplib
+import ipaddress
 import logging
 import os
+import socket
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import httpx2 as httpx
@@ -15,7 +18,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
-from immascan_api import jobs, transports, vault
+from immascan_api import jobs, outbound, transports, vault
 from immascan_api.exports import filename, run_export
 from immascan_api.models import Export, ExportHash, ExportTarget, Job, Photo, Scan
 from immascan_api.transports import (
@@ -38,6 +41,29 @@ from sqlalchemy.orm import Session
 def hold_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
     """The tests run export jobs themselves; the dispatcher must not race them."""
     monkeypatch.setattr(jobs, "_claim", lambda engine: None)
+
+
+PUBLIC = "93.184.216.34"  # leak-scan: allow
+
+
+@pytest.fixture(autouse=True)
+def dns(monkeypatch: pytest.MonkeyPatch) -> Callable[[ipaddress._BaseAddress], bool]:
+    """Fake names resolve to a public address, IP literals to themselves, anything else not at
+    all. The loopback test servers stay reachable; every other blocked range is still refused."""
+    known = {"immich.test", "nas"}
+
+    def resolve(host: str) -> list[str]:
+        if host in known:
+            return [PUBLIC]
+        try:
+            return [str(ipaddress.ip_address(host))]
+        except ValueError:
+            raise OSError("no dns") from None
+
+    real = outbound._blocked
+    monkeypatch.setattr(outbound, "_resolve", resolve)
+    monkeypatch.setattr(outbound, "_blocked", lambda ip: not ip.is_loopback and real(ip))
+    return real  # type: ignore[no-any-return]
 
 
 @pytest.fixture
@@ -763,3 +789,140 @@ def test_ftps_upload_reuses_the_tls_session(
         assert t.exists("a.jpg")
     assert (home / "x/a.jpg").read_bytes() == b"s" * 5000
     assert reused and all(reused)
+
+
+# --- targets cannot reach the always-bad destinations -------------------------------------
+
+BAD = "169.254.169.254"  # cloud metadata  # leak-scan: allow
+
+
+@pytest.mark.parametrize("addr", [BAD, "100.64.0.1", "fd00:ec2::254", "::ffff:169.254.169.254"])
+def test_save_time_refuses_blocked_hosts(app_client: TestClient, addr: str) -> None:
+    for kind, cfg in (
+        ("ftp", {"host": addr, "username": "u"}),
+        ("sftp", {"host": addr, "username": "u"}),
+        ("smb", {"host": addr, "share": "s", "username": "u"}),
+        ("immich", {"url": f"http://[{addr}]/"}),
+    ):
+        body = {"kind": kind, "name": "n", "config": cfg, "secret": "pw"}
+        r = app_client.post("/api/targets", json=body)
+        assert (r.status_code, r.json()["detail"]) == (422, "invalid_config"), kind
+    # an unresolvable name is saved (the network may be down); a LAN address is fine
+    make(app_client, "ftp", {"host": "gone.test", "username": "u"})
+    make(app_client, "ftp", {"host": "192.168.1.20", "username": "u"})  # leak-scan: allow
+
+
+def test_transports_refuse_blocked_addresses_before_connecting(
+    smb: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(socket, "create_connection", pytest.fail)
+    monkeypatch.setattr(ftplib.FTP, "connect", pytest.fail)
+    cfg = {"host": BAD, "port": 22, "username": "u", "tls": False, "tls_verify": True}
+    with pytest.raises(TransportError, match="invalid_config"):
+        SftpTransport(cfg, "pw", pytest.fail)
+    with pytest.raises(TransportError, match="invalid_config"):
+        FtpTransport(cfg, "pw")
+    with pytest.raises(TransportError, match="invalid_config"):
+        SmbTransport(SMB_CFG | {"host": BAD}, "pw")
+    with pytest.raises(TransportError, match="invalid_config"):
+        ImmichTransport(
+            {"url": f"http://{BAD}/", "tls_verify": True}, "key-1", FakeImmich().client()
+        )
+    monkeypatch.setattr(outbound, "_resolve", lambda host: [PUBLIC, BAD])  # one bad answer
+    with pytest.raises(TransportError, match="invalid_config"):
+        FtpTransport(cfg | {"host": "mixed.test"}, "pw")
+
+
+def test_ftp_connects_to_the_checked_address_and_keeps_the_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[object] = []
+    monkeypatch.setattr(outbound, "_resolve", lambda host: [PUBLIC])
+    monkeypatch.setattr(ftplib.FTP, "connect", lambda self, host, port: seen.append((host, port)))
+    monkeypatch.setattr(ftplib.FTP, "login", lambda self, *a: seen.append(self.host))
+    monkeypatch.setattr(ftplib.FTP, "cwd", lambda self, p: seen.append("cwd"))
+    monkeypatch.setattr(ftplib.FTP, "voidcmd", lambda self, c: seen.append(c))
+    cfg = {"host": "nas.test", "port": 21, "username": "u", "tls": False, "tls_verify": True}
+    FtpTransport(cfg, "pw")
+    assert seen[:2] == [(PUBLIC, 21), "nas.test"]  # connect by IP, TLS name stays the host
+
+
+def test_immich_is_pinned_and_redirects_are_not_followed(tmp_path: Path) -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        return httpx.Response(302, headers={"Location": f"http://{BAD}/latest"})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    src = tmp_path / "a.jpg"
+    src.write_bytes(b"x")
+    t = ImmichTransport({"url": "http://immich.test:2283/pre/", "tls_verify": True}, "k", http)
+    with pytest.raises(TransportError, match="upload_failed"):
+        t.put(src, "a.jpg")
+    assert {str(c.url.host) for c in calls} == {PUBLIC}  # the name was never connected to
+    assert calls[0].headers["host"] == "immich.test:2283"
+    assert calls[1].url.path == "/pre/api/assets"
+
+
+def test_loopback_targets_are_refused(
+    app_client: TestClient,
+    dns: Callable[..., bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(outbound, "_blocked", dns)  # the real check, without the test allowance
+    monkeypatch.setattr(socket, "create_connection", pytest.fail)
+    cfg = {"port": 22, "username": "u", "tls": False, "tls_verify": True}
+    for host in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        body = {"kind": "ftp", "name": "n", "config": {"host": host, "username": "u"}}
+        assert app_client.post("/api/targets", json=body).status_code == 422
+        with pytest.raises(TransportError, match="invalid_config"):
+            SftpTransport(cfg | {"host": host}, "pw", pytest.fail)
+        with pytest.raises(TransportError, match="invalid_config"):
+            FtpTransport(cfg | {"host": host}, "pw")
+
+
+@pytest.mark.parametrize("host", ["10.1.2.3", "fd12::7", "93.184.216.34"])  # leak-scan: allow
+def test_lan_ula_and_public_targets_connect(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    seen: list[str] = []
+    monkeypatch.setattr(ftplib.FTP, "connect", lambda self, h, port: seen.append(h))
+    monkeypatch.setattr(ftplib.FTP, "login", lambda self, *a: None)
+    monkeypatch.setattr(ftplib.FTP, "voidcmd", lambda self, c: "")
+    cfg = {"host": host, "port": 21, "username": "u", "tls": False, "tls_verify": True}
+    FtpTransport(cfg, "pw")
+    assert seen == [host]
+
+
+def test_dual_stack_host_tries_the_next_checked_address(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    v6 = "2606:4700::1111"
+    monkeypatch.setattr(outbound, "_resolve", lambda host: [v6, PUBLIC])
+    tried: list[str] = []
+
+    def connect(self: ftplib.FTP, host: str, port: int) -> None:
+        tried.append(host)
+        if host == v6:
+            raise OSError("unreachable")
+
+    monkeypatch.setattr(ftplib.FTP, "connect", connect)
+    monkeypatch.setattr(ftplib.FTP, "login", lambda self, *a: None)
+    monkeypatch.setattr(ftplib.FTP, "voidcmd", lambda self, c: "")
+    cfg = {"host": "nas.test", "port": 21, "username": "u", "tls": False, "tls_verify": True}
+    FtpTransport(cfg, "pw")
+    assert tried == [v6, PUBLIC]
+
+    hosts: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        hosts.append(req.url.host)
+        if req.url.host == v6:
+            raise httpx.ConnectError("unreachable")
+        return httpx.Response(201, json={"id": "a1"})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    src = tmp_path / "a.jpg"
+    src.write_bytes(b"x")
+    t = ImmichTransport({"url": "http://nas.test/", "tls_verify": True}, "k", http)
+    assert t.put(src, "a.jpg") == "a1"
+    assert hosts == [v6, PUBLIC, PUBLIC]  # the address that connected stays pinned

@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.1.2] - 2026-12-10
+
+### Security
+
+- Scanner addresses (LAN mode) no longer accept the AWS IPv6 metadata range `fd00:ec2::/32`, which sits inside `fc00::/7`, or loopback and link-local addresses written as IPv4-mapped IPv6: the blocklist now applies in LAN mode too.
+- GCE IPv6 metadata (`fd20:ce::/32`) is blocked as well.
+- Export targets (FTP, FTPS, SFTP, SMB, Immich) refuse loopback, link-local, cloud-metadata, CGNAT and NAT64 destinations, when the target is saved and again on every connect (`invalid_config`). LAN and internet hosts still work. Immich requests connect to the checked address and never follow redirects; FTP and SFTP connect to the checked address too. SMB checks the name but lets the SMB client resolve it again.
+
 ## [v1.1.1] - 2026-12-10
 
 ### Changed

@@ -43,8 +43,15 @@ LAN = [
 ]
 NEVER = [
     ipaddress.ip_network(n)
-    for n in ("0.0.0.0/8", "100.64.0.0/10", "fd00:ec2::/32", "64:ff9b::/96", "64:ff9b:1::/48")
-]  # "this" net, CGNAT (some cloud metadata lives there), AWS IPv6 IMDS, NAT64
+    for n in (
+        "0.0.0.0/8",
+        "100.64.0.0/10",
+        "fd00:ec2::/32",
+        "fd20:ce::/32",
+        "64:ff9b::/96",
+        "64:ff9b:1::/48",
+    )
+]  # "this" net, CGNAT (some cloud metadata lives there), AWS IPv6 IMDS, GCE IPv6 metadata, NAT64
 
 
 def _resolve(host: str) -> list[str]:
@@ -91,16 +98,10 @@ class Device:
         return client.build_request(method, url, extensions={"sni_hostname": self.host}, **kw)
 
 
-def pin(url: str, lan: bool = False, codes: Codes = DEFAULT) -> Device:
-    """Resolve the host once; http(s) only and every address must be allowed (else `invalid`)."""
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    try:
-        port = parts.port
-    except ValueError:
-        raise JobError(codes.invalid) from None
-    if parts.scheme not in ("http", "https") or not host:
-        raise JobError(codes.invalid)
+def vet(host: str, lan: bool = False, codes: Codes = DEFAULT) -> list[str]:
+    """Resolve `host` once; every address must be allowed (else `invalid`). In LAN mode an
+    address must also be in a LAN range and pass the same loopback/metadata/embedded-IPv4 checks
+    (fc00::/7 holds the AWS IPv6 IMDS)."""
     try:
         addrs = _resolve(host)
     except OSError as e:
@@ -109,15 +110,42 @@ def pin(url: str, lan: bool = False, codes: Codes = DEFAULT) -> Device:
         ip = ipaddress.ip_address(addr.split("%")[0])
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
             ip = ip.ipv4_mapped
-        if not any(ip in n for n in LAN) if lan else _blocked(ip):
+        if _blocked(ip) or (lan and not any(ip in n for n in LAN)):
             raise JobError(codes.invalid)
-    ip_host = addrs[0].split("%")[0]
-    ip_host = f"[{ip_host}]" if ":" in ip_host else ip_host
-    netloc = f"{ip_host}:{port}" if port else ip_host
-    origin = f"{parts.scheme}://{netloc}"
-    return Device(
-        origin + parts.path, origin, host, parts.netloc.rpartition("@")[2], codes.unsupported
-    )
+    return addrs
+
+
+def pin(url: str, lan: bool = False, codes: Codes = DEFAULT) -> Device:
+    """Resolve the host once; http(s) only and every address must be allowed (else `invalid`)."""
+    return pins(url, lan, codes)[0]
+
+
+def pins(url: str, lan: bool = False, codes: Codes = DEFAULT) -> list[Device]:
+    """One Device per vetted address, in resolver order, for callers that retry the next address
+    when a connect fails (a dual-stack host with an unreachable AAAA record)."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    try:
+        port = parts.port
+    except ValueError:
+        raise JobError(codes.invalid) from None
+    if parts.scheme not in ("http", "https") or not host:
+        raise JobError(codes.invalid)
+    devices = []
+    for addr in dict.fromkeys(a.split("%")[0] for a in vet(host, lan, codes)):
+        ip_host = f"[{addr}]" if ":" in addr else addr
+        netloc = f"{ip_host}:{port}" if port else ip_host
+        origin = f"{parts.scheme}://{netloc}"
+        devices.append(
+            Device(
+                origin + parts.path,
+                origin,
+                host,
+                parts.netloc.rpartition("@")[2],
+                codes.unsupported,
+            )
+        )
+    return devices
 
 
 def check(url: str, lan: bool = False, codes: Codes = DEFAULT) -> None:

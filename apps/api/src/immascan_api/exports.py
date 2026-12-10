@@ -8,6 +8,7 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 import numpy as np
 import pyvips
@@ -18,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import auth, imaging, jobs, metadata, restore, vault
+from immascan_api import auth, imaging, jobs, metadata, restore, transports, vault
 from immascan_api.cleanup import after_export, setting
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, now
@@ -117,6 +118,15 @@ def check_config(kind: str, config: dict[str, Any]) -> dict[str, Any]:
             safe_dir(Settings.from_env().export_root, cfg["path"])
         except TransportError:
             raise HTTPException(422, "path_outside_root") from None
+    else:  # an unresolvable host passes (the network may be down now); every connect checks again
+        try:
+            host = (urlsplit(cfg["url"]).hostname or "") if kind == "immich" else cfg["host"]
+            transports.vet(host)
+        except ValueError:  # a URL urlsplit cannot parse
+            raise HTTPException(422, "invalid_config") from None
+        except TransportError as e:
+            if str(e) == "invalid_config":
+                raise HTTPException(422, "invalid_config") from None
     return cfg
 
 
