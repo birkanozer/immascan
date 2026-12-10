@@ -9,7 +9,7 @@ Self-hosted, container-only web app for digitizing old printed photos: scan seve
 - Public repo: every push runs gitleaks and `scripts/leak_scan.py --range origin/<branch>..HEAD` first; a hit stops the push (`leak-scan: allow` only for documented examples).
 - Public repo: no real personal photos, faces or names in git (fixtures, docs, screenshots). Images only with a source + licence line in the folder's `SOURCES.md`; the gate enforces it.
 - Licence is PolyForm Noncommercial 1.0.0 (GPL-incompatible): GPL tools (exiftool, scanimage) only via subprocess, never link or copy GPL code. Ship only permissive models in the image; non-commercial weights (InsightFace) only via the model runner's user download.
-- Never destroy a raw scan before its master crops exist; never mark an export done before the target confirms. Cleanup keeps people, face samples, embeddings and export hashes.
+- Never destroy a raw scan before its master crops exist; never mark an export done before the target confirms. Cleanup keeps people, named face samples (with crops and embeddings) and export hashes; unnamed samples go with their photo (data minimisation).
 - Every face embedding stores its `model_id`; every face sample keeps its crop (model switch must not lose tagging).
 - Never hold a full-resolution page as a NumPy float array (Pi memory); use pyvips + preview.
 

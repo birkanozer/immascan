@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from immascan_api import auth, jobs
+from immascan_api import auth, faces, jobs
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine
 from immascan_api.models import Export, Job, Photo, Scan, Setting
@@ -52,6 +52,7 @@ def clear_photos(db: Session, data: Path, photo_ids: list[str]) -> int:
     )
     files = [p.master_path for p in photos] + [p.render_path or "" for p in photos]
     scan_ids = {p.scan_id for p in photos}
+    crops = [c for p in photos for c in faces.drop_boxes(db, p.id)]  # unnamed samples go
     for p in photos:
         db.delete(p)
     db.flush()
@@ -60,7 +61,7 @@ def clear_photos(db: Session, data: Path, photo_ids: list[str]) -> int:
             files.append(scan.path)
             db.delete(scan)
     db.commit()
-    for rel in files:
+    for rel in files + crops:
         _unlink(data, rel)
     for p in photos:  # preview, dust mask and the rest of photos/<id>/
         _rmtree(data, f"photos/{p.id}")

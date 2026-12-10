@@ -60,7 +60,9 @@ services:
   model-insightface:                           # optional model runner, non-commercial weights downloaded by you
     image: ghcr.io/birkanozer/immascan-model:${IMMASCAN_TAG:-latest}
     restart: unless-stopped
-    environment: {IMMASCAN_MODEL: insightface-buffalo_l, IMMASCAN_ACCEPT_LICENCE: "true"}
+    # Setting IMMASCAN_ACCEPT_LICENCE to "true" means you accept InsightFace's non-commercial
+    # licence (shown in Settings > Models); only then does the runner download the weights.
+    environment: {IMMASCAN_MODEL: insightface-buffalo_l, IMMASCAN_ACCEPT_LICENCE: ""}
     volumes: ["./models/insightface:/models"]
     user: "1000:1000"
     read_only: true

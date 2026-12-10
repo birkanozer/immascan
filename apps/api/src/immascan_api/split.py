@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import imaging, jobs, scans
+from immascan_api import faces, imaging, jobs, scans
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine
@@ -92,6 +92,8 @@ def apply_rects(s: Session, data: Path, scan: Scan, rects: list[dict[str, Any]])
         raise jobs.JobError("scan_locked")
     staged: list[tuple[Path, Path]] = []  # tmp -> final
     created: list[Path] = []
+    crops: list[str] = []  # face crops of photos that are cut again or gone
+    cut: list[str] = []  # photos with a new master: their faces are looked for again
     try:
         for index, r in enumerate(rects):
             rect = {k: float(r[k]) for k in RECT_KEYS}
@@ -104,6 +106,9 @@ def apply_rects(s: Session, data: Path, scan: Scan, rects: list[dict[str, Any]])
                 photo = Photo(scan_id=scan.id, index=index, rect=rect, master_path="")
                 s.add(photo)
                 s.flush()  # assigns the id
+            else:
+                crops += faces.drop_boxes(s, photo.id)  # the old boxes sit on the old picture
+            cut.append(photo.id)
             folder = data / "photos" / photo.id
             if new:
                 created.append(folder)
@@ -122,6 +127,7 @@ def apply_rects(s: Session, data: Path, scan: Scan, rects: list[dict[str, Any]])
             photo.master_path = f"photos/{photo.id}/master.tif"
             photo.status = "review"  # a new crop is a new picture: it needs a look again
         for i in gone:
+            crops += faces.drop_boxes(s, i)
             s.delete(old[i])
         scan.status = "split"
         s.commit()
@@ -136,6 +142,10 @@ def apply_rects(s: Session, data: Path, scan: Scan, rects: list[dict[str, Any]])
         os.replace(tmp, final)
     for i in gone:
         shutil.rmtree(data / "photos" / i, ignore_errors=True)
+    faces.unlink_crops(data, crops)
+    for i in cut:  # the masters are in place now, so a job may read them
+        faces.enqueue_detect(s, i)
+    s.commit()
 
 
 jobs.HANDLERS |= {"scan_split": scan_split, "scan_crop": scan_crop}

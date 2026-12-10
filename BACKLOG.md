@@ -10,10 +10,6 @@
 - [ ] t02 colour restoration (classical) with golden tests
 - [ ] t03 dust mask + Telea + MI-GAN, mask editor
 - [ ] t04 duplicate check (pHash/dHash, export hashes)
-### m05-faces — name people across photos with life stages · status: planned · est. 4-5 h
-- [ ] t01 detection + sample crops + embeddings (model_id)
-- [ ] t02 people, stages, suggestions API + UI
-- [ ] t03 model runner image + registry (InsightFace user download) + embedder switch/re-embed
 ### m07-release-1-0 — v1.0.0 ready for others · status: planned · est. ~2 h
 - [ ] t01 final platform matrix, screenshots from synthetic data, docs
 - [ ] t02 hardening review + e2e; decision on going public + GHCR
@@ -28,6 +24,7 @@
 
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
+- [ ] faces: a box the user deleted comes back on the next detection (rotation, re-detect, person deletion) because rejected boxes are not remembered; store them or compare against deleted boxes
 - [ ] Intermittent PytestUnhandledThreadExceptionWarning from the in-process SFTP test server thread in test_export.py (trivial)
 - [ ] Leak guard in the gate for the public repo (gitleaks + personal string lists, oafe `tools/leak_scan.py` pattern) (patch)
 

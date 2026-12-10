@@ -318,11 +318,16 @@ def _yunet() -> cv2.FaceDetectorYN:
     return cv2.FaceDetectorYN.create(str(YUNET), "", (320, 320), score_threshold=0.8)
 
 
-def yunet_faces(bgr: NDArray[np.uint8]) -> list[float]:
+def yunet_rows(bgr: NDArray[np.uint8]) -> NDArray[np.float32]:
+    """YuNet detections, one row each: x, y, w, h, five (x, y) landmarks, score (px)."""
     detector = _yunet()
     detector.setInputSize((bgr.shape[1], bgr.shape[0]))
     _, faces = detector.detect(bgr)
-    return [] if faces is None else [float(f[-1]) for f in faces]
+    return np.empty((0, 15), np.float32) if faces is None else np.asarray(faces, np.float32)
+
+
+def yunet_faces(bgr: NDArray[np.uint8]) -> list[float]:
+    return [float(f[-1]) for f in yunet_rows(bgr)]
 
 
 def orient(bgr: NDArray[np.uint8], faces: Faces = yunet_faces) -> tuple[int, bool]:

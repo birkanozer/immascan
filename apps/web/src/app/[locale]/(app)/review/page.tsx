@@ -2,7 +2,7 @@
 import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useEffect, useState} from 'react';
-import {Compare} from '@/components/compare';
+import {FaceEditor} from '@/components/face-editor';
 import {MetadataPanel} from '@/components/metadata-panel';
 import {Link} from '@/i18n/navigation';
 import {api} from '@/lib/api';
@@ -36,6 +36,7 @@ export default function Review() {
     );
     try {
       await api(`/photos/${photo.id}`, 'PATCH', {rotation});
+      await qc.invalidateQueries({queryKey: ['faces', photo.id]}); // the boxes turned with the photo
     } catch (err) {
       setError(errorCode(err));
       await qc.invalidateQueries({queryKey: ['photos']});
@@ -75,7 +76,7 @@ export default function Review() {
       </div>
       {error && <p role="alert">{t(errorKey(error))}</p>}
       <div className="split">
-        <Compare before={src('original')} after={src('preview')} />
+        <FaceEditor key={photo.id} photoId={photo.id} before={src('original')} after={src('preview')} />
         <MetadataPanel photos={[photo]} onSaved={() => qc.invalidateQueries({queryKey: ['photos']})} />
       </div>
       <div className="toolbar">

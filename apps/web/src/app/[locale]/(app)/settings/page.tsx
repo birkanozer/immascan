@@ -1,6 +1,9 @@
 'use client';
 import {useTranslations} from 'next-intl';
 import {CleanupSettings} from '@/components/cleanup-settings';
+import {FaceDataSettings} from '@/components/face-data-settings';
+import {ModelsSettings} from '@/components/models-settings';
+import {StageSettings} from '@/components/stage-settings';
 import {Link} from '@/i18n/navigation';
 
 const pages = ['places', 'maps'] as const;
@@ -21,6 +24,9 @@ export default function Page() {
         </li>
       </ul>
       <CleanupSettings />
+      <StageSettings />
+      <ModelsSettings />
+      <FaceDataSettings />
     </>
   );
 }

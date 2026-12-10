@@ -594,21 +594,6 @@ def test_candidates_list_ready_before_exported(
 # --- review round 2 ------------------------------------------------------------------------
 
 
-def test_strip_faces_is_rejected_until_faces_exist(
-    app_client: TestClient, data_dir: Path, root: Path
-) -> None:
-    pid = add_photo(app_client, data_dir)
-    r = app_client.post(
-        "/api/exports",
-        json={
-            "photo_ids": [pid],
-            "target_id": folder_target(app_client),
-            "options": {"strip_faces": True},
-        },
-    )
-    assert r.status_code == 422
-
-
 def test_exports_filter_by_job(app_client: TestClient, data_dir: Path, root: Path) -> None:
     tid = folder_target(app_client)
     a, b = add_photo(app_client, data_dir), add_photo(app_client, data_dir)

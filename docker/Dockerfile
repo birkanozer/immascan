@@ -21,6 +21,26 @@ COPY apps/api/src apps/api/src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable --package immascan-api
 
+# SFace (Apache-2.0, OpenCV Zoo) is fetched here and not kept in the repo. The sha256 values below
+# are plain on purpose: they pin the files (also in weights/SOURCES.md and scripts/dev_models.sh),
+# and the API checks the weights' hash again at run time. Apache-2.0 §4(a) asks for the licence
+# text to travel with the weights, so it is fetched from the same commit and kept beside them.
+FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58 AS weights
+RUN mkdir /weights && python - <<'EOF'
+import hashlib, urllib.request
+base = "https://github.com/opencv/opencv_zoo/raw/26cc381e/models/face_recognition_sface/"
+files = [  # (name upstream, name here, sha256)
+    ("face_recognition_sface_2021dec.onnx", "face_recognition_sface_2021dec.onnx",
+     "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"),
+    ("LICENSE", "face_recognition_sface_2021dec.LICENSE",
+     "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"),
+]
+for src, name, sha in files:
+    data = urllib.request.urlopen(base + src, timeout=120).read()
+    assert hashlib.sha256(data).hexdigest() == sha, f"sha256 mismatch: {name}"
+    open("/weights/" + name, "wb").write(data)
+EOF
+
 FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58
 RUN apt-get update \
     && apt-get install -y --no-install-recommends sane-utils sane-airscan libimage-exiftool-perl \
@@ -29,6 +49,7 @@ RUN apt-get update \
     && mkdir /data && chown immascan:immascan /data
 COPY --from=venv /app/.venv /app/.venv
 COPY --from=web /web/out /app/web
+COPY --from=weights /weights /app/weights
 # the host updater (deploy/immascan-update.sh) extracts this, so the compose file always matches the image
 COPY deploy/compose.yaml /app/deploy/compose.yaml
 # late, so a new version does not bust the apt and dependency layers
@@ -39,6 +60,7 @@ ENV IMMASCAN_VERSION=$IMMASCAN_VERSION \
     PYTHONUNBUFFERED=1 \
     IMMASCAN_DATA=/data \
     IMMASCAN_WEB_DIR=/app/web \
+    IMMASCAN_WEIGHTS_DIR=/app/weights \
     IMMASCAN_PORT=8470 \
     IMMASCAN_LOG_LEVEL=info \
     IMMASCAN_TRUSTED_PROXIES=

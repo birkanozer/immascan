@@ -61,6 +61,18 @@ export const knownErrors = [
   'preview_not_ready',
   'job_failed',
   'scan_busy',
+  'face_not_found',
+  'person_not_found',
+  'sample_not_found',
+  'invalid_runner_url',
+  'runner_unreachable',
+  'runner_failed',
+  'runner_invalid_response',
+  'unsupported_model_kind',
+  'model_exists',
+  'model_not_found',
+  'model_not_ready',
+  'model_active',
 ] as const;
 
 /** Message key for an error code; unknown codes get the generic message, never raw server text. */

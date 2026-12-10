@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import imaging, photo_meta
+from immascan_api import faces, imaging, photo_meta
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db
@@ -94,6 +94,8 @@ def patch_photo(photo_id: str, body: PhotoPatch, db: Db) -> PhotoOut:
     photo_meta.check(db, body)
     photo = _get(db, photo_id)
     if body.rotation is not None:  # the user has decided, so the automatic guess no longer matters
+        if turned := (body.rotation - photo.rotation) % 360:
+            faces.turn_boxes(db, photo.id, turned)
         photo.rotation, photo.orientation_unsure = body.rotation, False
     photo_meta.apply(photo, body)
     db.commit()

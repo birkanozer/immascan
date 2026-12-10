@@ -16,9 +16,12 @@ from immascan_api import (
     auth,
     cleanup,
     exports,
+    faces,
     geo,
     imports,
     jobs,
+    models_api,
+    people,
     photos,
     places,
     scanners,
@@ -102,6 +105,9 @@ def create_app() -> FastAPI:
     app.include_router(support.router)
     app.include_router(split.router)
     app.include_router(photos.router)
+    app.include_router(faces.router)
+    app.include_router(people.router)
+    app.include_router(models_api.router)
     app.include_router(places.router)
     app.include_router(geo.router)
     app.include_router(tiles.router)

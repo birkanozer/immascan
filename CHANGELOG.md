@@ -2,7 +2,22 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [v0.7.0] - 2026-12-10
+
+### Added
+
+- Faces (m05): YuNet finds faces on the oriented photo in a job after every cut, rotation fix and re-detect request; each face gets a 112 px aligned crop (kept under `faces/`) and an SFace embedding (Apache-2.0, sha256-pinned, ships in the image) stored with its model id. Boxes can be added, moved and deleted by pointer or keyboard; they follow rotation.
+- People: name, note and birth year; assign, confirm and clear names; life stage suggested from birth year and photo year (thresholds in the `stage_thresholds` setting, default 13 and 26); suggestions rank people by their best sample (cosine, per-model threshold, "likely" and "maybe"). People screen with samples by stage, move and delete.
+- Erasure: deleting a person or a sample removes crops and embeddings; Settings has "Delete all face data" (people stay). Removing a photo or its box drops samples nobody named.
+- Models: model-runner image serves one registry entry (`IMMASCAN_MODEL`), downloads its weights only after `IMMASCAN_ACCEPT_LICENCE=true`, checks sha256, never ships them; first entry is InsightFace buffalo_l (non-commercial licence shown in `/info` and Settings). Settings > Models lists built-ins and runners with health and licence, registers runner URLs (LAN only), switches the active embedder and re-embeds every stored crop; old vectors stay.
+- Settings > General: editable life-stage ages (`GET`/`PUT /api/settings/stage_thresholds`). A new name recomputes the stage; clearing it resets it.
+- Export carries named faces: MWG-RS regions on the oriented image, `PersonInImage`, `People|name` / `People/name` keywords (m04's writer); the export option `strip_faces` (checkbox on the Export screen) leaves all of it out. Stage suggestions use the photo's date from m04.
+- API: `/api/photos/{id}/faces`, `/api/faces/{id}`, `/api/faces/{id}/suggestions`, `/api/people`, `/api/samples`, `/api/faces-data`, `/api/models`, `/api/settings/embedder`.
+
+### Changed
+
+- SQLite runs with `secure_delete`, so erased face vectors are overwritten on disk. Cleanup removes a photo's unnamed face samples with it (named ones stay). Re-detection after a re-crop hands a named sample its new box. SFace's and YuNet's licence texts ship next to the weights. Runner ids must match `[a-z0-9][a-z0-9_.-]{0,63}`.
+- SFace is not in the repo: the image build fetches it (sha256-checked) and `scripts/dev_models.sh` puts it in `~/.cache/immascan/models` for development; face tests skip without it.
 
 ### Fixed
 

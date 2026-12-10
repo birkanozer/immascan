@@ -27,6 +27,8 @@ def make_engine(path: Path) -> Engine:
         cur = conn.cursor()
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA foreign_keys=ON")
+        # erased rows (face vectors, 05-compliance) are overwritten, not left in free pages
+        cur.execute("PRAGMA secure_delete=ON")
         cur.execute("PRAGMA busy_timeout=5000")
         cur.close()
 

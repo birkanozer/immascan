@@ -16,3 +16,4 @@ One line per decision, newest last.
 - Version comes from the tag via the `IMMASCAN_VERSION` build arg; manifests stay at 0.0.0 (m0 ruling).
 - Brand identity: "night" palette (indigo tiles, carnelian wedge, teal scan line), Space Grotesk/Inter, voice and claims guard in [docs/brand/brand-guide.md](brand/brand-guide.md); marketing claims follow CHANGELOG only.
 - [0009 — eSCL is driven directly (httpx), SANE stays for USB; scans are stored as received](../plans/archive/20261210_0112_m01-scan-probe/decisions/0009-escl-direct-client.md)
+- Cleanup deletes unnamed face samples with their photo; named samples, people and export hashes stay (m05 ruling, data minimisation per 05-compliance).

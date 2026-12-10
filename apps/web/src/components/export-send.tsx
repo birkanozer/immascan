@@ -34,6 +34,7 @@ export function ExportSend() {
   const [targetId, setTargetId] = useState('');
   const [quality, setQuality] = useState('');
   const [includeMaster, setIncludeMaster] = useState(false);
+  const [stripFaces, setStripFaces] = useState(false);
   // the running job survives a reload (and the server render sees none)
   const jobId = useSyncExternalStore(subscribeJob, () => sessionStorage.getItem(JOB_KEY), () => null);
 
@@ -48,7 +49,7 @@ export function ExportSend() {
       api<Started>('/exports', 'POST', {
         photo_ids: [...selected],
         target_id: target,
-        options: {jpeg_quality: quality ? Number(quality) : null, include_master: includeMaster},
+        options: {jpeg_quality: quality ? Number(quality) : null, include_master: includeMaster, strip_faces: stripFaces},
       }),
     onSuccess: (r) => {
       sessionStorage.setItem(JOB_KEY, r.job_id);
@@ -122,6 +123,12 @@ export function ExportSend() {
         <span>
           <input type="checkbox" checked={includeMaster} onChange={(e) => setIncludeMaster(e.target.checked)} />{' '}
           {t('export.includeMaster')}
+        </span>
+      </label>
+      <label>
+        <span>
+          <input type="checkbox" checked={stripFaces} onChange={(e) => setStripFaces(e.target.checked)} />{' '}
+          {t('export.stripFaces')}
         </span>
       </label>
       {start.isError && <p role="alert">{t(errorKey(errorCode(start.error)))}</p>}

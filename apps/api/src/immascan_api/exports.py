@@ -24,8 +24,11 @@ from immascan_api.models import (
     Export,
     ExportHash,
     ExportTarget,
+    FaceSample,
     Job,
+    Person,
     Photo,
+    PhotoFace,
 )
 from immascan_api.transports import (
     FolderTransport,
@@ -183,6 +186,18 @@ def filename(template: str, p: Photo) -> str:
     return slug(name)[:120]
 
 
+def named_faces(db: Session, photo_id: str) -> list[metadata.Face]:
+    """The photo's faces that have a name, for the writer (regions, PersonInImage, keywords)."""
+    rows = db.execute(
+        select(PhotoFace.box, Person.name)
+        .join(FaceSample, FaceSample.id == PhotoFace.sample_id)
+        .join(Person, Person.id == FaceSample.person_id)
+        .where(PhotoFace.photo_id == photo_id)
+        .order_by(PhotoFace.id)
+    )
+    return [metadata.Face(name, (b["x"], b["y"], b["w"], b["h"])) for b, name in rows]
+
+
 def export_file(
     data: Path,
     photo: Photo,
@@ -193,7 +208,7 @@ def export_file(
 ) -> Path:
     """The JPEG to upload, with the photo's date, place, description and keywords written in.
     A render.jpg is copied unless a quality is asked for; otherwise `imaging.render` (master +
-    rotation) is encoded. `faces` stays empty until m05 supplies named faces."""
+    rotation) is encoded. `faces` are the named faces (normalised boxes on this oriented image)."""
     plain = tmp / "plain.jpg"
     if photo.render_path and quality is None:  # a render is already a rotated JPEG
         shutil.copyfile(data / photo.render_path, plain)
@@ -292,7 +307,8 @@ def _send_one(
         raise TransportError("photo_gone")
     base = filename(template, photo)
     with tempfile.TemporaryDirectory(prefix="immascan-export-") as tmp:
-        jpg = export_file(data, photo, options.get("jpeg_quality"), db_quality, Path(tmp))
+        faces = [] if options.get("strip_faces") else named_faces(db, photo.id)
+        jpg = export_file(data, photo, options.get("jpeg_quality"), db_quality, Path(tmp), faces)
         # a retry reuses the name its failed attempt chose, so a JPEG that did land is overwritten
         name = e.remote_ref or unique(t, base, ".jpg", photo.id)
         e.remote_ref = name
@@ -429,7 +445,7 @@ class Options(BaseModel):
     model_config = ConfigDict(extra="forbid")
     jpeg_quality: int | None = Field(default=None, ge=1, le=100)
     include_master: bool = False
-    # `strip_faces` arrives with m05 (named faces); until then it is rejected (extra=forbid)
+    strip_faces: bool = False  # no face regions, person names or People keywords in the file
 
 
 class ExportIn(BaseModel):

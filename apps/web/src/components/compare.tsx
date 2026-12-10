@@ -3,8 +3,9 @@ import {useTranslations} from 'next-intl';
 import {useEffect, useState} from 'react';
 
 /** Before/after view: drag the split (or use the arrow keys on it); hold `\` or the button
- * to see the whole original. Both images must have the same aspect ratio. */
-export function Compare({before, after}: {before: string; after: string}) {
+ * to see the whole original. Both images must have the same aspect ratio. `children` are laid
+ * over the photo (face boxes). */
+export function Compare({before, after, children}: {before: string; after: string; children?: React.ReactNode}) {
   const t = useTranslations('compare');
   const [pos, setPos] = useState(50);
   const [held, setHeld] = useState(false);
@@ -41,6 +42,7 @@ export function Compare({before, after}: {before: string; after: string}) {
           onChange={(e) => setPos(Number(e.target.value))}
           aria-label={t('slider')}
         />
+        {children}
       </div>
       <figcaption>
         <span>{t('before')}</span>

@@ -1,6 +1,6 @@
 # apps/model-runner
 
-Separate FastAPI service (package `immascan_model_runner`, uv workspace member) that will host one model per container so licences stay separated. m0 ships only the skeleton: `GET /health` and `GET /info` (`ready: false`).
+Separate FastAPI service (package `immascan_model_runner`, uv workspace member) that hosts one model per container so licences stay separated. `GET /health`, `GET /info` (licence, state, threshold, `ready`) and, for an embedder, `POST /embed` (112 px PNG in, vector out). `registry.py` lists the models (weights URL, sha256, licence); `main.Runner` verifies or downloads them.
 
 ## Commands (repo root)
 
@@ -10,6 +10,7 @@ Separate FastAPI service (package `immascan_model_runner`, uv workspace member) 
 
 ## Conventions
 
-- Depends on FastAPI and uvicorn only; never import `immascan_api`. The core talks to runners over HTTP on the compose network.
+- Depends on FastAPI, uvicorn, onnxruntime, numpy and Pillow; never import `immascan_api`. The core talks to runners over HTTP on the compose network.
 - The model is chosen by `IMMASCAN_MODEL`; weights live in the `/models` volume and are downloaded by the user, after the runner shows the licence and `IMMASCAN_ACCEPT_LICENCE=true` is set.
 - Keep ML dependencies out of the root dev group; add them to this package only.
+- A new model is one `registry.Entry` with a permissive or user-accepted licence, a pinned URL and sha256 read from the host's metadata. Tests use a fake entry and a fake downloader; real weights only in `tests/test_real_weights.py` (`-m models`, needs `IMMASCAN_TEST_MODELS`).

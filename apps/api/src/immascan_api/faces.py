@@ -1,0 +1,595 @@
+"""Faces on photos (FR-30, FR-34): detection on the oriented photo, one 112 px sample per box,
+embeddings. Face data is biometric (05-compliance): it stays on this machine, and vectors, crops
+and names never reach logs, job payloads, error codes or URLs."""
+
+import hashlib
+import math
+import os
+from collections.abc import Callable
+from functools import cache
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+import cv2
+import numpy as np
+import pyvips
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from starlette.exceptions import HTTPException
+
+from immascan_api import imaging, jobs, runners
+from immascan_api.auth import require_session
+from immascan_api.config import Settings
+from immascan_api.db import Db, make_engine
+from immascan_api.models import (
+    FaceEmbedding,
+    FaceSample,
+    Job,
+    JobStatus,
+    Model,
+    Person,
+    Photo,
+    PhotoFace,
+    Setting,
+)
+
+SFACE_FILE = "face_recognition_sface_2021dec.onnx"  # not in the repo: image build / dev_models.sh
+SFACE_SHA256 = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
+SFACE_THRESHOLD = 0.363  # SFace's published cosine threshold
+DEFAULT_THRESHOLD = 0.4  # for a model that reports none
+LIKELY_MARGIN = 0.15  # a match this far above the threshold is "likely"
+STAGE_THRESHOLDS = (13, 26)  # first age of youth and of adulthood; the setting `stage_thresholds`
+SFACE_ID = "sface-2021dec"  # the built-in embedder; the `embedder` setting names the active one
+CROP = 112
+DETECT_LONG_SIDE = 1600  # detect on a thumbnail, cut the 112 px crops from full resolution
+SAME_FACE_IOU = 0.3  # a detection overlapping a stored box this much is that box
+MANUAL_LONG_SIDE = 640  # px YuNet looks at inside a drawn box
+MIN_BOX = 0.02  # normalised: smaller than 2 % of the photo is not a face worth a sample
+Stage = Literal["childhood", "youth", "adulthood", "unknown"]
+Rows = Callable[[np.ndarray[Any, Any]], np.ndarray[Any, Any]]  # BGR image -> YuNet rows
+
+
+class EmbedError(Exception):
+    """The embedder could not produce a vector; the message is a snake_case code."""
+
+
+# --- geometry ---------------------------------------------------------------------------------
+
+Num = Annotated[float, Field(allow_inf_nan=False, ge=0, le=1)]
+
+
+class Box(BaseModel):
+    """Normalised x, y, w, h on the oriented photo."""
+
+    model_config = ConfigDict(extra="forbid")
+    x: Num
+    y: Num
+    w: Annotated[float, Field(allow_inf_nan=False, ge=MIN_BOX, le=1)]
+    h: Annotated[float, Field(allow_inf_nan=False, ge=MIN_BOX, le=1)]
+
+    @model_validator(mode="after")
+    def inside(self) -> Box:
+        if self.x + self.w > 1 + 1e-6 or self.y + self.h > 1 + 1e-6:
+            raise ValueError("box_out_of_bounds")
+        return self
+
+
+def box_iou(a: dict[str, float], b: dict[str, float]) -> float:
+    w = min(a["x"] + a["w"], b["x"] + b["w"]) - max(a["x"], b["x"])
+    h = min(a["y"] + a["h"], b["y"] + b["h"]) - max(a["y"], b["y"])
+    inter = max(0.0, w) * max(0.0, h)
+    return inter / (a["w"] * a["h"] + b["w"] * b["h"] - inter)
+
+
+def rotate_box(box: dict[str, float], degrees: int) -> dict[str, float]:
+    """The box after the photo is turned `degrees` (multiple of 90) clockwise."""
+    x, y, w, h = box["x"], box["y"], box["w"], box["h"]
+    for _ in range((degrees // 90) % 4):
+        x, y, w, h = 1 - (y + h), x, h, w
+    # float rounding can leave an edge box a hair outside the photo, which Box refuses
+    return {"x": min(max(x, 0.0), 1 - w), "y": min(max(y, 0.0), 1 - h), "w": w, "h": h}
+
+
+# --- images -----------------------------------------------------------------------------------
+
+
+# The ArcFace/SFace 112 px template: left eye, right eye, nose, left and right mouth corner.
+TEMPLATE = np.array(
+    [
+        [38.2946, 51.6963],
+        [73.5318, 51.5014],
+        [56.0252, 71.7366],
+        [41.5493, 92.3655],
+        [70.7299, 92.2041],
+    ],
+    np.float32,
+)
+
+
+def sface_path() -> Path | None:
+    """Where the SFace weights are: `IMMASCAN_WEIGHTS_DIR` (the image), then the dev cache that
+    scripts/dev_models.sh fills. None when absent: boxes are still found, vectors are not made."""
+    dirs = [os.environ.get("IMMASCAN_WEIGHTS_DIR"), str(Path.home() / ".cache/immascan/models")]
+    return next((p for d in dirs if d and (p := Path(d) / SFACE_FILE).is_file()), None)
+
+
+@cache
+def _load_sface(path: Path) -> cv2.FaceRecognizerSF:
+    if hashlib.sha256(path.read_bytes()).hexdigest() != SFACE_SHA256:
+        raise EmbedError("model_unavailable")  # a tampered file is as good as a missing one
+    return cv2.FaceRecognizerSF.create(str(path), "")
+
+
+def _sface() -> cv2.FaceRecognizerSF:
+    if (path := sface_path()) is None:
+        raise EmbedError("model_unavailable")
+    return _load_sface(path)
+
+
+def oriented(data: Path, photo: Photo) -> pyvips.Image:
+    """The photo as shown (rotation applied), 8-bit sRGB with three bands."""
+    img = imaging.render(data, photo)
+    if img.format != "uchar":  # a 16-bit master
+        img = (img / 257).cast("uchar")
+    return img[:3] if img.bands > 3 else img
+
+
+def _bgr(img: pyvips.Image) -> np.ndarray[Any, Any]:
+    return np.ascontiguousarray(img.numpy()[..., ::-1])
+
+
+def _region(
+    img: pyvips.Image, x: float, y: float, w: float, h: float, margin: float
+) -> tuple[np.ndarray[Any, Any], int, int]:
+    """BGR pixels around a box (px) plus the region's origin."""
+    x0, y0 = max(0, math.floor(x - margin)), max(0, math.floor(y - margin))
+    x1, y1 = min(img.width, math.ceil(x + w + margin)), min(img.height, math.ceil(y + h + margin))
+    return _bgr(img.crop(x0, y0, max(1, x1 - x0), max(1, y1 - y0))), x0, y0
+
+
+def aligned(img: pyvips.Image, row: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    """The 112 px crop of a face found at full-resolution `row` (YuNet row in photo px)."""
+    x, y, w, h = row[:4]
+    region, ox, oy = _region(img, x, y, w, h, margin=0.75 * max(w, h))
+    shifted = row.copy()
+    shifted[4:14:2] -= ox
+    shifted[5:14:2] -= oy
+    # a similarity transform of the five landmarks onto the template (what SFace's alignCrop does)
+    pts = shifted[4:14].reshape(5, 2).astype(np.float32)
+    matrix, _ = cv2.estimateAffinePartial2D(pts, TEMPLATE, method=cv2.LMEDS)
+    if matrix is None:  # degenerate landmarks: the plain squared box is still a usable sample
+        return _squared(img, x, y, w, h)
+    return np.asarray(cv2.warpAffine(region, matrix, (CROP, CROP), flags=cv2.INTER_LINEAR))
+
+
+def _squared(img: pyvips.Image, x: float, y: float, w: float, h: float) -> np.ndarray[Any, Any]:
+    side = max(w, h)
+    square, _, _ = _region(img, x + w / 2 - side / 2, y + h / 2 - side / 2, side, side, 0)
+    return cv2.resize(square, (CROP, CROP), interpolation=cv2.INTER_AREA)
+
+
+def manual_crop(img: pyvips.Image, box: dict[str, float]) -> np.ndarray[Any, Any]:
+    """The 112 px crop of a box the user drew. Landmarks come from YuNet inside the box when it
+    finds a face there; otherwise (a profile, a sketch) the box is squared and resized.
+    shortcut: no alignment without landmarks, upgrade if drawn boxes turn out tilted often."""
+    x, y = box["x"] * img.width, box["y"] * img.height
+    w, h = box["w"] * img.width, box["h"] * img.height
+    region, ox, oy = _region(img, x, y, w, h, margin=0.25 * max(w, h))
+    # YuNet sees at most MANUAL_LONG_SIDE px: a big box on a large master must not become a
+    # huge float input (Pi memory)
+    shrink = min(1.0, MANUAL_LONG_SIDE / max(region.shape[:2]))
+    small = np.asarray(
+        cv2.resize(region, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA), np.uint8
+    )
+    cx, cy = (x + w / 2 - ox) * shrink, (y + h / 2 - oy) * shrink
+    inside = [
+        r
+        for r in imaging.yunet_rows(small)
+        if abs(r[0] + r[2] / 2 - cx) < w * shrink / 2 and abs(r[1] + r[3] / 2 - cy) < h * shrink / 2
+    ]
+    if not inside:
+        return _squared(img, x, y, w, h)
+    row = np.asarray(max(inside, key=lambda r: r[2] * r[3]), np.float64).copy()
+    row[:14] /= shrink  # back to region px, then to photo px: positions move, sizes do not
+    row[0:2] += (ox, oy)
+    row[4:14:2] += ox
+    row[5:14:2] += oy
+    return aligned(img, row)
+
+
+def detect(
+    img: pyvips.Image, rows: Rows = imaging.yunet_rows
+) -> list[tuple[dict[str, float], Any]]:
+    """Faces on the oriented photo: (normalised box, 112 px crop), left to right."""
+    thumb = img.thumbnail_image(
+        DETECT_LONG_SIDE, height=DETECT_LONG_SIDE, size="down", no_rotate=True
+    )
+    scale = img.width / thumb.width
+    found = []
+    for r in rows(_bgr(thumb)):
+        row = np.asarray(r, np.float64).copy()
+        row[:14] *= scale  # the score stays
+        x0, y0 = max(0.0, row[0]), max(0.0, row[1])
+        x1, y1 = min(float(img.width), row[0] + row[2]), min(float(img.height), row[1] + row[3])
+        if (x1 - x0) / img.width < MIN_BOX or (y1 - y0) / img.height < MIN_BOX:
+            continue
+        box = {
+            "x": float(x0 / img.width),
+            "y": float(y0 / img.height),
+            "w": float((x1 - x0) / img.width),
+            "h": float((y1 - y0) / img.height),
+        }
+        found.append((box, aligned(img, row)))
+    return sorted(found, key=lambda f: f[0]["x"])
+
+
+# --- embeddings -------------------------------------------------------------------------------
+
+
+def active_model(db: Session) -> str:
+    row = db.get(Setting, "embedder")
+    return SFACE_ID if row is None else str(row.value)
+
+
+def threshold(db: Session, model_id: str) -> float:
+    """Cosine above which two faces count as the same person, per embedder (a runner reports
+    its own in `/info`, saved when the runner is registered or probed)."""
+    row = db.get(Setting, f"threshold:{model_id}")
+    if row is not None and isinstance(row.value, int | float):
+        return float(row.value)
+    return SFACE_THRESHOLD if model_id == SFACE_ID else DEFAULT_THRESHOLD
+
+
+def stage_for(
+    birth_year: int | None, photo_year: int | None, thresholds: tuple[int, int] = STAGE_THRESHOLDS
+) -> str:
+    """Life stage from age in the photo's year: under 13 childhood, 13-25 youth, 26 up adulthood
+    (thresholds are the settings `stage_thresholds`). `unknown` when either year is missing."""
+    if birth_year is None or photo_year is None:
+        return "unknown"
+    age = photo_year - birth_year
+    return "childhood" if age < thresholds[0] else "youth" if age < thresholds[1] else "adulthood"
+
+
+def stage_thresholds(db: Session) -> tuple[int, int]:
+    row = db.get(Setting, "stage_thresholds")
+    try:
+        youth, adult = row.value if row else STAGE_THRESHOLDS
+        return int(youth), int(adult)
+    except TypeError, ValueError:
+        return STAGE_THRESHOLDS
+
+
+def photo_year(photo: Photo) -> int | None:
+    year = (photo.date_from or "")[:4]
+    return int(year) if year.isdigit() else None
+
+
+def embed(db: Session, model_id: str, crop: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    """L2-normalised float32 vector of a 112 px crop from `model_id`, so cosine is a dot product."""
+    if model_id == SFACE_ID:
+        vec = np.asarray(_sface().feature(crop), np.float32).ravel()
+    else:
+        row = db.get(Model, model_id)
+        if row is None or row.location != "runner" or not row.url:
+            raise EmbedError("model_unavailable")
+        try:
+            vec = runners.embed(row.url, model_id, crop)
+        except runners.RunnerError as e:
+            raise EmbedError(str(e)) from e
+    norm = float(np.linalg.norm(vec))
+    if not np.isfinite(vec).all() or norm == 0:
+        raise EmbedError("embedding_invalid")
+    return vec / norm
+
+
+def store_embedding(db: Session, sample_id: str, crop: np.ndarray[Any, Any]) -> None:
+    """Embed with the active model; a model that is down leaves the sample without a vector
+    (the re-embed job fills it in later) instead of losing the box."""
+    model_id = active_model(db)
+    try:
+        vec = embed(db, model_id, crop)
+    except EmbedError:
+        return
+    db.merge(FaceEmbedding(sample_id=sample_id, model_id=model_id, vector=vec.tobytes()))
+
+
+# --- rows -------------------------------------------------------------------------------------
+
+
+def add_face(
+    db: Session,
+    data: Path,
+    photo: Photo,
+    box: dict[str, float],
+    crop: np.ndarray[Any, Any],
+    confirmed: bool,
+) -> PhotoFace:
+    sample = FaceSample(crop_path="", source_photo_id=photo.id)
+    db.add(sample)
+    db.flush()
+    sample.crop_path = f"faces/{sample.id}.png"
+    store_embedding(db, sample.id, crop)
+    face = PhotoFace(photo_id=photo.id, box=box, sample_id=sample.id, confirmed=confirmed)
+    db.add(face)
+    db.flush()
+    # shortcut: the PNG lands before the caller commits, so a crash in between leaves a crop only
+    # "Delete all face data" reaches; upgrade with a startup sweep of faces/ against the table.
+    (data / "faces").mkdir(exist_ok=True)
+    if not cv2.imwrite(str(data / sample.crop_path), crop):
+        raise OSError("crop not written")
+    return face
+
+
+def _reclaim(db: Session, photo: Photo, crop: np.ndarray[Any, Any]) -> FaceSample | None:
+    """A named sample of this photo that lost its box (the photo was cut again) and clearly looks
+    like `crop`: it takes the new box, so the name survives the re-crop."""
+    model_id = active_model(db)
+    try:
+        vec = embed(db, model_id, crop)
+    except EmbedError:
+        return None
+    boxed = select(PhotoFace.sample_id)
+    orphans = db.execute(
+        select(FaceSample, FaceEmbedding.vector)
+        .join(FaceEmbedding, FaceEmbedding.sample_id == FaceSample.id)
+        .where(
+            FaceSample.source_photo_id == photo.id,
+            FaceSample.person_id.is_not(None),
+            FaceSample.id.not_in(boxed),
+            FaceEmbedding.model_id == model_id,
+        )
+    )
+    bar = threshold(db, model_id) + LIKELY_MARGIN
+    scored = [
+        (float(np.frombuffer(v, np.float32) @ vec), s)
+        for s, v in orphans
+        if len(v) == vec.nbytes  # a vector of another size is not comparable
+    ]
+    score, sample = max(scored, key=lambda t: t[0], default=(0.0, None))
+    return sample if score >= bar else None
+
+
+def detect_photo(db: Session, data: Path, photo: Photo, rows: Rows = imaging.yunet_rows) -> int:
+    """Add the faces not yet on the photo (idempotent: a crashed job is simply run again).
+    Returns how many were added."""
+    stored = [f.box for f in db.scalars(select(PhotoFace).where(PhotoFace.photo_id == photo.id))]
+    added = 0
+    for box, crop in detect(oriented(data, photo), rows):
+        if any(box_iou(box, s) >= SAME_FACE_IOU for s in stored):
+            continue
+        if known := _reclaim(db, photo, crop):
+            db.add(PhotoFace(photo_id=photo.id, box=box, sample_id=known.id, confirmed=True))
+            db.flush()
+        else:
+            add_face(db, data, photo, box, crop, confirmed=False)
+        added += 1
+    db.commit()
+    return added
+
+
+def drop_boxes(db: Session, photo_id: str) -> list[str]:
+    """Delete a photo's boxes and the samples nobody named; named samples stay (FR-35).
+    Flushes, does not commit; the caller deletes the returned crop files after its commit."""
+    crops = []
+    for face in list(db.scalars(select(PhotoFace).where(PhotoFace.photo_id == photo_id))):
+        sample = db.get(FaceSample, face.sample_id)
+        db.delete(face)
+        db.flush()  # before the sample: its delete cascades to the box
+        if sample is not None and sample.person_id is None:
+            crops.append(sample.crop_path)
+            db.delete(sample)
+    db.flush()
+    return crops
+
+
+def turn_boxes(db: Session, photo_id: str, degrees: int) -> None:
+    """The photo was turned `degrees` clockwise: its boxes follow, and it is searched again
+    (a sideways photo finds few faces)."""
+    for face in db.scalars(select(PhotoFace).where(PhotoFace.photo_id == photo_id)):
+        face.box = rotate_box(face.box, degrees)
+    enqueue_detect(db, photo_id)
+
+
+def unlink_crops(data: Path, crops: list[str]) -> None:
+    for rel in crops:
+        (data / rel).unlink(missing_ok=True)
+
+
+def embed_missing(db: Session, data: Path) -> int:
+    """Embed every sample that has no vector from the active model, from its stored crop (a
+    model switch, or a runner that was down). Old vectors stay. Stops at the first embedder
+    error so a dead runner is not asked thousands of times; the job fails and can be retried.
+    Returns how many were embedded."""
+    model_id = active_model(db)
+    have = select(FaceEmbedding.sample_id).where(FaceEmbedding.model_id == model_id)
+    todo = db.execute(
+        select(FaceSample.id, FaceSample.crop_path).where(FaceSample.id.not_in(have))
+    ).all()
+    done = 0
+    for sample_id, path in todo:
+        crop = cv2.imread(str(data / path))
+        if crop is None or crop.shape[:2] != (CROP, CROP):  # a lost or foreign file
+            continue
+        try:
+            vec = embed(db, model_id, crop)
+        except EmbedError as e:
+            db.commit()
+            raise jobs.JobError(str(e)) from e
+        db.merge(FaceEmbedding(sample_id=sample_id, model_id=model_id, vector=vec.tobytes()))
+        done += 1
+        if done % 50 == 0:
+            db.commit()
+    db.commit()
+    return done
+
+
+def re_embed(payload: dict[str, Any]) -> None:
+    """Job: `embed_missing` for the active embedder."""
+    data = Settings.from_env().data
+    engine = make_engine(data / "immascan.db")
+    try:
+        with Session(engine) as s:
+            embed_missing(s, data)
+    finally:
+        engine.dispose()
+
+
+def enqueue_detect(db: Session, photo_id: str) -> Job:
+    """Queue a detection for the photo unless one is already waiting."""
+    job = db.scalar(
+        select(Job).where(
+            Job.kind == "photo_faces",
+            Job.status == JobStatus.QUEUED,
+            Job.payload["photo_id"].as_string() == photo_id,
+        )
+    )
+    if job is None:
+        # shortcut: two jobs may run at once when IMMASCAN_WORKERS > 1, a rare doubled box
+        job = Job(kind="photo_faces", payload={"photo_id": photo_id})
+        db.add(job)
+        db.flush()
+    return job
+
+
+def photo_faces(payload: dict[str, Any]) -> None:
+    """Job: detect faces on one photo."""
+    data = Settings.from_env().data
+    engine = make_engine(data / "immascan.db")
+    try:
+        with Session(engine) as s:
+            if (photo := s.get(Photo, payload["photo_id"])) is None:
+                raise jobs.JobError("photo_not_found")
+            detect_photo(s, data, photo)
+    finally:
+        engine.dispose()
+
+
+jobs.HANDLERS |= {"photo_faces": photo_faces, "re_embed": re_embed}
+
+# --- API --------------------------------------------------------------------------------------
+
+router = APIRouter(prefix="/api", tags=["faces"], dependencies=[Depends(require_session)])
+
+
+class FaceOut(BaseModel):
+    id: str
+    box: Box
+    sample_id: str
+    person_id: str | None
+    stage: str
+    confirmed: bool
+
+
+def _out(face: PhotoFace, sample: FaceSample) -> FaceOut:
+    return FaceOut(
+        id=face.id, box=Box(**face.box), sample_id=sample.id, person_id=sample.person_id,
+        stage=sample.stage, confirmed=face.confirmed,
+    )  # fmt: skip
+
+
+def _photo(db: Session, photo_id: str) -> Photo:
+    if (photo := db.get(Photo, photo_id)) is None:
+        raise HTTPException(404, "photo_not_found")
+    return photo
+
+
+def get_face(db: Session, face_id: str) -> tuple[PhotoFace, FaceSample]:
+    face = db.get(PhotoFace, face_id)
+    sample = db.get(FaceSample, face.sample_id) if face else None
+    if face is None or sample is None:
+        raise HTTPException(404, "face_not_found")
+    return face, sample
+
+
+@router.get("/photos/{photo_id}/faces")
+def list_faces(photo_id: str, db: Db) -> list[FaceOut]:
+    _photo(db, photo_id)
+    rows = db.execute(
+        select(PhotoFace, FaceSample)
+        .join(FaceSample, FaceSample.id == PhotoFace.sample_id)
+        .where(PhotoFace.photo_id == photo_id)
+        .order_by(PhotoFace.id)
+    )
+    return [_out(f, s) for f, s in rows]
+
+
+class NewFace(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    box: Box
+
+
+@router.post("/photos/{photo_id}/faces", status_code=201)
+def add_manual_face(photo_id: str, body: NewFace, db: Db) -> FaceOut:
+    photo = _photo(db, photo_id)
+    data = Settings.from_env().data
+    box = body.box.model_dump()
+    face = add_face(db, data, photo, box, manual_crop(oriented(data, photo), box), confirmed=True)
+    db.commit()
+    return _out(face, db.get_one(FaceSample, face.sample_id))
+
+
+@router.post("/photos/{photo_id}/faces/detect", status_code=202)
+def redetect(photo_id: str, db: Db) -> jobs.JobOut:
+    _photo(db, photo_id)
+    job = enqueue_detect(db, photo_id)
+    db.commit()
+    return jobs.JobOut.model_validate(job)
+
+
+class FacePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    box: Box | None = None
+    person_id: str | None = None  # null clears the name
+    stage: Stage | None = None
+    confirmed: bool | None = None
+
+
+@router.patch("/faces/{face_id}")
+def patch_face(face_id: str, body: FacePatch, db: Db) -> FaceOut:
+    face, sample = get_face(db, face_id)
+    if body.box is not None:  # a moved box is a new picture: new crop, new vector
+        data = Settings.from_env().data
+        photo = _photo(db, face.photo_id)
+        face.box = box = body.box.model_dump()
+        crop = manual_crop(oriented(data, photo), box)
+        cv2.imwrite(str(data / sample.crop_path), crop)
+        db.query(FaceEmbedding).filter_by(sample_id=sample.id).delete()
+        store_embedding(db, sample.id, crop)
+        face.confirmed = True
+    if "person_id" in body.model_fields_set:
+        if body.person_id is None:
+            sample.person_id, face.confirmed = None, False
+            if body.stage is None:
+                sample.stage = "unknown"
+        else:
+            if (person := db.get(Person, body.person_id)) is None:
+                raise HTTPException(404, "person_not_found")
+            changed = sample.person_id != person.id
+            sample.person_id, face.confirmed = person.id, True
+            if body.stage is None and changed:  # a new name means a new age; the user may edit
+                photo = _photo(db, face.photo_id)
+                sample.stage = stage_for(person.birth_year, photo_year(photo), stage_thresholds(db))
+    if body.stage is not None:
+        sample.stage = body.stage
+    if body.confirmed is not None:
+        face.confirmed = body.confirmed
+    db.commit()
+    return _out(face, sample)
+
+
+@router.delete("/faces/{face_id}", status_code=204)
+def delete_face(face_id: str, db: Db) -> None:
+    face, sample = get_face(db, face_id)
+    db.delete(face)
+    db.flush()
+    if sample.person_id is None:
+        db.delete(sample)
+        crop = sample.crop_path
+    else:  # a named sample is data the user built up; only its box on this photo goes
+        crop = None
+    db.commit()
+    if crop:
+        unlink_crops(Settings.from_env().data, [crop])

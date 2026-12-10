@@ -27,7 +27,9 @@ services:
   # model-insightface:
   #   image: immascan-model:dev
   #   restart: unless-stopped
-  #   environment: {IMMASCAN_MODEL: insightface-buffalo_l, IMMASCAN_ACCEPT_LICENCE: "true"}
+  #   # non-commercial weights: read the licence in Settings > Models (or GET /info) first, then set
+  #   # IMMASCAN_ACCEPT_LICENCE to "true". Add http://model-insightface:8471 under Settings > Models.
+  #   environment: {IMMASCAN_MODEL: insightface-buffalo_l, IMMASCAN_ACCEPT_LICENCE: "false"}
   #   volumes: ["./models/insightface:/models"]
   #   read_only: true
   #   tmpfs: ["/tmp"]

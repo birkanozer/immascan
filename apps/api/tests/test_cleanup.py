@@ -30,6 +30,9 @@ def hold_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(jobs, "_claim", lambda engine: None)  # tests run handlers themselves
 
 
+BOX = {"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}  # the person's face is named, so exports write it
+
+
 def seed(
     client: TestClient, data: Path, status: str = "exported", days_ago: int = 0
 ) -> dict[str, str]:
@@ -64,7 +67,7 @@ def seed(
         s.add_all(
             [
                 FaceEmbedding(sample_id=sample.id, model_id="m1", vector=b"v"),
-                PhotoFace(photo_id=photo.id, box={}, sample_id=sample.id),
+                PhotoFace(photo_id=photo.id, box=BOX, sample_id=sample.id),
                 ExportHash(phash="a", dhash="b"),
             ]
         )

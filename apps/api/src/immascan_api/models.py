@@ -180,7 +180,8 @@ class FaceSample(Base):
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
-    # a deleted person leaves the sample unnamed; samples and crops are never cascaded away
+    # deleting a person erases their samples first (05-compliance); SET NULL only guards a
+    # person row removed some other way, so a sample is never left pointing at nothing
     person_id: Mapped[str | None] = mapped_column(
         ForeignKey("people.id", ondelete="SET NULL"), default=None
     )

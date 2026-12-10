@@ -135,3 +135,23 @@ def test_fts5_match(engine: Engine) -> None:
     with engine.begin() as c:  # one pack can be removed on its own
         c.execute(text("DELETE FROM geo_names WHERE pack = 'TR'"))
         assert c.execute(text("SELECT count(*) FROM geo_names")).scalar() == 0
+
+
+def test_deleted_rows_are_overwritten_on_disk(tmp_path: Path) -> None:
+    """secure_delete: an erased face vector must not linger in free pages or the WAL."""
+    path = tmp_path / "x.db"
+    engine = make_engine(path)
+    marker = b"BIOMETRIC-VECTOR-MARKER" * 20
+    with engine.connect() as c:
+        assert c.exec_driver_sql("PRAGMA secure_delete").scalar() == 1
+        c.exec_driver_sql("CREATE TABLE v (id INTEGER PRIMARY KEY, b BLOB)")
+        c.exec_driver_sql("INSERT INTO v (b) VALUES (?)", (marker,))
+        c.commit()
+        c.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+        assert marker in path.read_bytes()  # the check can see it while it is stored
+        c.exec_driver_sql("DELETE FROM v")
+        c.commit()
+        c.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+    engine.dispose()
+    assert marker not in path.read_bytes()
+    assert not any(marker in f.read_bytes() for f in tmp_path.glob("x.db-*"))

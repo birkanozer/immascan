@@ -54,7 +54,8 @@ disallow_untyped_calls = false  # the pmtiles package has no annotations
 testpaths = ["apps/api/tests", "apps/model-runner/tests", "scripts/tests"]
 pythonpath = ["scripts"]
 addopts = "-q"
+markers = ["models: needs model weights a user downloaded (IMMASCAN_TEST_MODELS); skipped without them"]
 
 [[tool.mypy.overrides]]
-module = ["smbclient", "smbprotocol", "smbprotocol.*"]
+module = ["smbclient", "smbprotocol", "smbprotocol.*", "onnxruntime"]
 ignore_missing_imports = true
