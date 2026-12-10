@@ -225,3 +225,10 @@ def test_shutdown_mid_job_leaves_it_running_then_requeues(
             time.sleep(0.05)
         else:
             raise AssertionError("job never finished after restart")
+
+
+def test_worker_env_drops_removed_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = {"OLD": "1"}
+    monkeypatch.setattr(jobs.os, "environ", fake)
+    jobs._set_env({"NEW": "2"})
+    assert fake == {"NEW": "2"}

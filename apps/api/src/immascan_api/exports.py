@@ -8,7 +8,6 @@ import tempfile
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-import pyvips
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -16,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import auth, jobs, vault
+from immascan_api import auth, imaging, jobs, vault
 from immascan_api.cleanup import after_export, setting
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, now
@@ -184,14 +183,13 @@ def filename(template: str, p: Photo) -> str:
 
 
 def export_file(data: Path, photo: Photo, quality: int | None, db_quality: int, tmp: Path) -> Path:
-    """The JPEG to upload. m04's metadata writer plugs in here. A JPEG render is copied unless a
-    quality is asked for; anything else (e.g. a TIFF master) is encoded."""
-    src = data / (photo.render_path or photo.master_path)
+    """The JPEG to upload. m04's metadata writer plugs in here. A render.jpg is copied unless a
+    quality is asked for; otherwise `imaging.render` (master + rotation) is encoded."""
     out = tmp / "export.jpg"
-    if src.suffix.lower() in {".jpg", ".jpeg"} and quality is None:
-        shutil.copyfile(src, out)
-    else:
-        pyvips.Image.new_from_file(str(src)).write_to_file(str(out), Q=quality or db_quality)
+    if photo.render_path and quality is None:  # a render is already a rotated JPEG
+        shutil.copyfile(data / photo.render_path, out)
+    else:  # carries the rotation; a master is never rotated itself
+        imaging.render(data, photo).write_to_file(str(out), Q=quality or db_quality)
     return out
 
 

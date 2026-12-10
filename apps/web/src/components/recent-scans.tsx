@@ -1,6 +1,7 @@
 'use client';
 import {useQuery} from '@tanstack/react-query';
 import {useFormatter, useTranslations} from 'next-intl';
+import {Link} from '@/i18n/navigation';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import type {ScanRow} from '@/lib/scan';
@@ -27,6 +28,7 @@ export function RecentScans() {
               <small>
                 {t(`recent.source.${s.source}`)} · {t('recent.size', {width: s.width, height: s.height})}
               </small>
+              <Link href={{pathname: '/split', query: {scan: s.id}}}>{t('recent.split')}</Link>
             </li>
           );
         })}

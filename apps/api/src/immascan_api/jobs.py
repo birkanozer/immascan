@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -27,7 +28,8 @@ def noop(payload: dict[str, Any]) -> None:
     """Does nothing; exists so tests can drive the dispatcher."""
 
 
-# Handlers run in worker processes, so they must be importable top-level functions.
+# Handlers run in worker processes, so they must be importable top-level functions. Feature
+# modules add theirs here at import (main imports every router module).
 HANDLERS: dict[str, Callable[[dict[str, Any]], None]] = {"noop": noop}
 
 
@@ -75,9 +77,20 @@ def _requeue_running(engine: Engine) -> None:
         )
 
 
+def new_pool(workers: int) -> ProcessPoolExecutor:
+    # workers come from a forkserver that keeps the environment of its first use; hand them the
+    # current one so IMMASCAN_* settings (and per-test data dirs) reach the handlers
+    return ProcessPoolExecutor(workers, initializer=_set_env, initargs=(dict(os.environ),))
+
+
+def _set_env(env: dict[str, str]) -> None:
+    os.environ.clear()  # also drop variables removed since the forkserver started
+    os.environ.update(env)
+
+
 async def run_dispatcher(engine: Engine, workers: int) -> None:
     await asyncio.to_thread(_requeue_running, engine)  # crash recovery
-    pool = ProcessPoolExecutor(workers)
+    pool = new_pool(workers)
     running: set[asyncio.Task[None]] = set()
 
     async def run(job_id: str, kind: str, payload: dict[str, Any]) -> None:
@@ -94,7 +107,7 @@ async def run_dispatcher(engine: Engine, workers: int) -> None:
             # falsely; they stay retryable, upgrade if handlers run concurrently and crash.
             error = "worker_crashed"
             if pool is used:
-                pool = ProcessPoolExecutor(workers)
+                pool = new_pool(workers)
             used.shutdown(wait=False)
         except Exception as e:
             # no traceback, bounded size

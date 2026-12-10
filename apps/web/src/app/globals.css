@@ -33,3 +33,23 @@ table { border-collapse: collapse; }
 th, td { border: 1px solid var(--line); padding: 0.35rem 0.6rem; text-align: left; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; }
 dd { margin: 0; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.5rem 0; }
+.toolbar .spacer { flex: 1; }
+.chip { padding: 0.1rem 0.6rem; border: 1px solid var(--accent); border-radius: 999px; font-size: 0.9rem; }
+.split { display: flex; gap: 1rem; align-items: flex-start; }
+.split-stage { position: relative; display: inline-block; line-height: 0; }
+.split-stage img, .compare img { display: block; max-width: 100%; max-height: 75vh; }
+.split-stage svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.split-stage .box, .split-stage .handle { vector-effect: non-scaling-stroke; stroke-width: 2px; }
+.split-stage .box { fill: color-mix(in srgb, var(--accent) 12%, transparent); stroke: var(--accent); cursor: move; }
+.split-stage g:focus { outline: none; }
+.split-stage g:focus-visible .box, .split-stage g[aria-pressed='true'] .box { stroke-width: 4px; fill: color-mix(in srgb, var(--accent) 25%, transparent); }
+.split-stage .handle { fill: #fff; stroke: var(--accent); }
+.split-stage text { fill: var(--accent); font-weight: 700; pointer-events: none; }
+.compare-wrap { margin: 0; display: inline-block; }
+.compare { position: relative; line-height: 0; }
+.compare:focus-within { outline: 3px solid var(--accent); outline-offset: 2px; }
+.compare img + img { position: absolute; inset: 0; width: 100%; height: 100%; }
+.compare-line { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; box-shadow: 0 0 2px #000; }
+.compare input[type='range'] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
+.compare-wrap figcaption { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }

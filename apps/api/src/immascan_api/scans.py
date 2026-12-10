@@ -13,20 +13,11 @@ from immascan_api import escl, sane
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, new_id
+from immascan_api.imaging import open_image
 from immascan_api.jobs import HANDLERS, JobError, JobOut
 from immascan_api.models import Job, Scan, Scanner
 from immascan_api.scanners import get_scanner, http_error, options_for
 
-# Loaders libvips flags as untrusted (ImageMagick, ...) stay off; the rest is checked by name below.
-pyvips.block_untrusted_set(True)
-LOADERS = {"jpegload", "pngload", "tiffload"}
-MAGIC = (  # classic TIFF only: BigTIFF is not on the allow-list
-    (b"\xff\xd8\xff", ".jpg"),
-    (b"\x89PNG\r\n\x1a\n", ".png"),
-    (b"II*\x00", ".tif"),
-    (b"MM\x00*", ".tif"),
-)
-HEAD = 8  # longest magic
 PREVIEW_SIDE = 1600  # long side in px, at most ~100 dpi when the scan's dpi is known
 
 router = APIRouter(prefix="/api/scans", tags=["scans"], dependencies=[Depends(require_session)])
@@ -54,26 +45,6 @@ class ScanRequest(BaseModel):
     scanner_id: str
     dpi: int
     mode: Literal["color", "gray", "lineart"]
-
-
-def open_image(path: Path) -> pyvips.Image:
-    """Open `path` lazily (header only) if it is a JPEG, PNG or TIFF. The magic bytes are checked
-    first because libvips sniffs content and would run any other trusted loader (gif, svg, ...)."""
-    try:
-        with path.open("rb") as f:
-            head = f.read(HEAD)
-    except OSError as e:
-        raise JobError("unsupported_image") from e
-    if not any(head.startswith(m) for m, _ in MAGIC):
-        raise JobError("unsupported_image")
-    try:
-        img = pyvips.Image.new_from_file(str(path), access="sequential")
-        loader = str(img.get("vips-loader"))
-    except pyvips.Error as e:
-        raise JobError("unsupported_image") from e
-    if loader.removesuffix("_source").removesuffix("_buffer") not in LOADERS:
-        raise JobError("unsupported_image")
-    return img
 
 
 def save_scan(
@@ -130,8 +101,9 @@ def make_preview(path: Path, scan_id: str, dpi: int | None) -> None:
 
 
 def ingest(db: Session, data: Path, path: Path, **kw: Any) -> Scan:
-    """`save_scan` plus the preview. An image that passes the header read but does not decode is
-    not kept: the row goes (the caller deletes the file). Raises JobError."""
+    """`save_scan` plus the preview, then the split job is queued. An image that passes the header
+    read but does not decode is not kept: the row goes (the caller deletes the file). Raises
+    JobError."""
     scan = save_scan(db, data, path, **kw)
     try:
         make_preview(path, scan.id, scan.dpi)
@@ -139,6 +111,9 @@ def ingest(db: Session, data: Path, path: Path, **kw: Any) -> Scan:
         db.delete(scan)
         db.commit()
         raise JobError("unsupported_image") from e
+    # its own job: a failed split must not fail (or delete) the saved scan
+    db.add(Job(kind="scan_split", payload={"scan_id": scan.id}))
+    db.commit()
     return scan
 
 

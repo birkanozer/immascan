@@ -12,7 +12,18 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 from starlette.staticfiles import StaticFiles
 
-from immascan_api import auth, cleanup, exports, imports, jobs, scanners, scans, support
+from immascan_api import (
+    auth,
+    cleanup,
+    exports,
+    imports,
+    jobs,
+    photos,
+    scanners,
+    scans,
+    split,
+    support,
+)
 from immascan_api.config import Settings
 from immascan_api.db import make_engine, migrate
 
@@ -86,6 +97,8 @@ def create_app() -> FastAPI:
     app.include_router(scans.router)
     app.include_router(imports.router)
     app.include_router(support.router)
+    app.include_router(split.router)
+    app.include_router(photos.router)
 
     @app.exception_handler(HTTPException)
     async def http_problem(_: Request, exc: HTTPException) -> JSONResponse:

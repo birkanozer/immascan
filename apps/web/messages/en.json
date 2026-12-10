@@ -57,6 +57,7 @@
     "skipped": "Not a JPEG, PNG or TIFF file: {names}"
   },
   "recent": {
+    "split": "Split",
     "title": "Recent scans",
     "empty": "Nothing scanned or imported yet.",
     "previewAlt": "Preview of {name}",
@@ -177,6 +178,42 @@
     "confirm": "Delete {count} exported photos with their masters, and {scans} raw scans? This cannot be undone.",
     "keeps": "People, face samples and duplicate hashes are always kept."
   },
+  "split": {
+    "title": "Split scan",
+    "hint": "Drag a box to move it, a corner to resize it, the round handle to rotate it. Keyboard: Tab to a box, arrows move, Shift+arrows resize, [ and ] rotate (Shift: finer), Delete removes.",
+    "redetect": "Re-detect",
+    "add": "Add box",
+    "delete": "Delete box",
+    "accept": "Accept → Review",
+    "working": "Working…",
+    "photo": "Photo {n}",
+    "photos": "Photos",
+    "preview": "Scanned page",
+    "noScan": "No scan selected.",
+    "empty": "No photos found. Add a box.",
+    "redetectConfirm": "Re-detect replaces your boxes with fresh ones (photos that still match keep their fixes). Continue?",
+    "saved": "saved",
+    "unsaved": "not saved yet",
+    "tip": "Cover the prints with a dark sheet for better separation."
+  },
+  "review": {
+    "title": "Review",
+    "empty": "Nothing to review.",
+    "prev": "Previous",
+    "next": "Next",
+    "position": "{n} / {total}",
+    "rotateLeft": "Rotate left",
+    "rotateRight": "Rotate right",
+    "unsure": "Orientation unsure",
+    "editSplit": "Edit split",
+    "hint": "← → browse, [ ] rotate, hold \\ for the original."
+  },
+  "compare": {
+    "before": "Original",
+    "after": "Processed",
+    "slider": "Compare original and processed",
+    "hold": "Hold to show original"
+  },
   "errors": {
     "invalid_password": "Wrong password.",
     "rate_limited": "Too many attempts. Try again in a minute.",
@@ -217,6 +254,14 @@
     "file_too_large": "The file is larger than the upload limit.",
     "invalid_upload": "The upload was not understood.",
     "no_files": "No files were sent.",
+    "scan_locked": "Photos of this scan are ready or exported and cannot be removed.",
+    "rect_out_of_bounds": "A box lies outside the scan.",
+    "unknown_photo": "A box belongs to a photo that no longer exists. Reload the page.",
+    "scan_not_found": "Scan not found.",
+    "photo_not_found": "Photo not found.",
+    "preview_not_ready": "The scan preview is not ready yet.",
+    "job_failed": "Processing failed. See Jobs for details.",
+    "scan_busy": "This scan is being processed. Try again when it is done.",
     "unknown": "Something went wrong."
   }
 }

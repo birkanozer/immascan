@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v0.5.0] - 2026-12-10
+
+### Added
+
+- Split and crop (m02): every saved scan or import is split into photos in a job after its preview. Classical detector on the preview (lid colour from the page margin, colour mask closed by edges so white-bordered prints on a white lid and lid-coloured sky still count), touching prints separated along straight gutters on a ~200 dpi copy of their region; deskew from a refined rectangle; master crops cut once from full resolution with pyvips (TIFF at the source's bit depth, EXIF orientation ignored).
+- Orientation: YuNet face detector (MIT, sha256-pinned, ships in the image) votes over the 4 rotations; no faces or no clear winner marks the photo "orientation unsure". Rotation is stored, never applied to the master.
+- API: `POST /api/scans/{id}/detect`, `GET`/`PUT /api/scans/{id}/rects` (re-crop job; edited boxes keep their photo rows, unchanged ones are not cut again, re-detect keeps photos it still matches), `GET /api/photos`, `GET`/`PATCH /api/photos/{id}` (rotation), `GET /api/photos/{id}/image?variant=preview|original|render`.
+- Split screen (draggable, resizable, rotatable boxes, add, delete, re-detect, accept; keyboard operable) and Review screen (before/after compare with split slider and hold `\`, previous/next, rotate buttons, orientation-unsure chip), EN and TR.
+
+### Changed
+
+- Exports carry the photo's rotation: `export_file` encodes the shared `imaging.render` (master + rotation, 8-bit sRGB) until a render file exists.
+- One image-open helper for scans, imports and crops: magic bytes first, only the JPEG, PNG and TIFF loaders unblocked in libvips, operation cache off so re-cut files are never served stale.
+
 ## [v0.4.0] - 2026-12-10
 
 ### Added

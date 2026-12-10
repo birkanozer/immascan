@@ -1,0 +1,339 @@
+"""Page and photo image work. Full-resolution pixels stay in pyvips (streamed); NumPy/OpenCV
+only ever see the preview or a downscaled photo."""
+
+import hashlib
+from collections.abc import Callable
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+import pyvips
+from numpy.typing import NDArray
+
+from immascan_api.jobs import JobError
+from immascan_api.models import Photo
+
+# Scans and imports are untrusted: only the JPEG, PNG and TIFF parsers may ever run (blocked
+# before any parse, not refused after it), and the magic bytes are checked before libvips sniffs.
+pyvips.operation_block_set("VipsForeignLoad", True)
+for _loader in ("VipsForeignLoadJpeg", "VipsForeignLoadPng", "VipsForeignLoadTiff"):
+    pyvips.operation_block_set(_loader, False)
+# files are rewritten in place (re-cut masters); a long-lived process must not serve old pixels
+pyvips.cache_set_max(0)
+LOADERS = {"jpegload", "pngload", "tiffload"}
+MAGIC = (  # classic TIFF only: BigTIFF is not on the allow-list
+    (b"\xff\xd8\xff", ".jpg"),
+    (b"\x89PNG\r\n\x1a\n", ".png"),
+    (b"II*\x00", ".tif"),
+    (b"MM\x00*", ".tif"),
+)
+HEAD = 8  # longest magic
+
+
+def open_image(path: Path, access: str = "sequential") -> pyvips.Image:
+    """Open `path` lazily (header only) if it is a JPEG, PNG or TIFF, else JobError
+    `unsupported_image`. `access="random"` for region reads (cutting photos)."""
+    try:
+        with path.open("rb") as f:
+            head = f.read(HEAD)
+    except OSError as e:
+        raise JobError("unsupported_image") from e
+    if not any(head.startswith(m) for m, _ in MAGIC):
+        raise JobError("unsupported_image")
+    try:
+        img = pyvips.Image.new_from_file(str(path), access=access)
+        loader = str(img.get("vips-loader"))
+    except pyvips.Error as e:
+        raise JobError("unsupported_image") from e
+    if loader.removesuffix("_source").removesuffix("_buffer") not in LOADERS:
+        raise JobError("unsupported_image")
+    return img
+
+
+def page_dpi(page: pyvips.Image, dpi: int | None) -> float:
+    """The scan's dpi, else the file's resolution tag, else 300 (72 dpi tags are defaults)."""
+    tagged = page.xres * 25.4  # libvips keeps px per mm
+    return float(dpi or (tagged if tagged > 100 else 300))
+
+
+def render(data: Path, photo: Photo) -> pyvips.Image:
+    """The photo as shown, full resolution, 8-bit sRGB: render.jpg when a processing step has
+    written one (it is already rotated), else the master turned by the photo's rotation (the
+    master itself never is). Encode it with jpegsave/write_to_file and the wanted quality."""
+    if photo.render_path:
+        return pyvips.Image.new_from_file(str(data / photo.render_path))
+    img = open_image(data / photo.master_path, access="random")
+    if photo.rotation:
+        img = img.rot(f"d{photo.rotation}")
+    return img.colourspace("srgb")
+
+
+Rect = dict[str, float]  # cx, cy, w, h, angle: degrees clockwise on screen (y down), like CSS
+
+
+def corners(r: Rect) -> NDArray[np.float32]:
+    """The rect's corners, clockwise from the top left of the unrotated box."""
+    t = np.deg2rad(r["angle"])
+    rot = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
+    local = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * [r["w"] / 2, r["h"] / 2]
+    return np.asarray(local @ rot.T + [r["cx"], r["cy"]], np.float32)
+
+
+def cut(page: pyvips.Image, r: Rect, dst: Path) -> None:
+    """Write the rect's content, straightened, as a TIFF (the page's bit depth). One resample;
+    tilts under 0.1° are not worth the sharpness and are only cropped."""
+    w, h = max(1, round(r["w"])), max(1, round(r["h"]))
+    quad = corners(r)
+    inside = quad.min() >= 0 and (quad.max(0) <= [page.width, page.height]).all()
+    if abs(r["angle"]) < 0.1 and inside:  # an off-page part goes through extend="copy" below
+        x, y = round(r["cx"] - r["w"] / 2), round(r["cy"] - r["h"] / 2)
+        x0, y0 = min(max(0, x), page.width - 1), min(max(0, y), page.height - 1)
+        out = page.crop(x0, y0, min(w, page.width - x0), min(h, page.height - y0))
+    else:
+        x0, y0 = np.clip(np.floor(quad.min(0)) - 2, 0, [page.width - 1, page.height - 1]).astype(
+            int
+        )
+        x1, y1 = np.clip(np.ceil(quad.max(0)) + 2, 1, [page.width, page.height]).astype(int)
+        t = np.deg2rad(r["angle"])
+        # vips maps input -> output: out = M (in + idx/idy) + odx/ody; M undoes the tilt
+        out = page.crop(int(x0), int(y0), int(x1 - x0), int(y1 - y0)).affine(
+            [np.cos(t), np.sin(t), -np.sin(t), np.cos(t)],
+            interpolate=pyvips.Interpolate.new("bicubic"),
+            idx=x0 - r["cx"], idy=y0 - r["cy"], odx=w / 2, ody=h / 2,
+            oarea=[0, 0, w, h], extend="copy",
+        )  # fmt: skip
+    out = out.copy()
+    out.remove("orientation")  # the master is upright in its own pixels; rotation lives in the DB
+    out.tiffsave(str(dst), compression="deflate", predictor="horizontal")
+
+
+SPLIT_DPI = 200  # gutters are ~1 px lines at 300 dpi: too faint, and phase-dependent, at 100
+
+
+def detect(rgb: NDArray[np.uint8], dpi: float, page: pyvips.Image | None = None) -> list[Rect]:
+    """Rotated rectangles of the prints on a page preview, in preview px, top to bottom.
+    A rect is the paper edge: white border and caption included. With the full `page`,
+    touching prints are separated on a ~200 dpi copy of their region, else on the preview."""
+    lab = cv2.cvtColor(rgb.astype(np.float32) / 255, cv2.COLOR_RGB2Lab)
+    raw = _background(lab, max(4, round(dpi / 12))).astype(np.uint8)
+    colour = cv2.morphologyEx(raw, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    # Edges (the print's thin grey edge, the paper/lid step) close the outline where the paper
+    # is too close to the lid colour; everything inside the outline is print. That also fills
+    # lid-coloured picture areas (white sky on a white lid, black on the dark sheet). Edge
+    # pixels on the outer rim stay out, so the closing does not fatten the print.
+    # shortcut: paper within ~2 ΔE of the lid and no visible edge still loses its border,
+    # upgrade with a texture channel or a MobileSAM fallback if real pages show it.
+    lum = cv2.GaussianBlur(lab[..., 0], (0, 0), 1.0)
+    grad = np.hypot(cv2.Sobel(lum, cv2.CV_32F, 1, 0), cv2.Sobel(lum, cv2.CV_32F, 0, 1)) / 8
+    edge = cv2.morphologyEx((grad > 0.6).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5)))
+    edges, solid = edge.astype(bool), colour.astype(bool)
+    filled = (solid | edges).astype(np.uint8)
+    outlines, _ = cv2.findContours(filled, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.drawContours(filled, outlines, -1, 1, -1)
+    outside = cv2.dilate(1 - filled, np.ones((5, 5), np.uint8)).astype(bool)
+    mask = (filled.astype(bool) & ~(outside & edges & ~solid)).astype(np.uint8)
+    count, labels = cv2.connectedComponents(mask)
+    min_side = dpi  # nothing smaller than an inch is a print
+    rects = []
+    for i in range(1, count):
+        pts = np.argwhere(labels == i)[:, ::-1].astype(np.float32) + 0.5  # pixel centres, x y
+        if len(pts) < min_side * min_side:
+            continue
+        if page is None:
+            parts = _split(pts, lab[..., 0], min_side, 3)
+        else:
+            parts = _split_fine(pts, page, rgb.shape, dpi)
+        for cut_part in parts:
+            # a gutter cut leaves the neighbour's edge line on this side; prints are solid
+            part = _solid(cut_part, 5)
+            if len(part) < min_side * min_side:
+                continue
+            (_, _), (w, h), _ = cv2.minAreaRect(part)
+            if len(part) >= 0.6 * w * h:
+                rects.append(_fit(part))
+    return sorted(rects, key=lambda r: (r["cy"], r["cx"]))
+
+
+def _split_fine(
+    pts: NDArray[np.float32], page: pyvips.Image, shape: tuple[int, ...], dpi: float
+) -> list[NDArray[np.float32]]:
+    """`_split` on the region cut from the full page at ~SPLIT_DPI; parts in preview px."""
+    s = max(page.width, page.height) / max(shape[:2])  # page px per preview px
+    g = min(1.0, SPLIT_DPI / (dpi * s))  # fine px per page px
+    x0, y0 = np.floor(pts.min(0)).astype(int)
+    x1, y1 = np.ceil(pts.max(0)).astype(int)
+    px0, py0 = int(x0 * s), int(y0 * s)
+    pw, ph = (
+        min(page.width, int(np.ceil(x1 * s))) - px0,
+        min(page.height, int(np.ceil(y1 * s))) - py0,
+    )
+    region = page.crop(px0, py0, pw, ph)
+    lum = (region.resize(g) if g < 1 else region).colourspace("lab")[0].numpy()
+    mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    xy = pts.astype(int) - [x0, y0]
+    mask[xy[:, 1], xy[:, 0]] = 1
+    fine = cv2.resize(mask, (lum.shape[1], lum.shape[0]), interpolation=cv2.INTER_NEAREST)
+    fine_pts = np.argwhere(fine)[:, ::-1].astype(np.float32) + 0.5
+    f = s * g  # fine px per preview px
+    k = max(3, round(3 * dpi * f / 100))  # ~0.75 mm
+    parts = _split(fine_pts, lum, dpi * f, k)
+    return [((p / g + [px0, py0]) / s).astype(np.float32) for p in parts]
+
+
+def _solid(pts: NDArray[np.float32], size: int) -> NDArray[np.float32]:
+    """The points minus attached lines thinner than `size` px (a neighbour's edge line or shadow
+    left behind by a gutter cut)."""
+    x0, y0 = np.floor(pts.min(0)).astype(int)
+    xy = pts.astype(int) - [x0, y0]
+    m = np.zeros(xy.max(0)[::-1] + 1, np.uint8)
+    m[xy[:, 1], xy[:, 0]] = 1
+    solid = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((size, size), np.uint8))
+    return np.asarray(np.argwhere(solid)[:, ::-1] + [x0, y0] + 0.5, np.float32)
+
+
+def _background(lab: NDArray[Any], margin: int) -> NDArray[np.bool_]:
+    """Foreground mask. The lid is one of the two commonest colours of the page margin (prints
+    often cover most of it, so the white paper border can outnumber the lid there); of the two,
+    the lid is the one that leaves less foreground, since it surrounds every print."""
+    strip = np.concatenate(
+        [
+            lab[:margin],
+            lab[-margin:],
+            lab[:, :margin].swapaxes(0, 1),
+            lab[:, -margin:].swapaxes(0, 1),
+        ],
+        axis=1,
+    ).reshape(-1, 3)
+    bins, counts = np.unique(np.round(strip / 2), axis=0, return_counts=True)
+    bins = bins[np.argsort(-counts)] * 2
+    others = bins[np.linalg.norm(bins - bins[0], axis=1) > 4]
+    # judged at one fixed threshold: a noisier candidate must not win by a laxer one
+    lid = min(
+        [bins[0], *others[:1]], key=lambda c: int((np.linalg.norm(lab - c, axis=2) > 3).sum())
+    )
+    near = strip[np.linalg.norm(strip - lid, axis=1) < 3]  # paper may sit ~5 ΔE away
+    bg = np.median(near, axis=0).astype(np.float32)
+    sigma = 1.4826 * np.median(np.linalg.norm(near - bg, axis=1))
+    return np.asarray(np.linalg.norm(lab - bg, axis=2) > max(3.0, 6 * sigma))
+
+
+def _split(
+    pts: NDArray[np.float32], lum: NDArray[Any], min_side: float, k: int
+) -> list[NDArray[np.float32]]:
+    """Cut a region of touching prints along straight gutters: a thin line, darker (edge
+    shadow) or lighter (lid gap) than both sides, parallel to the region's sides, across at least
+    70 % of it and reaching both ends. `k` is the line's half-width allowance in px."""
+    (cx, cy), (w, h), angle = cv2.minAreaRect(pts)
+    w, h = int(np.ceil(w)) + 2, int(np.ceil(h)) + 2
+    m = cv2.getRotationMatrix2D((cx, cy), angle, 1.0)  # page -> region frame, axis-aligned
+    m[:, 2] += np.array([w / 2 - cx, h / 2 - cy])
+    local = pts @ m[:, :2].T + m[:, 2]
+    patch = cv2.warpAffine(lum, m, (w, h), flags=cv2.INTER_LINEAR)
+    inside = np.zeros((h, w), np.uint8)
+    xy = np.clip(np.round(local).astype(int), 0, [w - 1, h - 1])
+    inside[xy[:, 1], xy[:, 0]] = 1
+    best = (0.0, 0, 0)  # score, axis (0 = horizontal gutter), position
+    for axis in (0, 1):
+        img, ins = (patch, inside) if axis == 0 else (patch.T, inside.T)
+        # long blur for the coverage (noise), short blur for the ends (the line's own extent)
+        line, sharp = (_lines(np.ascontiguousarray(img), n, k) for n in (5 * k, 3))
+        span = cv2.dilate(ins, np.ones((2 * k + 1, 1), np.uint8))[k:-k].astype(bool)
+        frac = (line & span).sum(1) / np.maximum(span.sum(1), 1)
+        for row in range(max(0, int(min_side) - k), len(frac) - int(min_side) + k):
+            if frac[row] < 0.7 or frac[row] <= best[0]:
+                continue
+            run = sharp[row][span[row]]  # a gutter crosses the borders too; a crease does not
+            if run[: 2 * k].mean() >= 0.5 and run[-2 * k :].mean() >= 0.5:  # mask may overshoot
+                best = (float(frac[row]), axis, row + k)
+    score, axis, pos = best
+    if not score:
+        return [pts]
+    side = local[:, 1 - axis] < pos
+    halves = [_solid(half, 2 * k + 1) for half in (pts[side], pts[~side]) if len(half)]
+    return [p for half in halves if len(half) for p in _split(half, lum, min_side, k)]
+
+
+def _lines(img: NDArray[Any], blur: int, k: int) -> NDArray[np.bool_]:
+    """Pixels on (or within k rows of) a horizontal thin line: darker or lighter by 3 L than
+    the rows k above and below, after averaging `blur` px along the line."""
+    b = cv2.blur(img, (blur, 1))
+    up, mid, down = b[: -2 * k], b[k:-k], b[2 * k :]
+    hit = ((np.minimum(up, down) - mid > 3) | (mid - np.maximum(up, down) > 3)).astype(np.uint8)
+    # ±k rows of slack: the region frame and two touching prints are rarely exactly parallel
+    return cv2.dilate(hit, np.ones((2 * k + 1, 1), np.uint8)).astype(bool)
+
+
+def _fit(pts: NDArray[np.float32]) -> Rect:
+    """minAreaRect, refined: the angle (within ±1°, 0.05° steps) minimises a trimmed bounding
+    box, and each side sits at the median of the per-row extremes, so a dust speck, a shadow
+    sliver or a ragged border neither tilts nor stretches nor shrinks it."""
+    angle = cv2.minAreaRect(pts)[2]
+    sample = pts[:: max(1, len(pts) // 50_000)]
+
+    def frame(p: NDArray[np.float32], a: float) -> NDArray[np.float64]:
+        t = np.deg2rad(a)
+        return np.asarray(p @ np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]]))
+
+    def area(a: float) -> float:
+        lo, hi = np.quantile(frame(sample, a), [0.001, 0.999], axis=0)
+        return float(np.prod(hi - lo))
+
+    angle = min(np.arange(angle - 1, angle + 1.01, 0.05), key=area)
+    angle = (angle + 45) % 90 - 45  # |angle| <= 45; w and h follow the rotated axes
+    u = frame(pts, angle)
+    lo, hi = np.empty(2), np.empty(2)
+    for axis in (0, 1):
+        rows = np.floor(u[:, 1 - axis]).astype(int)  # centres sit on .5: never round them
+        rows -= rows.min()
+        first = np.full(rows.max() + 1, np.inf)
+        last = np.full(rows.max() + 1, -np.inf)
+        np.minimum.at(first, rows, u[:, axis])
+        np.maximum.at(last, rows, u[:, axis])
+        seen = np.isfinite(first)
+        lo[axis], hi[axis] = np.median(first[seen]) - 0.5, np.median(last[seen]) + 0.5  # edges
+    t = np.deg2rad(angle)
+    c = (lo + hi) / 2 @ np.array([[np.cos(t), np.sin(t)], [-np.sin(t), np.cos(t)]])
+    w, h = hi - lo
+    return {
+        "cx": float(c[0]),
+        "cy": float(c[1]),
+        "w": float(w),
+        "h": float(h),
+        "angle": float(angle),
+    }
+
+
+YUNET = Path(__file__).parent / "weights" / "face_detection_yunet_2026may.onnx"
+YUNET_SHA256 = "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0"
+ORIENT_LONG_SIDE = 640
+Faces = Callable[[NDArray[np.uint8]], list[float]]  # BGR image -> face confidences
+
+
+@cache
+def _yunet() -> cv2.FaceDetectorYN:
+    if hashlib.sha256(YUNET.read_bytes()).hexdigest() != YUNET_SHA256:
+        raise RuntimeError("yunet weights do not match their pinned sha256")
+    return cv2.FaceDetectorYN.create(str(YUNET), "", (320, 320), score_threshold=0.8)
+
+
+def yunet_faces(bgr: NDArray[np.uint8]) -> list[float]:
+    detector = _yunet()
+    detector.setInputSize((bgr.shape[1], bgr.shape[0]))
+    _, faces = detector.detect(bgr)
+    return [] if faces is None else [float(f[-1]) for f in faces]
+
+
+def orient(bgr: NDArray[np.uint8], faces: Faces = yunet_faces) -> tuple[int, bool]:
+    """(rotation clockwise to show the photo upright, unsure). Vote over the 4 rotations by the
+    summed face confidence: the face count matters more than size, since YuNet still fires on
+    one large upside-down face. No faces, or no clear winner, means unsure (rotation 0 if none)."""
+    scale = ORIENT_LONG_SIDE / max(bgr.shape[:2])
+    small = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    scores = {
+        (360 - 90 * k) % 360: sum(faces(np.ascontiguousarray(np.rot90(small, k)))) for k in range(4)
+    }
+    best, second = sorted(scores.values(), reverse=True)[:2]
+    rotation = max(scores, key=scores.__getitem__) if best else 0
+    return rotation, best < 1.5 * second or best == 0

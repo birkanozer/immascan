@@ -5,11 +5,6 @@
 
 ## Milestones
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
-### m02-split-crop — split a multi-photo page into straight, oriented photos · status: planned · est. 4-5 h
-- [ ] t01 pyvips ingest + preview, synthetic test-page generator
-- [ ] t02 print detection (OpenCV) + deskew + master crops
-- [ ] t03 orientation vote (YuNet) + rotate actions
-- [ ] t04 crop editor UI + before/after component
 ### m03-restore — colour restoration, dust removal, duplicate warning · status: planned · est. 4-5 h
 - [ ] t01 non-destructive settings + re-render pipeline
 - [ ] t02 colour restoration (classical) with golden tests
@@ -41,6 +36,7 @@
 - [ ] Leak guard in the gate for the public repo (gitleaks + personal string lists, oafe `tools/leak_scan.py` pattern) (patch)
 
 ## Later
+- Measure split/orient/render timings and memory on a Raspberry Pi 5 (NFR-3); x86 reference: 2.6 s, 490 MB peak for a 300 dpi page with 2 prints.
 - Export: pre-provisioned target secrets via `*_FILE` env; SFTP key authentication; target edit form; verification against real SMB, FTPS (vsftpd/ProFTPD) and Immich servers.
 - Read printed date/place text on photo borders (OCR) to pre-fill metadata.
 - mDNS discovery of network scanners (host network on Linux); manual URL only for now.

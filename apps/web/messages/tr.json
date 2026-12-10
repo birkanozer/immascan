@@ -57,6 +57,7 @@
     "skipped": "JPEG, PNG veya TIFF dosyası değil: {names}"
   },
   "recent": {
+    "split": "Böl",
     "title": "Son taramalar",
     "empty": "Henüz tarama veya içe aktarma yok.",
     "previewAlt": "{name} önizlemesi",
@@ -177,6 +178,42 @@
     "confirm": "{count} aktarılmış fotoğraf ana dosyalarıyla ve {scans} ham tarama silinsin mi? Bu geri alınamaz.",
     "keeps": "Kişiler, yüz örnekleri ve kopya özetleri her zaman saklanır."
   },
+  "split": {
+    "title": "Taramayı böl",
+    "hint": "Taşımak için kutuyu, boyutlandırmak için köşesini, döndürmek için yuvarlak tutamacı sürükleyin. Klavye: Tab ile kutuya gelin, oklar taşır, Shift+oklar boyutlandırır, [ ve ] döndürür (Shift: daha ince), Delete siler.",
+    "redetect": "Yeniden algıla",
+    "add": "Kutu ekle",
+    "delete": "Kutuyu sil",
+    "accept": "Onayla → İncele",
+    "working": "İşleniyor…",
+    "photo": "Fotoğraf {n}",
+    "photos": "Fotoğraflar",
+    "preview": "Taranan sayfa",
+    "noScan": "Tarama seçilmedi.",
+    "empty": "Fotoğraf bulunamadı. Bir kutu ekleyin.",
+    "redetectConfirm": "Yeniden algılama kutularınızı yenileriyle değiştirir (hâlâ eşleşen fotoğraflar düzeltmelerini korur). Devam edilsin mi?",
+    "saved": "kaydedildi",
+    "unsaved": "henüz kaydedilmedi",
+    "tip": "Daha iyi ayırma için fotoğrafların üstünü koyu bir örtüyle kapatın."
+  },
+  "review": {
+    "title": "İncele",
+    "empty": "İncelenecek fotoğraf yok.",
+    "prev": "Önceki",
+    "next": "Sonraki",
+    "position": "{n} / {total}",
+    "rotateLeft": "Sola döndür",
+    "rotateRight": "Sağa döndür",
+    "unsure": "Yön belirsiz",
+    "editSplit": "Bölmeyi düzenle",
+    "hint": "← → gezin, [ ] döndür, orijinal için \\ tuşunu basılı tutun."
+  },
+  "compare": {
+    "before": "Orijinal",
+    "after": "İşlenmiş",
+    "slider": "Orijinal ile işlenmişi karşılaştır",
+    "hold": "Orijinali görmek için basılı tutun"
+  },
   "errors": {
     "invalid_password": "Parola yanlış.",
     "rate_limited": "Çok fazla deneme yapıldı. Bir dakika sonra tekrar deneyin.",
@@ -217,6 +254,14 @@
     "file_too_large": "Dosya yükleme sınırından büyük.",
     "invalid_upload": "Yükleme anlaşılamıyor.",
     "no_files": "Hiç dosya gönderilmedi.",
+    "scan_locked": "Bu taramanın fotoğrafları hazır ya da dışa aktarılmış; silinemezler.",
+    "rect_out_of_bounds": "Bir kutu taramanın dışında.",
+    "unknown_photo": "Bir kutu artık olmayan bir fotoğrafa ait. Sayfayı yenileyin.",
+    "scan_not_found": "Tarama bulunamadı.",
+    "photo_not_found": "Fotoğraf bulunamadı.",
+    "preview_not_ready": "Tarama önizlemesi henüz hazır değil.",
+    "job_failed": "İşlem başarısız oldu. Ayrıntılar için İşler sayfasına bakın.",
+    "scan_busy": "Bu tarama şu anda işleniyor. Bitince yeniden deneyin.",
     "unknown": "Bir şeyler ters gitti."
   }
 }

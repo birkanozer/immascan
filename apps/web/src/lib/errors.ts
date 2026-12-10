@@ -41,6 +41,14 @@ export const knownErrors = [
   'file_too_large',
   'invalid_upload',
   'no_files',
+  'scan_locked',
+  'rect_out_of_bounds',
+  'unknown_photo',
+  'scan_not_found',
+  'photo_not_found',
+  'preview_not_ready',
+  'job_failed',
+  'scan_busy',
 ] as const;
 
 /** Message key for an error code; unknown codes get the generic message, never raw server text. */
