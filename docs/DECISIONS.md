@@ -14,3 +14,4 @@ One line per decision, newest last.
 - First-run setup is unauthenticated (LAN-only accepted risk); README tells users to set the password right after first start (m0 ruling).
 - next-intl without middleware for the static export: `[locale]` segment + `generateStaticParams` + `setRequestLocale`; `/` picks saved → browser → en client-side (m0 ruling).
 - Version comes from the tag via the `IMMASCAN_VERSION` build arg; manifests stay at 0.0.0 (m0 ruling).
+- Brand identity: "night" palette (indigo tiles, carnelian wedge, teal scan line), Space Grotesk/Inter, voice and claims guard in [docs/brand/brand-guide.md](brand/brand-guide.md); marketing claims follow CHANGELOG only.

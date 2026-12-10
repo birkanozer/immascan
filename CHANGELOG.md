@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v0.2.1] - 2026-12-10
+
+### Added
+
+- Brand kit in `docs/brand/`: brand guide (EN/TR), ready-made copy, an AI brief with prompt templates, `brand.json`, the logo (icon, glyphs, wordmarks, lockups, PNG sizes, favicon), social cards, palette and colour tokens; `scripts/brand_assets.py` regenerates the images.
+
 ## [v0.2.0] - 2026-12-10
 
 ### Added

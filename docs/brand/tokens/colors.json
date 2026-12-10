@@ -1,0 +1,37 @@
+{
+  "night": {
+    "hex": "#1B1B33",
+    "name": "Ziggurat Night",
+    "role": "primary background, deepest"
+  },
+  "indigo": {
+    "hex": "#3A3A63",
+    "name": "Tablet Indigo",
+    "role": "primary background, lighter"
+  },
+  "carnelian": {
+    "hex": "#E4572E",
+    "name": "Carnelian",
+    "role": "the wedge; accent, calls to action"
+  },
+  "teal": {
+    "hex": "#5EEAD4",
+    "name": "Scan Teal",
+    "role": "the scan line; highlights, links on dark"
+  },
+  "lavender": {
+    "hex": "#ECE6FF",
+    "name": "Lavender Clay",
+    "role": "frame corners; text on dark"
+  },
+  "ink": {
+    "hex": "#121225",
+    "name": "Ink",
+    "role": "text on light backgrounds"
+  },
+  "paper": {
+    "hex": "#FAF8FF",
+    "name": "Paper",
+    "role": "light background"
+  }
+}

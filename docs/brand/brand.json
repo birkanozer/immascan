@@ -1,0 +1,99 @@
+{
+  "name": "ImmaScan",
+  "slug": "immascan",
+  "pronunciation": "IM-ma-scan",
+  "etymology": "Sumerian 'imma' = record, clay tablet",
+  "idea": "From clay to code.",
+  "tagline": "Out of the shoebox, into the light.",
+  "one_liner": {
+    "en": "Self-hosted helper for digitizing old family photos: scan several prints at once, split, restore, tag and export, on your own hardware.",
+    "tr": "Eski aile fotoğraflarını dijitale aktarmak için kendi sunucunuzda çalışan yardımcı: birkaç fotoğrafı birden tarayın, ayırın, düzeltin, etiketleyin ve aktarın."
+  },
+  "pillars": [
+    "Memories first",
+    "Yours, locally",
+    "Careful craft"
+  ],
+  "audience": [
+    "self-hosters and home-lab users",
+    "the family's tech person",
+    "genealogy hobbyists",
+    "non-profits and archives (non-commercial)"
+  ],
+  "voice": [
+    "warm, not sentimental",
+    "precise, no jargon",
+    "calm, no hype",
+    "honest about status"
+  ],
+  "never_say": [
+    "open source",
+    "free for commercial use",
+    "works with any scanner",
+    "100% accurate",
+    "never lose a memory",
+    "cloud / iCloud / Google Photos export"
+  ],
+  "status_source": "CHANGELOG.md (shipped) and BACKLOG.md Milestones (planned)",
+  "licence": "PolyForm Noncommercial 1.0.0 (source-available, non-commercial)",
+  "url": "https://github.com/birkanozer/immascan",
+  "colors": {
+    "night": {
+      "hex": "#1B1B33",
+      "name": "Ziggurat Night",
+      "role": "primary background, deepest"
+    },
+    "indigo": {
+      "hex": "#3A3A63",
+      "name": "Tablet Indigo",
+      "role": "primary background, lighter"
+    },
+    "carnelian": {
+      "hex": "#E4572E",
+      "name": "Carnelian",
+      "role": "the wedge; accent, calls to action"
+    },
+    "teal": {
+      "hex": "#5EEAD4",
+      "name": "Scan Teal",
+      "role": "the scan line; highlights, links on dark"
+    },
+    "lavender": {
+      "hex": "#ECE6FF",
+      "name": "Lavender Clay",
+      "role": "frame corners; text on dark"
+    },
+    "ink": {
+      "hex": "#121225",
+      "name": "Ink",
+      "role": "text on light backgrounds"
+    },
+    "paper": {
+      "hex": "#FAF8FF",
+      "name": "Paper",
+      "role": "light background"
+    }
+  },
+  "gradient": [
+    "#3A3A63",
+    "#1B1B33"
+  ],
+  "fonts": {
+    "heading": "Space Grotesk 700/500",
+    "body": "Inter 400/600",
+    "mono": "JetBrains Mono"
+  },
+  "logo_files": {
+    "icon": "logo/icon.svg",
+    "icon_png": "logo/icon-{16..1024}.png",
+    "favicon": "logo/favicon.ico",
+    "glyph_light": "logo/icon-glyph-light.svg",
+    "glyph_dark": "logo/icon-glyph-dark.svg",
+    "lockup_dark": "logo/lockup-on-dark.svg",
+    "lockup_light": "logo/lockup-on-light.svg",
+    "social": "social/github-social-1280x640.png",
+    "banner": "social/banner-1500x500.png"
+  },
+  "logo_description": "Indigo rounded tile, four lavender viewfinder corners, one downward carnelian cuneiform wedge crossed by a teal scan line.",
+  "tagline_rule": "English only; never translated, also in Turkish material."
+}
