@@ -27,7 +27,7 @@ from test_export import folder_target
 
 @pytest.fixture(autouse=True)
 def hold_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(jobs, "_claim", lambda engine: None)  # tests run handlers themselves
+    monkeypatch.setattr(jobs, "_claim", lambda *a: None)  # tests run handlers themselves
 
 
 BOX = {"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}  # the person's face is named, so exports write it

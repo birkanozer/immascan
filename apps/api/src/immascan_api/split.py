@@ -58,7 +58,7 @@ def scan_split(payload: dict[str, Any]) -> None:
             if match is not None and _iou(match.rect, r) >= 0.8:
                 r["id"] = match.id
                 free.remove(match)
-        apply_rects(s, data, scan, scaled)
+        apply_rects(s, data, scan, scaled, payload)
 
     _job(payload, work)
 
@@ -78,13 +78,20 @@ def _iou(a: dict[str, Any], b: dict[str, Any]) -> float:
 
 def scan_crop(payload: dict[str, Any]) -> None:
     """Job: cut the user's rects; rects with an `id` keep their photo row (and its metadata)."""
-    _job(payload, lambda s, data, scan: apply_rects(s, data, scan, payload["rects"]))
+    _job(payload, lambda s, data, scan: apply_rects(s, data, scan, payload["rects"], payload))
 
 
-def apply_rects(s: Session, data: Path, scan: Scan, rects: list[dict[str, Any]]) -> None:
+def apply_rects(
+    s: Session,
+    data: Path,
+    scan: Scan,
+    rects: list[dict[str, Any]],
+    job: dict[str, Any] | None = None,
+) -> None:
     """Every new master and preview goes to a tmp file; only after the rows commit do they
-    replace the old files, and only then do removed photos' rows and files go. A failure
-    leaves the old state (tmp files and this run's new folders are removed)."""
+    replace the old files, and only then do removed photos' rows and files go. A failure, or a
+    run that lost its job (`job`: the handler's payload), leaves the old state (tmp files and
+    this run's new folders are removed)."""
     page = imaging.open_image(data / scan.path, access="random")
     old = {p.id: p for p in s.scalars(select(Photo).where(Photo.scan_id == scan.id))}
     gone = set(old) - {r.get("id") for r in rects}
@@ -134,6 +141,8 @@ def apply_rects(s: Session, data: Path, scan: Scan, rects: list[dict[str, Any]])
             crops += faces.drop_boxes(s, i)
             s.delete(old[i])
         scan.status = "split"
+        if not jobs.owns(s, job or {}):  # re-queued meanwhile: another run cuts this scan
+            raise jobs.JobLost("job_lost")
         s.commit()
     except BaseException:
         s.rollback()

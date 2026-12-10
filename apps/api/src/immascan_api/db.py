@@ -6,6 +6,8 @@ from typing import Annotated, Any
 
 from alembic import command
 from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from fastapi import Depends, Request
 from sqlalchemy import URL, Engine, create_engine, event
 from sqlalchemy.orm import Session
@@ -35,10 +37,22 @@ def make_engine(path: Path) -> Engine:
     return engine
 
 
-def migrate(engine: Engine) -> None:
-    """Upgrade to head in one transaction (SQLite DDL needs an explicit BEGIN for that)."""
+def _alembic() -> Config:
     cfg = Config()
     cfg.set_main_option("script_location", str(Path(__file__).parent / "migrations"))
+    return cfg
+
+
+def at_head(engine: Engine) -> bool:
+    """True when the DB has every migration (the worker container runs none itself)."""
+    head = ScriptDirectory.from_config(_alembic()).get_current_head()
+    with engine.connect() as conn:
+        return MigrationContext.configure(conn).get_current_revision() == head
+
+
+def migrate(engine: Engine) -> None:
+    """Upgrade to head in one transaction (SQLite DDL needs an explicit BEGIN for that)."""
+    cfg = _alembic()
     # AUTOCOMMIT makes pysqlite stop opening transactions itself (isolation_level=None), the
     # recipe in SQLAlchemy's pysqlite docs; the BEGIN below then covers DDL as well as data.
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:

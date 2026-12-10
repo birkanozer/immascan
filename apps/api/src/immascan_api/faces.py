@@ -414,9 +414,7 @@ def embed_missing(db: Session, data: Path) -> int:
             raise jobs.JobError(str(e)) from e
         db.merge(FaceEmbedding(sample_id=sample_id, model_id=model_id, vector=vec.tobytes()))
         done += 1
-        if done % 50 == 0:
-            db.commit()
-    db.commit()
+        db.commit()  # per item: no write lock is held while the next one asks the embedder
     return done
 
 

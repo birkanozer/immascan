@@ -21,7 +21,7 @@ FACE = {"x": 0.534, "y": 0.193, "w": 0.159, "h": 0.166}
 
 @pytest.fixture(autouse=True)
 def hold_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(jobs, "_claim", lambda engine: None)  # tests run handlers themselves
+    monkeypatch.setattr(jobs, "_claim", lambda *a: None)  # tests run handlers themselves
 
 
 def engine_of(client: TestClient) -> Engine:

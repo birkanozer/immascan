@@ -784,3 +784,25 @@ def test_scan_runs_on_its_own_and_carries_the_colour_choice(
     scans.scan_job(job["payload"])
     with Session(engine) as s:
         assert s.scalars(select(Scan.auto_colour)).one() is True
+
+
+def test_scan_run_that_lost_its_job_keeps_nothing(
+    app_client: TestClient, data_dir: Path, mock_escl: Any
+) -> None:
+    """A run whose job was re-queued meanwhile (its dispatcher taken for dead) adds no scan and
+    deletes what it scanned; the run that owns the job keeps its scan."""
+    mock_escl(Device())
+    sid = add_escl(app_client).json()["id"]
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        job = Job(kind="scan", payload={}, status="running", owner="api:now")
+        s.add(job)
+        s.flush()
+        job_id = job.id
+    payload = {"scanner_id": sid, "dpi": 300, "mode": "color"}
+    with pytest.raises(JobError):
+        scans.scan_job({**payload, "_job": [job_id, "api:before"]})
+    assert app_client.get("/api/scans").json()["items"] == []
+    assert list((data_dir / "scans").iterdir()) == []
+    mock_escl(Device())
+    scans.scan_job({**payload, "_job": [job_id, "api:now"]})
+    assert len(app_client.get("/api/scans").json()["items"]) == 1

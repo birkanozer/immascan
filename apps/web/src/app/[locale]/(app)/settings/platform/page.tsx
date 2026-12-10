@@ -44,6 +44,11 @@ export default function Page() {
               <Link href="/settings/drivers">{t('settings.drivers.title')}</Link>
               {p.epsonscan2.log_tail.length > 0 && <pre>{p.epsonscan2.log_tail.join('\n')}</pre>}
             </dd>
+            <dt>{t('platform.worker')}</dt>
+            <dd>
+              {t(`platform.workerState.${p.worker ?? 'app'}`)}
+              {p.worker === null && <p>{t('platform.workerHint')}</p>}
+            </dd>
           </dl>
           <h2>{t('platform.matrix')}</h2>
           <table>

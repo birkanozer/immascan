@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 
-from immascan_api import drivers, sane
+from immascan_api import drivers, jobs, sane
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db
@@ -78,5 +78,6 @@ def get_platform(db: Db) -> dict[str, Any]:
             "escl": db.scalar(select(func.count()).where(Scanner.kind == "escl_manual")),
         },
         "epsonscan2": drivers.status(),
+        "worker": jobs.worker_state(),
         "matrix": matrix(),
     }

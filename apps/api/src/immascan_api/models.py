@@ -46,6 +46,19 @@ class Job(Base):
     created_at: Mapped[str] = mapped_column(String, default=now)
     started_at: Mapped[str | None] = mapped_column(String, default=None)
     finished_at: Mapped[str | None] = mapped_column(String, default=None)
+    # `<dispatcher role>:<claim id>` of the run that holds it; a result or a destructive write
+    # counts only while this still matches
+    owner: Mapped[str | None] = mapped_column(String, default=None)
+
+
+class Dispatcher(Base):
+    """One row per dispatcher role (`api`, `worker`): `beat` goes up every tick while it lives.
+    A counter, not a time: the Pi has no RTC and NTP may step the clock."""
+
+    __tablename__ = "dispatchers"
+
+    role: Mapped[str] = mapped_column(String, primary_key=True)
+    beat: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class Setting(Base):

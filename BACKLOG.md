@@ -6,8 +6,6 @@
 ## Milestones
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
 
-### m11-worker-container — separate worker container for faces and image processing · status: planned
-- [ ] t01 worker entrypoint + compose service; API keeps the queue; Pi memory notes
 
 ### m13-review-workflow — scanners in Settings, auto split, zoom and loupe, render versions · status: planned
 - [ ] t01 scanners managed in Settings: user-given names, several scanners, per-scanner presets (dpi, mode, auto colour); the Scan page only picks one

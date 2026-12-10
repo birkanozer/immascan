@@ -1,3 +1,4 @@
+import asyncio
 import os
 import shutil
 import time
@@ -7,9 +8,10 @@ import immascan_api.db
 import pytest
 from fastapi.testclient import TestClient
 from immascan_api import auth, jobs
+from immascan_api.config import Settings
 from immascan_api.db import make_engine, migrate
-from immascan_api.models import Job
-from sqlalchemy import inspect, text
+from immascan_api.models import Dispatcher, Job
+from sqlalchemy import func, inspect, select, text, true
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -28,6 +30,12 @@ def slow(payload: dict[str, object]) -> None:
 
 def die(payload: dict[str, object]) -> None:
     os._exit(1)  # simulates a segfaulting native lib
+
+
+def record(payload: dict[str, object]) -> None:
+    time.sleep(0.02)
+    with open(str(payload["log"]), "a") as f:
+        f.write(f"{payload['n']}\n")
 
 
 def add_job(client: TestClient, **kw: object) -> str:
@@ -77,22 +85,22 @@ def test_failed_migration_leaves_schema_unchanged(
     shutil.copytree(
         src / "migrations", tmp_path / "migrations", ignore=shutil.ignore_patterns("__pycache__")
     )
-    (tmp_path / "migrations" / "versions" / "0005_bad.py").write_text(
+    (tmp_path / "migrations" / "versions" / "0006_bad.py").write_text(
         "import sqlalchemy as sa\nfrom alembic import op\n\n"
-        'revision = "0005"\ndown_revision = "0004"\n\n\n'
+        'revision = "0006"\ndown_revision = "0005"\n\n\n'
         "def upgrade() -> None:\n"
         '    op.create_table("half", sa.Column("id", sa.Integer, primary_key=True))\n'
         f"    {body}\n"
     )
     engine = make_engine(tmp_path / "t.db")
-    migrate(engine)  # the real migrations: head is 0004
+    migrate(engine)  # the real migrations: head is 0005
     tables = set(inspect(engine).get_table_names())
     monkeypatch.setattr(immascan_api.db, "__file__", str(tmp_path / "db.py"))
     with pytest.raises(Exception, match=error):
         migrate(engine)
     assert set(inspect(engine).get_table_names()) == tables
     with engine.connect() as c:
-        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0004"
+        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0005"
         assert c.execute(text("PRAGMA foreign_keys")).scalar() == 1  # back on for app connections
 
 
@@ -166,6 +174,7 @@ def test_retry_rejects_non_failed_and_unknown(app_client: TestClient) -> None:
 def test_list_is_newest_first_with_cursor(app_client: TestClient) -> None:
     ids = [add_job(app_client, kind="noop", payload={}, status="done") for _ in range(3)]
     page1 = app_client.get("/api/jobs", params={"limit": 2}).json()
+    assert page1["worker"] is None  # the API runs every job itself
     assert [j["id"] for j in page1["items"]] == ids[:0:-1]
     page2 = app_client.get("/api/jobs", params={"limit": 2, "cursor": page1["next_cursor"]}).json()
     assert [j["id"] for j in page2["items"]] == ids[:1]
@@ -198,6 +207,8 @@ def test_guard_refuses_db_outside_tmp() -> None:
 def test_shutdown_mid_job_leaves_it_running_then_requeues(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Stopping is dying as far as the DB knows: the job stays running, and the next start of the
+    same role re-queues and runs it at once."""
     from immascan_api.main import create_app
 
     monkeypatch.setitem(jobs.HANDLERS, "slow", slow)
@@ -215,6 +226,7 @@ def test_shutdown_mid_job_leaves_it_running_then_requeues(
         job = s.get(Job, job_id)
         assert job is not None
         assert (job.status, job.finished_at, job.error) == ("running", None, None)
+        first_owner = job.owner
     engine.dispose()
     monkeypatch.setitem(jobs.HANDLERS, "slow", jobs.noop)
     with TestClient(create_app()) as c:  # the next start re-queues and runs it
@@ -225,6 +237,173 @@ def test_shutdown_mid_job_leaves_it_running_then_requeues(
             time.sleep(0.05)
         else:
             raise AssertionError("job never finished after restart")
+        with Session(c.app.state.engine) as s:  # type: ignore[attr-defined]
+            assert s.get(Job, job_id).owner not in (None, first_owner)  # type: ignore[union-attr]
+
+
+def fresh_db(data_dir: Path) -> Engine:
+    data_dir.mkdir()
+    engine = make_engine(data_dir / "immascan.db")
+    migrate(engine)
+    return engine
+
+
+def test_two_dispatchers_run_every_job_exactly_once(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(jobs.HANDLERS, "record", record)
+    engine = fresh_db(data_dir)
+    log = data_dir / "runs.txt"
+    with Session(engine) as s, s.begin():
+        s.add_all(Job(kind="record", payload={"n": n, "log": str(log)}) for n in range(40))
+
+    async def two() -> None:
+        other = make_engine(data_dir / "immascan.db")  # a second process would have its own
+        tasks = [
+            asyncio.create_task(jobs.run_dispatcher(e, 2, role=r))
+            for e, r in ((engine, "a"), (other, "b"))
+        ]
+        try:
+            for _ in range(600):
+                await asyncio.sleep(0.05)
+                with Session(engine) as s:
+                    if not s.scalar(select(func.count()).where(Job.status != "done")):
+                        break
+            else:
+                raise AssertionError("jobs never finished")
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            other.dispose()
+
+    asyncio.run(two())
+    assert sorted(map(int, log.read_text().split())) == list(range(40))
+    with Session(engine) as s:
+        roles = {str(o).split(":")[0] for o in s.scalars(select(Job.owner))}
+        assert roles == {"a", "b"}  # both took part
+    engine.dispose()
+
+
+def test_requeue_follows_beats_not_clocks(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another dispatcher's jobs go back only after its beat stood still for STALE_SECONDS of the
+    watcher's monotonic clock; wall-clock jumps and long gaps with beats change nothing, scans go
+    back only by the API's hand, and the dead run's late result is dropped."""
+    engine = fresh_db(data_dir)
+    with Session(engine) as s, s.begin():
+        s.add(Dispatcher(role="w", beat=1))
+        heavy = Job(kind="noop", payload={}, status="running", owner="w:1")
+        scan = Job(kind="scan", payload={}, status="running", owner="w:2")
+        s.add_all([heavy, scan])
+        s.flush()
+        heavy_id, scan_id = heavy.id, scan.id
+    clock = [1000.0]
+    monkeypatch.setattr(jobs.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(jobs.time, "time", lambda: 4e9)  # the wall clock jumped decades ahead
+    seen: dict[str, tuple[int, float]] = {}
+    worker_admits = Job.kind.not_in(jobs.PINNED)
+
+    def status(job_id: str) -> str:
+        with Session(engine) as s:
+            return s.get_one(Job, job_id).status
+
+    def beat() -> None:
+        with Session(engine) as s, s.begin():
+            s.get_one(Dispatcher, "w").beat += 1
+
+    jobs._tend(engine, "api", seen, worker_admits)
+    for _ in range(5):  # long gaps, but `w` keeps beating
+        clock[0] += 500
+        beat()
+        jobs._tend(engine, "api", seen, worker_admits)
+    assert status(heavy_id) == status(scan_id) == "running"
+    clock[0] += jobs.STALE_SECONDS - 1
+    jobs._tend(engine, "api", seen, worker_admits)
+    assert status(heavy_id) == "running"
+    clock[0] += 1  # `w` silent for STALE_SECONDS now
+    jobs._tend(engine, "api", seen, worker_admits)
+    assert (status(heavy_id), status(scan_id)) == ("queued", "running")  # not the scan
+    jobs._tend(engine, "api", seen, true())  # the API runs scans: it may
+    assert status(scan_id) == "queued"
+    with Session(engine) as s:
+        assert s.get_one(Dispatcher, "api").beat == 9  # one per tick
+    claimed = jobs._claim(engine, "api", true())
+    assert claimed is not None and claimed[0] == heavy_id
+    jobs._finish(engine, heavy_id, "w:1", "late")  # the dead run's result arrives after all
+    with Session(engine) as s:
+        job = s.get_one(Job, heavy_id)
+        assert (job.status, job.owner, job.error) == ("running", claimed[3], None)
+    engine.dispose()
+
+
+def test_start_requeues_own_role_only(data_dir: Path) -> None:
+    engine = fresh_db(data_dir)
+    with Session(engine) as s, s.begin():
+        rows = [Job(kind="noop", payload={}, status="running", owner=o) for o in ("api:1", "w:1")]
+        rows.append(Job(kind="noop", payload={}, status="running"))  # claimed before owners
+        s.add_all(rows)
+    jobs.requeue_own(engine, "w")
+    jobs.requeue_own(engine, "worker")  # a role that is a prefix of nothing here
+    with Session(engine) as s:
+        assert [j.status for j in s.scalars(select(Job).order_by(Job.id))] == [
+            "running", "queued", "running",
+        ]  # fmt: skip
+    jobs.requeue_own(engine, jobs.API)
+    with Session(engine) as s:
+        assert {j.status for j in s.scalars(select(Job))} == {"queued"}
+    engine.dispose()
+
+
+def test_locked_db_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    monkeypatch.setattr(jobs.time, "sleep", lambda s: None)
+    calls = []
+
+    def flaky() -> str:
+        calls.append(1)
+        if len(calls) < 3:
+            raise OperationalError("UPDATE", {}, Exception("database is locked"))
+        return "ok"
+
+    assert jobs._retry(flaky) == "ok" and len(calls) == 3
+    monkeypatch.setattr(jobs, "RETRY_SECONDS", 0.0)
+    calls.clear()
+    with pytest.raises(OperationalError):
+        jobs._retry(flaky)  # out of time: the error goes up
+
+
+def test_worker_mode_api_runs_only_scans(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from immascan_api.main import create_app
+
+    monkeypatch.setenv("IMMASCAN_DISPATCH", "worker")
+    monkeypatch.setitem(jobs.HANDLERS, "scan", jobs.noop)
+    with TestClient(create_app()) as c:
+        with Session(c.app.state.engine) as s:  # type: ignore[attr-defined]
+            c.cookies.set(auth.COOKIE, auth.issue(c.app.state.secret_key, auth.binding(s)))  # type: ignore[attr-defined]
+        heavy = add_job(c, kind="noop", payload={})
+        wait_for(c, add_job(c, kind="scan", payload={}), "done")
+        time.sleep(0.5)  # several polls
+        assert c.get(f"/api/jobs/{heavy}").json()["status"] == "queued"  # left to the worker
+        assert c.get("/api/jobs").json()["worker"] == "down"
+        (data_dir / jobs.HEARTBEAT).touch()
+        assert c.get("/api/jobs").json()["worker"] == "up"
+        os.utime(data_dir / jobs.HEARTBEAT, (0, 0))
+        assert c.get("/api/jobs").json()["worker"] == "down"
+
+
+def test_worker_dispatcher_skips_pinned_kinds(data_dir: Path) -> None:
+    engine = fresh_db(data_dir)
+    with Session(engine) as s, s.begin():
+        s.add(Job(kind="scan", payload={}))
+    assert jobs._claim(engine, "w", Job.kind.not_in(jobs.PINNED)) is None
+    engine.dispose()
+
+
+def test_dispatch_setting_is_validated(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IMMASCAN_DISPATCH", "both")
+    with pytest.raises(ValueError, match="IMMASCAN_DISPATCH"):
+        Settings.from_env()
 
 
 def test_worker_env_drops_removed_variables(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -240,3 +419,48 @@ def test_retry_refuses_split_and_crop(app_client: TestClient, kind: str) -> None
     job_id = add_job(app_client, kind=kind, payload={"scan_id": "x"}, status="failed")
     r = app_client.post(f"/api/jobs/{job_id}/retry")
     assert (r.status_code, r.json()["detail"]) == (409, "job_not_retryable")
+
+
+def test_worker_process_runs_jobs_beats_and_stops_on_sigterm(data_dir: Path) -> None:
+    import signal
+    import subprocess
+    import sys
+
+    worker = [sys.executable, "-m", "immascan_api.worker"]
+    data_dir.mkdir()
+    (data_dir / "immascan.db").touch()  # not migrated: the worker refuses it
+    assert subprocess.run(worker, capture_output=True, timeout=60).returncode == 1
+    engine = make_engine(data_dir / "immascan.db")
+    migrate(engine)
+    with Session(engine) as s, s.begin():
+        heavy, scan = Job(kind="noop", payload={}), Job(kind="scan", payload={})
+        s.add_all([heavy, scan])
+        s.flush()
+        heavy_id, scan_id = heavy.id, scan.id
+    proc = subprocess.Popen(worker)
+    try:
+        for _ in range(300):
+            with Session(engine) as s:
+                if s.get(Job, heavy_id).status == "done":  # type: ignore[union-attr]
+                    break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("worker never ran the job")
+        with Session(engine) as s:
+            assert s.get(Job, scan_id).status == "queued"  # type: ignore[union-attr]
+        assert (data_dir / jobs.HEARTBEAT).exists()
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=10) == 0
+        # a newer API migrates the DB past this worker's head: it stops and exits non-zero
+        started = time.time()
+        proc = subprocess.Popen(worker)
+        for _ in range(300):
+            if (data_dir / jobs.HEARTBEAT).stat().st_mtime >= started:
+                break
+            time.sleep(0.1)
+        with engine.begin() as c:
+            c.execute(text("UPDATE alembic_version SET version_num = '9999'"))
+        assert proc.wait(timeout=jobs.TICK_SECONDS + 20) == 1
+    finally:
+        proc.kill()
+        engine.dispose()

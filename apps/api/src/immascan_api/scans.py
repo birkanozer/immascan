@@ -14,7 +14,7 @@ from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, new_id
 from immascan_api.imaging import open_image
-from immascan_api.jobs import HANDLERS, JobError, JobOut
+from immascan_api.jobs import HANDLERS, JobError, JobLost, JobOut, owns
 from immascan_api.models import Job, Scan, Scanner
 from immascan_api.scanners import get_scanner, http_error, options_for
 
@@ -58,9 +58,11 @@ def save_scan(
     original_name: str | None = None,
     scan_id: str | None = None,
     auto_colour: bool | None = None,
+    job: dict[str, Any] | None = None,
 ) -> Scan:
     """Record the image at `path` (inside `data`) as a new scan. Only the header is read.
-    Raises JobError (`unsupported_image`); the caller decides what that means."""
+    Raises JobError (`unsupported_image`), or JobLost when the run no longer owns its job
+    (`job`: the handler's payload); the caller decides what that means."""
     img = open_image(path)
     width, height = img.width, img.height
     depth = img.get("bits-per-sample") if img.get_typeof("bits-per-sample") else 8
@@ -77,6 +79,9 @@ def save_scan(
     if scan_id:
         scan.id = scan_id
     db.add(scan)
+    if not owns(db, job or {}):
+        db.rollback()
+        raise JobLost("job_lost")
     db.commit()
     return scan
 
@@ -154,8 +159,9 @@ def scan_job(payload: dict[str, Any]) -> None:
                     dpi=dpi,
                     scan_id=scan_id,
                     auto_colour=payload.get("auto_colour"),
+                    job=payload,
                 )
-            except JobError as e:  # not a usable image: nothing to keep
+            except JobError as e:  # not a usable image, or a lost job: nothing to keep
                 path.unlink(missing_ok=True)
                 raise JobError("scan_failed") from e
     finally:

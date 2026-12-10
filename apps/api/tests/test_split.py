@@ -8,7 +8,7 @@ import pyvips
 from fastapi.testclient import TestClient
 from immascan_api import imaging, scans, split
 from immascan_api.imaging import Rect
-from immascan_api.jobs import JobError
+from immascan_api.jobs import JobError, JobLost
 from immascan_api.models import Job, JobStatus, Photo, Scan
 from numpy.typing import NDArray
 from sqlalchemy import select
@@ -414,3 +414,21 @@ def test_rects_report_a_running_split(app_client: TestClient, data_dir: Path) ->
     with Session(engine) as s, s.begin():  # the page was opened before the first split ended
         s.add(Job(kind="scan_split", payload={"scan_id": scan_id}, status=JobStatus.RUNNING))
     assert app_client.get(f"/api/scans/{scan_id}/rects").json()["busy"] is True
+
+
+def test_split_run_that_lost_its_job_keeps_nothing(app_client: TestClient, data_dir: Path) -> None:
+    """A run whose job was re-queued meanwhile cuts nothing: no rows, no files; the run that
+    owns the job cuts as usual."""
+    scan_id = add_scan(app_client, data_dir, THREE)
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    with Session(engine) as s, s.begin():
+        job = Job(kind="scan_split", payload={}, status="running", owner="worker:now")
+        s.add(job)
+        s.flush()
+        job_id = job.id
+    with pytest.raises(JobLost):
+        split.scan_split({"scan_id": scan_id, "_job": [job_id, "worker:before"]})
+    assert photos(app_client, scan_id) == []
+    assert not (data_dir / "photos").exists() or not list((data_dir / "photos").iterdir())
+    split.scan_split({"scan_id": scan_id, "_job": [job_id, "worker:now"]})
+    assert len(photos(app_client, scan_id)) == 3

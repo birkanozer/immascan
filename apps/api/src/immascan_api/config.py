@@ -13,6 +13,7 @@ class Settings:
     geonames_url: str
     export_root: Path
     drivers: Path  # prepared scanner drivers, read-only (the `drivers` volume)
+    dispatch: str  # api: this process runs every job; worker: only scans, a worker the rest
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -25,6 +26,9 @@ class Settings:
             except ValueError:
                 raise ValueError(f"{name} must be an integer, got {raw!r}") from None
 
+        dispatch = env("IMMASCAN_DISPATCH", "api")
+        if dispatch not in ("api", "worker"):
+            raise ValueError(f"IMMASCAN_DISPATCH must be api or worker, got {dispatch!r}")
         return cls(
             data=Path(env("IMMASCAN_DATA", "/data")),
             workers=num("IMMASCAN_WORKERS", 1),
@@ -33,5 +37,6 @@ class Settings:
             export_root=Path(env("IMMASCAN_EXPORT_ROOT", "/export")),
             drivers=Path(env("IMMASCAN_DRIVERS", "/drivers")),
             version=env("IMMASCAN_VERSION", "dev"),
+            dispatch=dispatch,
             geonames_url=env("IMMASCAN_GEONAMES_URL", "https://download.geonames.org/export/dump"),
         )

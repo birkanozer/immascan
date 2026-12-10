@@ -11,6 +11,9 @@ services:
       dockerfile: docker/Dockerfile
       args: {IMMASCAN_VERSION: dev}
     restart: unless-stopped
+    # the beat stops at SIGTERM while a job may run on until the kill: stay under
+    # jobs.STALE_SECONDS (60 s), or the other dispatcher could start it a second time
+    stop_grace_period: 30s
     user: "1000:1000"
     ports: ["8480:8470"]
     volumes:
@@ -19,6 +22,37 @@ services:
       - drivers:/drivers:ro  # Epson Scan 2 as the `drivers` service prepared it
     environment:
       IMMASCAN_LOG_LEVEL: debug
+      IMMASCAN_DISPATCH: ${IMMASCAN_DISPATCH:-api}  # worker: heavy jobs go to the `worker` service
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+  # Optional (`worker` profile): heavy jobs (split, renders, faces, exports, map downloads) run
+  # here, so running out of memory on one never takes the web UI down. Turn it on with
+  # COMPOSE_PROFILES=worker and IMMASCAN_DISPATCH=worker (shell or .env). Scans stay in the app
+  # container, which sees the scanner. Same image, same /data (local disk only: SQLite) and
+  # the same user as the app; no ports.
+  worker:
+    image: immascan:dev
+    profiles: [worker]
+    command: ["python", "-m", "immascan_api.worker"]
+    restart: unless-stopped
+    stop_grace_period: 30s  # as for the app: under jobs.STALE_SECONDS (60 s)
+    user: "1000:1000"
+    volumes:
+      - "${IMMASCAN_DEV_DIR:-/data/immascan-dev}/data:/data"
+      - "${IMMASCAN_DEV_DIR:-/data/immascan-dev}/export:/export"
+    environment:
+      IMMASCAN_LOG_LEVEL: debug
+    depends_on:
+      immascan: {condition: service_healthy}  # the app migrates the database
+    healthcheck:  # the image's own checks the web port, which the worker does not open
+      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/data/worker.heartbeat') > 60)"]
+      interval: 30s
     read_only: true
     tmpfs: ["/tmp"]
     cap_drop: [ALL]

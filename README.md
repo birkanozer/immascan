@@ -44,6 +44,8 @@ Open <http://localhost:8470>, choose a password and log in. Do this right after 
 
 Daily self-updates, tags and overrides: [deploy/README.md](deploy/README.md). To build the image yourself, use the repository's `compose.yaml` (`image: immascan:dev`) after `docker buildx bake core --load --set '*.platform=linux/amd64'` (`linux/arm64` on a Raspberry Pi). Settings are `IMMASCAN_*` environment variables (`IMMASCAN_PORT`, `IMMASCAN_LOG_LEVEL`, `IMMASCAN_TRUSTED_PROXIES`, `IMMASCAN_EXPORT_ROOT`, ...); `compose.yaml` documents the Linux host-network and USB variant.
 
+Optional: the `worker` compose profile runs the heavy jobs (split, renders, faces, exports, map downloads) in a second container from the same image, so a job that runs out of memory never takes the web UI down; scans stay in the app container. Worth it on a Raspberry Pi with 4 GB or more, or with lots of face work; the default single container is unchanged. See [deploy/README.md](deploy/README.md#worker-container-optional).
+
 ## Models
 
 | Model | Job | Licence | Where |

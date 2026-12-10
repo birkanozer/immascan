@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from immascan_api import imports, jobs, scans, support
 from immascan_api.jobs import JobError
 from immascan_api.main import create_app
-from immascan_api.models import Scan
+from immascan_api.models import Job, Scan
 from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -38,6 +38,22 @@ def no_worker(monkeypatch: pytest.MonkeyPatch) -> None:
 def run(item: dict[str, Any]) -> None:
     """Run the import job of one response item as the worker would."""
     imports.import_job(item["job"]["payload"])
+
+
+def test_import_run_that_lost_its_job_adds_no_scan_and_keeps_the_upload(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    [item] = upload(app_client, ("a.jpg", image("JPEG"))).json()["items"]
+    payload = item["job"]["payload"]
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        s.get_one(Job, item["job"]["id"]).status = "running"
+        s.get_one(Job, item["job"]["id"]).owner = "worker:now"
+    with pytest.raises(jobs.JobLost):
+        imports.import_job({**payload, "_job": [item["job"]["id"], "worker:before"]})
+    assert app_client.get("/api/scans").json()["items"] == []
+    assert (data_dir / payload["path"]).is_file()  # the input of the run that owns the job
+    imports.import_job({**payload, "_job": [item["job"]["id"], "worker:now"]})
+    assert len(app_client.get("/api/scans").json()["items"]) == 1
 
 
 def test_good_files_become_scans_with_true_depth(app_client: TestClient, data_dir: Path) -> None:
@@ -166,6 +182,7 @@ def test_platform_reports_this_install(
     assert body["scanners"] == {"sane": 0, "escl": 0}
     assert body["sane_backends"] == ["pixma"] and body["arch"]  # no driver prepared: no epsonscan2
     assert body["epsonscan2"]["state"] == "absent"
+    assert body["worker"] is None  # the app container runs every job
     assert body["matrix"]["platforms"] == list(support.PLATFORMS)
     assert {f["id"] for f in body["matrix"]["features"]} >= {"import", "escl_url", "usb_sane"}
     (net / "eth0" / "device").rmdir()  # only virtual interfaces left: bridge networking

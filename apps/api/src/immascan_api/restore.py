@@ -515,8 +515,8 @@ def queue_missing_renders(engine: Engine) -> None:
     """At start (after crashed jobs are re-queued): photos still in review or ready without a
     render (cut before renders existed), or without a vector of the current embedding model
     (rendered before it, or by another one) while it is available, get one queued. Not those
-    with a render waiting, nor those whose last render failed (the Jobs view retries it), nor
-    exported ones."""
+    with a render waiting or running, nor those whose last render failed (the Jobs view
+    retries it), nor exported ones."""
     with Session(engine) as s, s.begin():
         last: dict[str, str] = {}  # photo id -> status of its newest render job
         for pid, status in s.execute(
@@ -530,7 +530,8 @@ def queue_missing_renders(engine: Engine) -> None:
             stale.append(Photo.embedding_model.is_distinct_from(embeddings.MODEL_ID))
         todo = s.scalars(select(Photo.id).where(or_(*stale), Photo.status.in_(("review", "ready"))))
         for pid in todo:
-            if last.get(pid) not in (JobStatus.QUEUED, JobStatus.FAILED):
+            # running: a worker container may hold it while the API restarts
+            if last.get(pid) not in (JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.FAILED):
                 s.add(Job(kind="photo_render", payload={"photo_id": pid}))
 
 

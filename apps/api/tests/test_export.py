@@ -41,7 +41,7 @@ from sqlalchemy.orm import Session
 @pytest.fixture(autouse=True)
 def hold_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
     """The tests run export jobs themselves; the dispatcher must not race them."""
-    monkeypatch.setattr(jobs, "_claim", lambda engine: None)
+    monkeypatch.setattr(jobs, "_claim", lambda *a: None)
 
 
 PUBLIC = "93.184.216.34"  # leak-scan: allow

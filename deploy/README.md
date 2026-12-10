@@ -90,3 +90,33 @@ Over Wi-Fi, add the scanner's IP address on the same page.
 
 To change the port, set `ports: !override ["9000:8470"]` (and keep the container side 8470).
 
+## Worker container (optional)
+
+By default one container does everything. With the `worker` profile, a second container from the same image (`python -m immascan_api.worker`, no ports) runs the heavy jobs, so a job that runs out of memory or crashes there never takes the web UI down. Worth it on a Raspberry Pi with 4 GB or more, or when you tag many faces. Add two lines to `.env` and run `docker compose up -d`:
+
+```sh
+COMPOSE_PROFILES=worker
+IMMASCAN_DISPATCH=worker      # the app then runs only scans and leaves every other job to the worker
+```
+
+Where jobs run with the worker on: scans (`scan`) in the app container, which has the scanner (USB, `drivers` volume); everything else in the worker: import, split and crop, photo processing and dust, face detection and re-embedding, export, cleanup, place packs and map regions. The app keeps the queue (the jobs table in SQLite), the daily cleanup and the web UI. Both containers share `./data` and `./export`.
+
+- Same user: if you set `user:` for `immascan` in `compose.override.yaml`, set the same for `worker`, or it cannot open the database.
+- One host, local disk: SQLite in WAL mode is safe for two processes on one machine's local disk, not on a network filesystem (NFS, SMB). Docker Desktop's file sharing on macOS and Windows has not been tested with two containers.
+- One worker: run a single `worker` container (`IMMASCAN_WORKERS` sets how many jobs it runs at once, default 1).
+- Health: the worker touches `data/worker.heartbeat` every 10 s; its healthcheck and the app read it. When it is older than a minute and jobs other than scans are waiting, the header says "worker not running" and Settings > Platform support shows it. Each side also bumps a beat counter in the database: a job held by a container that stopped beating for a minute goes back to the queue (and a restarted container takes back its own jobs at once); a job whose process was killed (out of memory) fails as `worker_crashed` and can be retried from the Jobs screen.
+- Updates: once the app has migrated the database to a newer version, an older worker finishes its running jobs and exits; `docker compose up -d` with the new image (what the updater runs) starts the matching one. Keep `stop_grace_period` under a minute.
+- Memory on a Pi, starting points only (not set by default, not measured on a Pi yet): `mem_limit: 1g` on `immascan`, `mem_limit: 2g` on `worker`.
+
+```yaml
+services:
+  immascan:
+    user: "1000:1000"
+    mem_limit: 1g
+  worker:
+    user: "1000:1000"
+    mem_limit: 2g
+```
+
+To go back to one container: `docker compose rm -sf worker`, remove the two `.env` lines, `docker compose up -d`.
+

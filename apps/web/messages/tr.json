@@ -9,7 +9,7 @@
     "jobs": "İşler",
     "settings": "Ayarlar"
   },
-  "header": {"scanning": "Taranıyor…", "running": "{count, plural, one {# iş çalışıyor} other {# iş çalışıyor}}", "language": "Dil", "logout": "Çıkış yap"},
+  "header": {"scanning": "Taranıyor…", "running": "{count, plural, one {# iş çalışıyor} other {# iş çalışıyor}}", "workerDown": "arka plan işçisi çalışmıyor", "language": "Dil", "logout": "Çıkış yap"},
   "jobs": {"empty": "Hiç iş yok.", "kind": "İş", "status": "Durum", "created": "Başlangıç", "actions": "İşlemler", "retry": "Yeniden dene", "kinds": {"scan": "Tarama", "import": "İçe aktarma", "scan_split": "Bölme", "scan_crop": "Kırpma", "photo_render": "Fotoğraf işleme", "photo_dust": "Toz algılama", "photo_faces": "Yüz algılama", "re_embed": "Yüzleri yeniden işleme", "export": "Dışa aktarma", "cleanup": "Temizlik", "geo_pack": "Yer paketi", "tile_region": "Harita bölgesi"}},
   "job": {
     "queued": "Sırada…",
@@ -79,6 +79,9 @@
     "scanners": "Bulunan tarayıcılar",
     "scannersValue": "{sane} SANE ile, {escl} adresle eklenmiş",
     "epsonscan2": "Epson Scan 2 sürücüsü",
+    "worker": "Arka plan işçisi",
+    "workerHint": "İsteğe bağlı: worker compose profili ağır işleri ikinci bir konteynerde çalıştırır; belleği tükenen bir iş web arayüzünü düşürmez. 4 GB veya daha fazla belleği olan bir Raspberry Pi'de ya da çok yüz etiketlemede işe yarar (deploy/README.md).",
+    "workerState": {"app": "Uygulama konteynerinde", "up": "Ayrı konteyner, çalışıyor", "down": "Ayrı konteyner, çalışmıyor: taramalar dışındaki işler bekliyor"},
     "yes": "Evet",
     "no": "Hayır",
     "matrix": "Platforma göre destek",

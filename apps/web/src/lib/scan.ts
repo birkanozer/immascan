@@ -19,6 +19,7 @@ export type Platform = {
   mdns: boolean;
   scanners: {sane: number; escl: number};
   epsonscan2: DriverStatus;
+  worker: WorkerState;
   matrix: {platforms: string[]; features: {id: string; support: Record<string, string>}[]; notes: string[]};
 };
 
@@ -45,6 +46,13 @@ export type DriverUpload = {
 };
 
 export const jobActive = (s: JobStatus) => s === 'queued' || s === 'running';
+
+/** The worker container (`up`/`down`); null when the app container runs every job itself. */
+export type WorkerState = 'up' | 'down' | null;
+
+/** Jobs wait for a worker container that is not running (scans run in the app container). */
+export const workerMissing = (worker: WorkerState, jobs: {kind: string; status: JobStatus}[]) =>
+  worker === 'down' && jobs.some((j) => j.status === 'queued' && j.kind !== 'scan');
 
 /** 600 dpi when offered (the default of the spec), else the closest below it, else the lowest. */
 export function pickDpi(resolutions: number[]): number | undefined {

@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.4.0] - 2026-12-11
+
+### Added
+
+- Worker container (m11), optional: the `worker` compose profile (`deploy/compose.yaml`, `compose.dev.yaml`) runs a second container from the same image (`python -m immascan_api.worker`, no ports, hardened like the app) that takes every job except scans, so a job that runs out of memory never takes the web UI down. Turn it on with `COMPOSE_PROFILES=worker` and `IMMASCAN_DISPATCH=worker` in `.env`; the default single container is unchanged (`IMMASCAN_DISPATCH=api`). Scans stay in the app container, which has the scanner. Both share `./data` (SQLite WAL, one host, local disk) and `./export`.
+- Worker status: the worker touches `data/worker.heartbeat`, which its healthcheck and the app read. `GET /api/jobs` and `GET /api/platform` have `worker` (`up`, `down`, or null without a worker); the header says "worker not running" while jobs other than scans wait for it, and Settings > Platform support shows it.
+
+### Changed
+
+- Job ownership: a running job records the dispatcher run that holds it, and every dispatcher (`api`, `worker`) bumps a beat counter every 10 s. Another dispatcher puts a job back in the queue only after it has watched that beat stand still for 60 s on its own monotonic clock, so a clock step (no RTC on a Pi, NTP) never re-queues a live job; scans go back only by the app's hand. A dispatcher still re-queues its own leftovers at start, so after a crash or restart an interrupted job starts again at once. A late result from a run that lost its job is dropped, and scan, split, crop and import keep nothing from such a run. Migration 0005: `owner` on jobs, `dispatchers` table.
+- Beats and job results retry for up to 30 s when SQLite reports "database is locked"; re-embedding faces commits each vector, so a slow model runner never holds the database.
+- The worker stops claiming and exits (compose restarts it) once a newer app has migrated the database. Both compose services stop with a 30 s grace period.
+- At start, a photo whose render is running (in a worker) no longer gets a second render queued.
+
 ## [v1.3.0] - 2026-12-11
 
 ### Added

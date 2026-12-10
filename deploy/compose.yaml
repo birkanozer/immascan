@@ -6,6 +6,9 @@ services:
   immascan:
     image: ghcr.io/birkanozer/immascan:${IMMASCAN_TAG:-latest}
     restart: unless-stopped
+    # the beat stops at SIGTERM while a job may run on until the kill: stay under
+    # jobs.STALE_SECONDS (60 s), or the other dispatcher could start it a second time
+    stop_grace_period: 30s
     ports: ["8470:8470"]
     volumes:  # both must be writable by the container user (10001 by default); /export is where "Folder" export targets write
       - ./data:/data
@@ -13,6 +16,7 @@ services:
       - drivers:/drivers:ro  # Epson Scan 2 as the `drivers` service prepared it
     environment:
       IMMASCAN_LOG_LEVEL: info
+      IMMASCAN_DISPATCH: ${IMMASCAN_DISPATCH:-api}  # worker: heavy jobs go to the `worker` service
     read_only: true
     tmpfs: ["/tmp"]
     cap_drop: [ALL]
@@ -21,6 +25,33 @@ services:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
     # the healthcheck comes from the image
+
+  # Optional (`worker` profile): heavy jobs (split, renders, faces, exports, map downloads) run
+  # here, so running out of memory on one never takes the web UI down. Turn it on with
+  # COMPOSE_PROFILES=worker and IMMASCAN_DISPATCH=worker (shell or .env). Scans stay in the app
+  # container, which sees the scanner. Same image, same /data (local disk only: SQLite) and
+  # the same user as the app; no ports.
+  worker:
+    image: ghcr.io/birkanozer/immascan:${IMMASCAN_TAG:-latest}
+    profiles: [worker]
+    command: ["python", "-m", "immascan_api.worker"]
+    restart: unless-stopped
+    stop_grace_period: 30s  # as for the app: under jobs.STALE_SECONDS (60 s)
+    volumes: [./data:/data, ./export:/export]
+    environment:
+      IMMASCAN_LOG_LEVEL: info
+    depends_on:
+      immascan: {condition: service_healthy}  # the app migrates the database
+    healthcheck:  # the image's own checks the web port, which the worker does not open
+      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/data/worker.heartbeat') > 60)"]
+      interval: 30s
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
 
   # One-shot, once the app is up: prepares Epson Scan 2 from the official files you added in
   # Settings > Scanner drivers (nothing to do otherwise) into the `drivers` volume, then exits.

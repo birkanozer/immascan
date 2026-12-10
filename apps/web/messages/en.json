@@ -9,7 +9,7 @@
     "jobs": "Jobs",
     "settings": "Settings"
   },
-  "header": {"language": "Language", "logout": "Log out", "scanning": "Scanning…", "running": "{count, plural, one {# job running} other {# jobs running}}"},
+  "header": {"language": "Language", "logout": "Log out", "scanning": "Scanning…", "running": "{count, plural, one {# job running} other {# jobs running}}", "workerDown": "worker not running"},
   "jobs": {"empty": "No jobs yet.", "kind": "Job", "status": "Status", "created": "Started", "actions": "Actions", "retry": "Retry", "kinds": {"scan": "Scan", "import": "Import", "scan_split": "Split", "scan_crop": "Crop", "photo_render": "Photo processing", "photo_dust": "Dust detection", "photo_faces": "Face detection", "re_embed": "Re-embedding faces", "export": "Export", "cleanup": "Cleanup", "geo_pack": "Place pack", "tile_region": "Map region"}},
   "job": {
     "queued": "Waiting…",
@@ -79,6 +79,9 @@
     "scanners": "Scanners found",
     "scannersValue": "{sane} via SANE, {escl} added by address",
     "epsonscan2": "Epson Scan 2 driver",
+    "worker": "Job worker",
+    "workerHint": "Optional: the worker compose profile runs heavy jobs in a second container, so one that runs out of memory never takes the web UI down. Worth it on a Raspberry Pi with 4 GB or more, or with lots of face work (deploy/README.md).",
+    "workerState": {"app": "In the app container", "up": "Separate container, running", "down": "Separate container, not running: jobs other than scans wait"},
     "yes": "Yes",
     "no": "No",
     "matrix": "Support by platform",

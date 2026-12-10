@@ -34,6 +34,7 @@ from immascan_api import (
 )
 from immascan_api.config import Settings
 from immascan_api.db import make_engine, migrate
+from immascan_api.models import Job
 
 
 def phrase(status: int) -> str | None:
@@ -78,9 +79,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.secret_key = auth.load_secret_key(settings.data / "secret.key")
     app.state.engine = engine = make_engine(settings.data / "immascan.db")
     migrate(engine)
-    jobs.requeue_running(engine)  # crash leftovers first, so a render in flight is not doubled
+    # skips running renders; the dispatcher re-queues this role's crash leftovers when it starts
     restore.queue_missing_renders(engine)
-    dispatcher = asyncio.create_task(jobs.run_dispatcher(engine, settings.workers))
+    # dispatch=worker: a worker container runs the rest (`python -m immascan_api.worker`)
+    only = Job.kind.in_(jobs.PINNED) if settings.dispatch == "worker" else None
+    dispatcher = asyncio.create_task(jobs.run_dispatcher(engine, settings.workers, only))
     daily = asyncio.create_task(cleanup.daily())
     try:
         yield

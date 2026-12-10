@@ -1,6 +1,6 @@
 import {useQuery} from '@tanstack/react-query';
 import {api, ApiError} from './api';
-import {type Job, jobActive} from './scan';
+import {type Job, jobActive, type WorkerState} from './scan';
 
 export type JobRow = Job & {kind: string; created_at: string};
 
@@ -8,7 +8,7 @@ export type JobRow = Job & {kind: string; created_at: string};
 export const useJobList = () =>
   useQuery({
     queryKey: ['jobs'],
-    queryFn: () => api<{items: JobRow[]}>('/jobs?limit=50'),
+    queryFn: () => api<{items: JobRow[]; worker: WorkerState}>('/jobs?limit=50'),
     refetchInterval: (q) => (q.state.data?.items.some((j) => jobActive(j.status)) ? 2000 : 15_000),
   });
 

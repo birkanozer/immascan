@@ -1,4 +1,6 @@
 import json
+import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,7 @@ class FakeRunner:
         self.vector: list[float] | None = None
         self.model_id = "fake-embed"
         self.calls = 0
+        self.on_embed: Callable[[], None] | None = None
 
     def __call__(self, req: httpx2.Request) -> httpx2.Response:
         if not self.up:
@@ -36,6 +39,8 @@ class FakeRunner:
         assert req.url.path == "/embed" and req.headers["content-type"] == "image/png"
         assert req.content.startswith(b"\x89PNG")
         self.calls += 1
+        if self.on_embed:
+            self.on_embed()
         vec = self.vector or [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, float(self.calls)]
         body = {"model_id": self.model_id, "dim": len(vec), "vector": vec}
         return httpx2.Response(200, content=json.dumps(body))
@@ -48,7 +53,7 @@ def runner(monkeypatch: pytest.MonkeyPatch) -> FakeRunner:
     monkeypatch.setattr(
         runners, "_client", lambda timeout: httpx2.Client(transport=httpx2.MockTransport(fake))
     )
-    monkeypatch.setattr(jobs, "_claim", lambda engine: None)
+    monkeypatch.setattr(jobs, "_claim", lambda *a: None)
     return fake
 
 
@@ -256,3 +261,30 @@ def test_a_compose_service_name_on_the_docker_network_is_accepted(
         monkeypatch.setattr(outbound, "_resolve", lambda host, bad=bad: [bad])
         res = register(app_client, "http://elsewhere:8471")
         assert (res.status_code, res.json()["detail"]) == (422, "invalid_runner_url")
+
+
+@needs_sface
+def test_re_embed_holds_no_write_lock_while_asking_the_runner(
+    app_client: TestClient, data_dir: Path, runner: FakeRunner
+) -> None:
+    """Each vector commits on its own: a slow runner never keeps the DB locked for the API or
+    the other dispatcher (whose beat would stall)."""
+    for _ in range(3):
+        sample_with_crop(app_client, data_dir)  # SFace vectors
+    register(app_client)
+    app_client.put("/api/settings/embedder", json={"model_id": "fake-embed"})
+    locked: list[int] = []
+
+    def try_write() -> None:
+        con = sqlite3.connect(data_dir / "immascan.db", timeout=0)
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            con.rollback()
+        except sqlite3.OperationalError:
+            locked.append(runner.calls)
+        finally:
+            con.close()
+
+    runner.on_embed = try_write
+    faces.re_embed({})
+    assert runner.calls == 3 and locked == []
