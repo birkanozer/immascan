@@ -166,6 +166,19 @@ def test_folder_export_end_to_end(app_client: TestClient, root: Path, data_dir: 
         assert s.query(ExportHash).one().phash == "aa"
 
 
+def test_a_photo_without_hashes_is_hashed_on_export(
+    app_client: TestClient, root: Path, data_dir: Path
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        photo = s.get_one(Photo, pid)
+        photo.phash = photo.dhash = None  # its render was still pending
+    run(app_client, data_dir, [pid], folder_target(app_client))
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        h = s.query(ExportHash).one()
+        assert len(h.phash) == len(h.dhash) == 16  # of what was sent: a later rescan is caught
+
+
 def test_filename_collision_gets_suffix(app_client: TestClient, root: Path, data_dir: Path) -> None:
     pid = add_photo(app_client, data_dir)
     tid = folder_target(app_client)

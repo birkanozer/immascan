@@ -9,15 +9,17 @@ export class ApiError extends Error {
   }
 }
 
+const raw = (body: unknown) => body instanceof FormData || body instanceof Blob;
+
 export async function api<T = unknown>(path: string, method = 'GET', body?: unknown): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/api${path}`, {
       method,
       credentials: 'include',
-      // FormData sets its own multipart Content-Type (with the boundary)
-      headers: {'X-ImmaScan': '1', ...(body === undefined || body instanceof FormData ? {} : {'Content-Type': 'application/json'})},
-      body: body === undefined || body instanceof FormData ? (body as FormData | undefined) : JSON.stringify(body),
+      // FormData sets its own multipart Content-Type (with the boundary); a Blob goes as is
+      headers: {'X-ImmaScan': '1', ...(body === undefined || raw(body) ? {} : {'Content-Type': 'application/json'})},
+      body: body === undefined || raw(body) ? (body as BodyInit | undefined) : JSON.stringify(body),
     });
   } catch {
     throw new ApiError(0, 'network');

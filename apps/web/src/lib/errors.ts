@@ -73,6 +73,9 @@ export const knownErrors = [
   'model_not_found',
   'model_not_ready',
   'model_active',
+  'photo_exported',
+  'photo_not_cut',
+  'dustmask_not_found',
 ] as const;
 
 /** Message key for an error code; unknown codes get the generic message, never raw server text. */

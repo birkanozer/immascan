@@ -43,7 +43,7 @@ mypy_path = ["apps/api/src", "apps/model-runner/src"]
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
-module = "pyvips"
+module = ["pyvips", "onnxruntime"]
 ignore_missing_imports = true  # no stubs
 
 [[tool.mypy.overrides]]

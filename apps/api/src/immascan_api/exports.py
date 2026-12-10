@@ -9,6 +9,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import numpy as np
+import pyvips
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -16,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import auth, imaging, jobs, metadata, vault
+from immascan_api import auth, imaging, jobs, metadata, restore, vault
 from immascan_api.cleanup import after_export, setting
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, now
@@ -309,6 +311,9 @@ def _send_one(
     with tempfile.TemporaryDirectory(prefix="immascan-export-") as tmp:
         faces = [] if options.get("strip_faces") else named_faces(db, photo.id)
         jpg = export_file(data, photo, options.get("jpeg_quality"), db_quality, Path(tmp), faces)
+        if not (photo.phash and photo.dhash):  # render pending or failed: hash what is sent
+            small = pyvips.Image.thumbnail(str(jpg), restore.HASH_SIDE).colourspace("srgb")
+            photo.phash, photo.dhash = restore.hashes(np.ascontiguousarray(small.numpy()[..., :3]))
         # a retry reuses the name its failed attempt chose, so a JPEG that did land is overwritten
         name = e.remote_ref or unique(t, base, ".jpg", photo.id)
         e.remote_ref = name

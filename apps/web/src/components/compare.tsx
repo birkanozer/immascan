@@ -5,8 +5,19 @@ import {useEffect, useState} from 'react';
 /** Before/after view: drag the split (or use the arrow keys on it); hold `\` or the button
  * to see the whole original. Both images must have the same aspect ratio. `children` are laid
  * over the photo (face boxes). */
-export function Compare({before, after, children}: {before: string; after: string; children?: React.ReactNode}) {
+export function Compare({
+  before,
+  after,
+  beforeLabel,
+  children,
+}: {
+  before: string;
+  after: string;
+  beforeLabel?: string;
+  children?: React.ReactNode;
+}) {
   const t = useTranslations('compare');
+  const label = beforeLabel ?? t('before');
   const [pos, setPos] = useState(50);
   const [held, setHeld] = useState(false);
 
@@ -30,7 +41,7 @@ export function Compare({before, after, children}: {before: string; after: strin
     <figure className="compare-wrap">
       <div className="compare">
         {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
-        <img src={before} alt={t('before')} />
+        <img src={before} alt={label} />
         {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
         <img src={after} alt={t('after')} style={{clipPath: `inset(0 0 0 ${split}%)`}} />
         <span className="compare-line" style={{left: `${split}%`}} aria-hidden="true" />
@@ -45,7 +56,7 @@ export function Compare({before, after, children}: {before: string; after: strin
         {children}
       </div>
       <figcaption>
-        <span>{t('before')}</span>
+        <span>{label}</span>
         <button
           type="button"
           className="btn"

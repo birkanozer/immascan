@@ -5,11 +5,6 @@
 
 ## Milestones
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
-### m03-restore — colour restoration, dust removal, duplicate warning · status: planned · est. 4-5 h
-- [ ] t01 non-destructive settings + re-render pipeline
-- [ ] t02 colour restoration (classical) with golden tests
-- [ ] t03 dust mask + Telea + MI-GAN, mask editor
-- [ ] t04 duplicate check (pHash/dHash, export hashes)
 ### m07-release-1-0 — v1.0.0 ready for others · status: planned · est. ~2 h
 - [ ] t01 final platform matrix, screenshots from synthetic data, docs
 - [ ] t02 hardening review + e2e; decision on going public + GHCR
@@ -29,6 +24,8 @@
 - [ ] Leak guard in the gate for the public repo (gitleaks + personal string lists, oafe `tools/leak_scan.py` pattern) (patch)
 
 ## Later
+- Restore: "keep sepia tone" option; store colour parameters / LUT path for speed on a Pi; re-tile masters cut before v0.8.0 (untiled TIFFs need ~3x memory to render rotated).
+- Duplicates: rotation-invariant hashes; compare view for photos with different aspect ratios.
 - Lossless master exports (`include_master`) carry no metadata yet (TIFF tagging via exiftool).
 - Offline map labels (PMTiles extracts have no label layer/fonts yet); reverse geocoding of a map pin.
 - Measure split/orient/render timings and memory on a Raspberry Pi 5 (NFR-3); x86 reference: 2.6 s, 490 MB peak for a 300 dpi page with 2 prints.

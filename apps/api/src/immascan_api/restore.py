@@ -1,0 +1,566 @@
+"""Restoration: the photo as shown (master + rotation + colour + dust), built from the master
+and the settings on the photo row, and the job that caches it as render.jpg."""
+
+import hashlib
+import logging
+import os
+from functools import cache
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+import cv2
+import numpy as np
+import pyvips
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import Response
+from numpy.typing import NDArray
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import Engine, select, update
+from sqlalchemy.orm import Session
+from starlette.exceptions import HTTPException
+
+from immascan_api import imaging, jobs
+from immascan_api.auth import require_session
+from immascan_api.config import Settings
+from immascan_api.db import Db, make_engine
+from immascan_api.models import ExportHash, Job, JobStatus, Photo
+
+log = logging.getLogger(__name__)
+RENDER_Q = 95  # an export at another quality re-encodes the render: keep the loss small
+
+
+class ColourIn(BaseModel):
+    """Sent whole: a field left out takes its default (`enabled` true), not the stored value."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = True  # FR-13 on; new photos: on when faded (auto_colour)
+    strength: Annotated[int, Field(ge=0, le=100)] = 100
+    clahe: bool = False
+
+
+class DustIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = False  # FR-14: opt-in
+    approved: bool = False  # the user has seen (and maybe edited) the mask
+    method: Literal["auto", "telea"] = "auto"
+
+
+class DustOut(DustIn):
+    mask: bool = False  # dustmask.png exists (detected or saved), set by the server only
+
+
+STATS_PIXELS = 1_000_000  # colour statistics come from a copy this size
+MAX_GAIN = 3.0  # a badly faded channel is stretched at most this much (noise)
+GAMMA = (0.6, 1.6)  # per-channel midtone correction limits
+MAX_AB_SHIFT = 8.0  # residual cast removed in LAB, ΔE units
+FADE_MIN = 0.09  # fade score from which colour restoration is on by default
+LIFTED_BLACK = (0.025, 0.25)  # darkest channel's 0.5th percentile (0..1) on a faded print
+MONO_CHROMA = 6.0  # mean Lab chroma after the stretch below which a print is monochrome
+CAST_DEAD_ZONE = 12.0  # chroma of the near-neutral midtones that is the scene, not a cast
+MAX_PAPER_GAIN = 1.5  # a yellowed border lifts blue at most this much
+
+
+def to_unit(img: pyvips.Image) -> pyvips.Image:
+    """3-band float 0..1 sRGB of any master: 8 or 16 bit, grey or colour, alpha dropped."""
+    deep = img.format == "ushort"
+    img = img.colourspace("rgb16" if deep else "srgb")
+    return img.extract_band(0, n=3).cast("float") / (65535 if deep else 255)
+
+
+Box = tuple[int, int, int, int]  # top, bottom, left, right margins in px
+
+
+def inset(rgb: NDArray[np.float32]) -> tuple[Box, NDArray[np.float32] | None]:
+    """(Margins of the picture inside the print's paper border and caption, the paper
+    colour or None). The
+    border is the rows and columns from each side where most pixels match the outer ring's
+    colour, at most 20 % a side; it counts as paper only if it is light, nearly grey and found
+    on at least three sides (a sky reaching the edge is none)."""
+    h, w = rgb.shape[:2]
+    ring = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]])
+    edge = np.median(ring, axis=0)
+    near = np.linalg.norm(rgb - edge, axis=2) < 0.08
+    cuts = []
+    for frac, n in ((near.mean(1), h), (near.mean(1)[::-1], h), (near.mean(0), w),
+                    (near.mean(0)[::-1], w)):  # fmt: skip
+        k = int(np.argmin(frac >= 0.6)) if (frac < 0.6).any() else 0
+        cuts.append(min(k, n // 5))
+    lab = cv2.cvtColor(edge.reshape(1, 1, 3).astype(np.float32), cv2.COLOR_RGB2Lab)[0, 0]
+    paper = sum(c > 0 for c in cuts) >= 3 and lab[0] > 75 and np.hypot(*lab[1:]) < 30
+    top, bottom, left, right = (c + n // 50 for c, n in zip(cuts, (h, h, w, w), strict=True))
+    return (top, bottom, left, right), edge if paper else None
+
+
+def colour_params(rgb: NDArray[np.float32]) -> dict[str, Any]:
+    """Correction for a downscaled photo (float 0..1 RGB), applied by `apply_colour`:
+    per-channel percentile stretch (lo, hi); neutral balance, a gain that makes the paper
+    border white (prints without one get none: grey-world would take a warm pavement or a
+    blue sea for a cast); per-channel gamma that makes the near-neutral midtones grey (black
+    and white stay put); then LAB levels: L stretch and a residual a/b shift."""
+    (top, bottom, left, right), paper = inset(rgb)
+    h, w = rgb.shape[:2]
+    px = rgb[top : h - bottom, left : w - right].reshape(-1, 3)
+    lo, hi = np.percentile(px, 0.5, axis=0), np.percentile(px, 99.5, axis=0)
+    # dyes fading unevenly: channel end points drift apart; uniformly low highs are exposure
+    drift = max(np.ptp(hi), 2 * np.ptp(lo))
+    # fading lightens every dye, so no channel keeps its black; but a print with nothing dark
+    # at all is a high-key scene (sky over sand, snow), not a fade
+    lifted = LIFTED_BLACK[0] <= lo.min() <= LIFTED_BLACK[1]
+    mid = (lo + hi) / 2
+    span = np.maximum(hi - lo, 1 / MAX_GAIN)
+    lo, hi = np.minimum(lo, mid - span / 2), np.maximum(hi, mid + span / 2)
+    x = np.clip((px - lo) / (hi - lo), 0, 1)
+    gain = np.ones(3)
+    if paper is not None:
+        white = np.clip((paper - lo) / (hi - lo), 0.05, 1)
+        gain = np.clip(white.max() / white, 1, MAX_PAPER_GAIN)
+    x = np.clip(x * gain, 0, 1)
+    # toned or black-and-white: the stretch leaves (nearly) no colour, and toning is no fade
+    mono = float(np.hypot(*_lab(x[:: max(1, len(x) // 20000)])[:, 1:].T).mean()) < MONO_CHROMA
+    yellowed = gain.max() - 1  # a paper border needing a lift is itself a sign of age
+    fade = 0.0 if mono else max(yellowed, drift if lifted else 0.0)
+    gamma, share = _cast(x)
+    lab = _lab(x**gamma)
+    l_lo, l_hi = np.percentile(lab[:, 0], [0.5, 99.5])
+    l_lo, l_hi = min(l_lo, 50 - 50 / MAX_GAIN), max(l_hi, 50 + 50 / MAX_GAIN)
+    grey = _neutral_mask(lab)
+    ab = -share * np.median(lab[grey, 1:], axis=0) if grey.any() else np.zeros(2)
+    return {
+        "lo": lo.tolist(), "hi": hi.tolist(), "gain": gain.tolist(), "gamma": gamma.tolist(),
+        "l": [float(l_lo), float(l_hi)], "ab": np.clip(ab, -MAX_AB_SHIFT, MAX_AB_SHIFT).tolist(),
+        "fade": float(fade),
+    }  # fmt: skip
+
+
+def _lab(x: NDArray[Any]) -> NDArray[np.float32]:
+    lab = cv2.cvtColor(x.reshape(-1, 1, 3).astype(np.float32), cv2.COLOR_RGB2Lab)
+    return np.asarray(lab.reshape(-1, 3), np.float32)
+
+
+def _neutral_mask(lab: NDArray[np.float32]) -> NDArray[np.bool_]:
+    """The least colourful fifth of the midtones (shadows are noisy, highlights clipped):
+    where a cast shows. Empty if too few."""
+    mid = (lab[:, 0] > 40) & (lab[:, 0] < 85)
+    if mid.sum() < 100:
+        return np.zeros(len(lab), bool)
+    chroma = np.hypot(lab[:, 1], lab[:, 2])
+    return np.asarray(mid & (chroma <= min(np.percentile(chroma[mid], 20), 30)))
+
+
+def _cast(x: NDArray[np.float32]) -> tuple[NDArray[np.float64], float]:
+    """(Per-channel gamma that makes the near-neutral midtones grey, the share of it to use).
+    Scenes have a tint of their own (a warm pavement, the light off a sea), so a cast within
+    CAST_DEAD_ZONE of grey is left alone and only the excess over it is corrected."""
+    lab = _lab(x)
+    grey = _neutral_mask(lab)
+    if not grey.any():
+        return np.ones(3), 0.0
+    cast = float(np.hypot(*np.median(lab[grey, 1:], axis=0)))
+    share = max(0.0, cast - CAST_DEAD_ZONE) / max(cast, 1e-6)
+    # least squares over the grey pixels: x_c ** gamma_c ≈ their channel mean
+    lx = np.log(np.clip(x[grey], 0.02, 1))
+    lg = np.log(np.clip(x[grey].mean(1), 0.02, 1))[:, None]
+    gamma = np.clip((lx * lg).sum(0) / (lx * lx).sum(0), *GAMMA)
+    return gamma**share, share
+
+
+def apply_colour(x: pyvips.Image, p: dict[str, Any], clahe: bool) -> pyvips.Image:
+    """`colour_params` on the full image (float 0..1 RGB in, 8-bit sRGB out)."""
+    lo, hi = np.array(p["lo"]), np.array(p["hi"])
+    y = ((x - lo.tolist()) / (hi - lo).tolist()).clamp(min=0, max=1)
+    y = ((y * p["gain"]).clamp(min=0, max=1) ** p["gamma"] * 255).copy(interpretation="srgb")
+    lab = y.colourspace("lab")
+    l_lo, l_hi = p["l"]
+    light = ((lab[0] - l_lo) * (100 / (l_hi - l_lo))).clamp(min=0, max=100)
+    if clahe:  # on L only (per RGB channel it shifts colours); uint8 L of one photo, not a page
+        l8 = (light * 2.55).cast("uchar").numpy()
+        tiles = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(8, 8)).apply(l8)
+        light = pyvips.Image.new_from_array(tiles).cast("float") / 2.55
+    lab = light.bandjoin([lab[1] + p["ab"][0], lab[2] + p["ab"][1]]).copy(interpretation="lab")
+    return lab.colourspace("srgb")
+
+
+MASK_LONG_SIDE = 3000  # dust is found and edited at most at this size (~500 dpi on 6x4")
+MIN_CONTRAST = 20  # a speck differs from its surroundings by at least this (8-bit levels)
+SPECK_CHROMA = 18.0  # mean Lab chroma above which a speck is coloured detail
+EDGE = 10.0  # gradient (levels/px) of the speck-free picture that marks real detail
+LARGE = 15  # px at full res: a defect thicker than this goes to MI-GAN (auto)
+MIGAN = "migan_pipeline_v2.onnx"  # not in git: fetched by the image build / scripts/dev_models.sh
+MIGAN_SHA256 = "6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b"
+
+
+def detect_dust(rgb: NDArray[np.uint8]) -> NDArray[np.uint8]:
+    """Mask (255 = defect) of dust specks and hairs on a photo at mask size: black and white
+    top-hats (features narrower than the kernel) that stand out from the local texture, minus
+    those on an edge of the picture with the specks removed (outlines, eyelashes, text) and,
+    on a bordered print, the paper border and its caption. Dilated by 1 px."""
+    lum = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    k = max(15, round(max(lum.shape) / 120)) | 1  # 2-3x the largest speck
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    dark = cv2.morphologyEx(lum, cv2.MORPH_BLACKHAT, kernel)
+    light = cv2.morphologyEx(lum, cv2.MORPH_TOPHAT, kernel)
+    peak = np.maximum(dark, light).astype(np.float32)
+    capped = np.minimum(peak, 2 * MIN_CONTRAST)  # so a speck barely raises its own bar
+    # a speck is an outlier among its neighbours' top-hat values; grain, foliage and fabric
+    # give many similar ones (high local deviation), so the bar rises with the texture
+    win = (61, 61)
+    mean = cv2.blur(capped, win)
+    sd = np.sqrt(np.maximum(cv2.blur(capped * capped, win) - mean * mean, 0))
+    hit = (peak > np.maximum(MIN_CONTRAST, mean + 6 * sd)).astype(np.uint8)
+    hit &= (cv2.blur(hit.astype(np.float32), win) < 0.02).astype(np.uint8)  # isolated only
+    clean = cv2.medianBlur(lum, k).astype(np.float32)
+    grad = np.hypot(cv2.Sobel(clean, cv2.CV_32F, 1, 0), cv2.Sobel(clean, cv2.CV_32F, 0, 1)) / 8
+    edge = cv2.dilate((grad > EDGE).astype(np.uint8), np.ones((3, 3), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(hit, connectivity=8)
+    flat = np.asarray(labels, np.intp).ravel()
+    on_edge = np.bincount(flat, weights=edge.ravel(), minlength=count) > 0
+    # dust, lint and emulsion pits are grey, black or white; a small coloured shape is detail
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2Lab).astype(np.float32)
+    chroma = np.hypot(lab[..., 1] - 128, lab[..., 2] - 128).ravel()
+    area = np.maximum(stats[:, cv2.CC_STAT_AREA], 1)
+    colourful = np.bincount(flat, weights=chroma, minlength=count) / area > SPECK_CHROMA
+    keep = ~on_edge & ~colourful & (stats[:, cv2.CC_STAT_AREA] <= lum.size // 200)
+    keep[0] = False
+    mask = keep[labels].astype(np.uint8)
+    (top, bottom, left, right), paper = inset((rgb / np.float32(255)).astype(np.float32))
+    if paper is not None:
+        h, w = mask.shape
+        inner = np.zeros_like(mask)
+        inner[top : h - bottom, left : w - right] = 1
+        mask &= inner
+    return np.asarray(cv2.dilate(mask, np.ones((3, 3), np.uint8)) * 255, np.uint8)
+
+
+def _migan_ok() -> bool:
+    path = imaging.weights_file(MIGAN)
+    return path is not None and _pinned(path)
+
+
+@cache
+def _pinned(path: Path) -> bool:  # weights are read once per file, not per render
+    return hashlib.sha256(path.read_bytes()).hexdigest() == MIGAN_SHA256
+
+
+@cache
+def _migan() -> Any:
+    import onnxruntime as ort  # only when needed: ~40 MB the API process need not hold
+
+    path = imaging.weights_file(MIGAN)
+    if path is None or not _pinned(path):  # inpaint checks first; a swap in between is refused
+        raise RuntimeError("mi-gan weights do not match their pinned sha256")
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 2  # Pi: leave cores to the rest
+    return ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
+
+
+def migan(rgb: NDArray[np.uint8], hole: NDArray[np.bool_]) -> NDArray[np.uint8]:
+    """MI-GAN on a patch (the pipeline crops around the hole, works at 512 px and blends);
+    only the hole's pixels are taken from it."""
+    out = (
+        _migan()
+        .run(
+            None,
+            {
+                "image": rgb.transpose(2, 0, 1)[None],
+                "mask": np.where(hole, 0, 255).astype(np.uint8)[None, None],  # 0 = fill
+            },
+        )[0][0]
+        .transpose(1, 2, 0)
+    )
+    return np.where(hole[..., None], out, rgb)
+
+
+def inpaint(rgb: NDArray[np.uint8], mask: NDArray[np.uint8], method: str) -> NDArray[np.uint8]:
+    """Fill the mask's defects in the full-res photo, in place, each on a patch around it
+    (never the whole photo): Telea for specks and hairs, MI-GAN for thicker defects (auto).
+    Pixels outside the (upscaled, dilated) mask are never changed."""
+    h, w = rgb.shape[:2]
+    scale = w / mask.shape[1]
+    count, labels, stats, _ = cv2.connectedComponentsWithStats((mask > 127).astype(np.uint8))
+    learned = method == "auto" and _migan_ok()
+    if method == "auto" and not learned:
+        log.warning("MI-GAN weights %s missing or not the pinned file: Telea fills all", MIGAN)
+    grow = np.ones((2 * int(scale) + 1,) * 2, np.uint8)  # covers the upscaling's rounding
+    for i in range(1, count):
+        x, y, bw, bh, _ = stats[i]
+        x0, y0, x1, y1 = (round(v * scale) for v in (x, y, x + bw, y + bh))
+        own = np.pad((labels[y : y + bh, x : x + bw] == i).astype(np.uint8), 1)
+        # thickness, not the bounding box: a long diagonal hair is still thin
+        thick = 2 * cv2.distanceTransform(own, cv2.DIST_L2, 3).max() * scale > LARGE
+        pad = max(16, 2 * max(x1 - x0, y1 - y0)) if thick else 16
+        px0, py0, px1, py1 = max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + pad), min(h, y1 + pad)
+        rows = np.minimum((np.arange(py0, py1) / scale).astype(int), mask.shape[0] - 1)
+        cols = np.minimum((np.arange(px0, px1) / scale).astype(int), mask.shape[1] - 1)
+        sub = (labels[np.ix_(rows, cols)] == i).astype(np.uint8)  # nearest-neighbour upscale
+        hole = cv2.dilate(sub, grow).astype(bool)
+        patch = rgb[py0:py1, px0:px1]
+        if thick and learned:
+            rgb[py0:py1, px0:px1] = migan(np.ascontiguousarray(patch), hole)
+        else:
+            filled = cv2.inpaint(
+                np.ascontiguousarray(patch), hole.astype(np.uint8), 3, cv2.INPAINT_TELEA
+            )
+            rgb[py0:py1, px0:px1] = np.where(hole[..., None], filled, patch)
+    return rgb
+
+
+def mask_path(data: Path, photo: Photo) -> Path:
+    return data / "photos" / photo.id / "dustmask.png"
+
+
+HASH_SIDE = 256  # hashes come from the render at this size
+DUPLICATE, POSSIBLE = 6, 12  # pHash Hamming distance limits (FR-17)
+DHASH_AGREES = 10  # a "duplicate" also needs the dHash this close
+
+
+def hashes(rgb: NDArray[np.uint8]) -> tuple[str, str]:
+    """(pHash, dHash) as 16 hex digits of the photo as shown: grey, equalised (colour and
+    strength settings barely move them), the central 90 % (borders and crop edges vary)."""
+    grey = cv2.equalizeHist(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
+    h, w = grey.shape
+    grey = grey[h // 20 : h - h // 20, w // 20 : w - w // 20]
+    dct = cv2.dct(cv2.resize(grey, (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32))
+    low = dct[:8, :8].ravel()
+    small = cv2.resize(grey, (9, 8), interpolation=cv2.INTER_AREA).astype(np.int16)
+    phash, dhash = low > np.median(low), (small[:, 1:] > small[:, :-1]).ravel()
+    return np.packbits(phash).tobytes().hex(), np.packbits(dhash).tobytes().hex()
+
+
+def distance(a: str, b: str) -> int:
+    return (int(a, 16) ^ int(b, 16)).bit_count()
+
+
+def find_duplicate(s: Session, photo: Photo) -> tuple[str | None, str | None]:
+    """(id, level) of the closest earlier picture by pHash: a photo still here or an exported
+    one's hash; level "duplicate", "possible" or None. Warn only. An exported photo is not
+    checked against export hashes (its own is there)."""
+    assert photo.phash and photo.dhash
+    others = list(
+        s.execute(
+            select(Photo.id, Photo.phash, Photo.dhash).where(
+                Photo.id != photo.id, Photo.phash.is_not(None)
+            )
+        )
+    )
+    if photo.status != "exported":
+        others += s.execute(select(ExportHash.id, ExportHash.phash, ExportHash.dhash))
+    best = min(
+        ((distance(photo.phash, p), distance(photo.dhash, d), i) for i, p, d in others if p and d),
+        default=None,
+    )
+    if best is None or best[0] > POSSIBLE:
+        return None, None
+    p, d, i = best
+    return i, "duplicate" if p <= DUPLICATE and d <= DHASH_AGREES else "possible"
+
+
+def stats(data: Path, photo: Photo) -> dict[str, Any]:
+    """`colour_params` of the master, from a block-average shrink on a sequential read of its
+    own (the cheapest in memory)."""
+    master = imaging.open_image(data / photo.master_path)
+    k = max(1, int((master.width * master.height / STATS_PIXELS) ** 0.5))
+    return colour_params(to_unit(master.shrink(k, k)).numpy())
+
+
+def auto_colour(params: dict[str, Any]) -> dict[str, Any]:
+    """The default colour settings: on only for a print that looks faded (an unfaded, toned or
+    low-key one would only lose its own look); the user can still turn it on."""
+    return ColourIn(enabled=params["fade"] >= FADE_MIN).model_dump()
+
+
+def process(data: Path, photo: Photo) -> pyvips.Image:
+    """The master with the photo's settings applied: full resolution, 8-bit sRGB, rotated."""
+    master = imaging.open_image(data / photo.master_path, access="random")
+    x = to_unit(master)
+    params = None
+    if photo.colour:
+        colour = ColourIn.model_validate(photo.colour)
+    else:  # not decided yet (first render pending): the same rule the render job applies
+        params = stats(data, photo)
+        colour = ColourIn.model_validate(auto_colour(params))
+    if colour.enabled and colour.strength:
+        out = apply_colour(x, params or stats(data, photo), colour.clahe)
+        s = colour.strength / 100
+        img = (x * 255 * (1 - s) + out * s) if s < 1 else out
+    else:
+        img = x * 255
+    img = (img + 0.5).cast("uchar").copy(interpretation="srgb")
+    dust = DustOut.model_validate(photo.dust or {})
+    if dust.enabled and dust.approved and (path := mask_path(data, photo)).is_file():
+        mask = pyvips.Image.new_from_file(str(path)).extract_band(0).numpy()
+        # one writable uint8 copy of the photo (~100 MB at 35 Mpx: a photo, not a page), filled
+        # in place and handed back without a second copy
+        rgb = inpaint(img.numpy(), mask, dust.method)
+        img = pyvips.Image.new_from_memory(rgb.data, img.width, img.height, 3, "uchar")
+        img = img.copy(interpretation="srgb")
+    if photo.rotation:
+        img = img.rot(f"d{photo.rotation}")
+    return img
+
+
+def _inputs(data: Path, photo: Photo) -> tuple[Any, ...]:
+    mask = mask_path(data, photo)
+    edited = mask.stat().st_mtime_ns if mask.is_file() else None
+    return photo.master_path, photo.rect, photo.rotation, photo.colour, photo.dust, edited
+
+
+def enqueue_render(s: Session, photo: Photo) -> None:
+    """The cached render no longer matches the settings: drop it (render() then builds the
+    image on request) and queue a render job unless one is waiting."""
+    photo.render_path = None
+    jobs.enqueue_once(s, "photo_render", photo.id)
+
+
+def queue_missing_renders(engine: Engine) -> None:
+    """At start (after crashed jobs are re-queued): photos still in review or ready without a
+    render (cut before renders existed) get one queued. Not those with a render waiting, nor
+    those whose last render failed (the Jobs view retries it), nor exported ones."""
+    with Session(engine) as s, s.begin():
+        last: dict[str, str] = {}  # photo id -> status of its newest render job
+        for pid, status in s.execute(
+            select(Job.payload["photo_id"].as_string(), Job.status)
+            .where(Job.kind == "photo_render")
+            .order_by(Job.id)
+        ):
+            last[pid] = status
+        todo = s.scalars(
+            select(Photo.id).where(
+                Photo.render_path.is_(None), Photo.status.in_(("review", "ready"))
+            )
+        )
+        for pid in todo:
+            if last.get(pid) not in (JobStatus.QUEUED, JobStatus.FAILED):
+                s.add(Job(kind="photo_render", payload={"photo_id": pid}))
+
+
+def photo_render(payload: dict[str, Any]) -> None:
+    """Job: write render.jpg from the master and the current settings."""
+    data = Settings.from_env().data
+    engine = make_engine(data / "immascan.db")
+    try:
+        with Session(engine) as s:
+            if (photo := s.get(Photo, payload["photo_id"])) is None:
+                return  # deleted (or re-split away) meanwhile
+            if photo.colour is None:  # first render: decide the default once, the UI shows it
+                default = auto_colour(stats(data, photo))
+                # unless the user set colour meanwhile: the condition keeps their choice
+                s.execute(
+                    update(Photo)
+                    .where(Photo.id == photo.id, Photo.colour.is_(None))
+                    .values(colour=default)
+                )
+                s.commit()
+                s.refresh(photo)
+            seen = _inputs(data, photo)
+            folder = data / "photos" / photo.id
+            tmp = folder / "render.tmp.jpg"
+            process(data, photo).jpegsave(str(tmp), Q=RENDER_Q)
+            s.refresh(photo)
+            if _inputs(data, photo) != seen:  # changed meanwhile: the job queued then redoes it
+                tmp.unlink()
+                return
+            small = pyvips.Image.thumbnail(str(tmp), HASH_SIDE).numpy()
+            os.replace(tmp, folder / "render.jpg")
+            photo.render_path = f"photos/{photo.id}/render.jpg"
+            photo.phash, photo.dhash = hashes(np.ascontiguousarray(small[..., :3]))
+            photo.duplicate_of, photo.duplicate_level = find_duplicate(s, photo)
+            s.commit()
+    finally:
+        engine.dispose()
+
+
+jobs.HANDLERS["photo_render"] = photo_render
+
+
+def set_dust(photo: Photo, **change: Any) -> None:
+    photo.dust = DustOut.model_validate(photo.dust or {}).model_dump() | change  # new dict: saved
+
+
+def enqueue_dust(s: Session, photo: Photo) -> None:
+    jobs.enqueue_once(s, "photo_dust", photo.id)
+
+
+def photo_dust(payload: dict[str, Any]) -> None:
+    """Job: detect dust on the master at mask size and save dustmask.png (master orientation)."""
+    data = Settings.from_env().data
+    engine = make_engine(data / "immascan.db")
+    try:
+        with Session(engine) as s:
+            if (photo := s.get(Photo, payload["photo_id"])) is None:
+                return
+            rect = photo.rect
+            master = imaging.open_image(data / photo.master_path)
+            scale = min(1.0, MASK_LONG_SIDE / max(master.width, master.height))
+            small = (to_unit(master.resize(scale)) * 255 + 0.5).cast("uchar")
+            mask = detect_dust(np.ascontiguousarray(small.numpy()))
+            path = mask_path(data, photo)
+            tmp = path.with_suffix(".tmp.png")
+            pyvips.Image.new_from_array(mask).pngsave(str(tmp))
+            s.refresh(photo)
+            if photo.rect != rect:  # re-cut meanwhile: this mask is of the old master
+                tmp.unlink()
+                return
+            os.replace(tmp, path)
+            set_dust(photo, mask=True)
+            if DustOut.model_validate(photo.dust).approved:  # a re-detection under an approval
+                enqueue_render(s, photo)
+            s.commit()
+    finally:
+        engine.dispose()
+
+
+jobs.HANDLERS["photo_dust"] = photo_dust
+
+router = APIRouter(prefix="/api/photos", tags=["restore"], dependencies=[Depends(require_session)])
+MAX_MASK_BYTES = 8 * 1024 * 1024  # a 3000 px PNG mask is far smaller
+
+
+def _mask_of(db: Session, photo_id: str) -> tuple[Photo, Path]:
+    if (photo := db.get(Photo, photo_id)) is None:
+        raise HTTPException(404, "photo_not_found")
+    path = mask_path(Settings.from_env().data, photo)
+    if not DustOut.model_validate(photo.dust or {}).mask or not path.is_file():
+        raise HTTPException(404, "dustmask_not_found")
+    return photo, path
+
+
+@router.get("/{photo_id}/dustmask")
+def get_dustmask(photo_id: str, db: Db) -> Response:
+    """The dust mask as shown with the photo (rotation applied): grey PNG, 255 = defect."""
+    photo, path = _mask_of(db, photo_id)
+    mask = pyvips.Image.new_from_file(str(path))
+    mask = mask.rot(f"d{photo.rotation}") if photo.rotation else mask
+    return Response(
+        mask.pngsave_buffer(), media_type="image/png", headers={"Cache-Control": "no-cache"}
+    )
+
+
+@router.put("/{photo_id}/dustmask", status_code=204)
+async def put_dustmask(photo_id: str, request: Request, db: Db) -> None:
+    """The user's edited mask (PNG as shown, same size as GET's); approves it and re-renders."""
+    photo, path = _mask_of(db, photo_id)
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_MASK_BYTES:
+            raise HTTPException(413, "dustmask_too_large")
+    if not body.startswith(b"\x89PNG\r\n\x1a\n"):  # only the PNG parser runs on it
+        raise HTTPException(422, "dustmask_invalid")
+    stored = pyvips.Image.new_from_file(str(path))
+    turned = photo.rotation in (90, 270)
+    want = (stored.height, stored.width) if turned else (stored.width, stored.height)
+    try:
+        mask = pyvips.Image.new_from_buffer(bytes(body), "")
+        if (mask.width, mask.height) != want:
+            raise HTTPException(422, "dustmask_size")
+        mask = (mask.extract_band(0) > 127).ifthenelse(255, 0).cast("uchar")
+        if photo.rotation:
+            mask = mask.rot(f"d{360 - photo.rotation}")
+        tmp = path.with_suffix(".tmp.png")
+        mask.pngsave(str(tmp))
+    except pyvips.Error as e:
+        raise HTTPException(422, "dustmask_invalid") from e
+    os.replace(tmp, path)
+    set_dust(photo, enabled=True, approved=True)
+    enqueue_render(db, photo)
+    db.commit()

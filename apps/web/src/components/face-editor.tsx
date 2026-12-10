@@ -11,7 +11,7 @@ import {type Box, boxBetween, type Face, MIN, move, type Person, resize, START, 
 type Drag = {id: string; start: [number, number]; box: Box};
 
 /** Review: face boxes over the photo (before/after view) and the naming panel beside it. */
-export function FaceEditor({photoId, before, after}: {photoId: string; before: string; after: string}) {
+export function FaceEditor({photoId, before, after, beforeLabel}: {photoId: string; before: string; after: string; beforeLabel?: string}) {
   const t = useTranslations('faces');
   const qc = useQueryClient();
   const faces = useQuery({
@@ -114,7 +114,7 @@ export function FaceEditor({photoId, before, after}: {photoId: string; before: s
   return (
     <div className="faces-layout">
       <div>
-        <Compare before={before} after={after}>
+        <Compare before={before} after={after} beforeLabel={beforeLabel}>
           <div className="face-layer">
             <svg
               ref={svg}

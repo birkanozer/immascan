@@ -4,7 +4,6 @@ and names never reach logs, job payloads, error codes or URLs."""
 
 import hashlib
 import math
-import os
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
@@ -27,7 +26,6 @@ from immascan_api.models import (
     FaceEmbedding,
     FaceSample,
     Job,
-    JobStatus,
     Model,
     Person,
     Photo,
@@ -111,8 +109,7 @@ TEMPLATE = np.array(
 def sface_path() -> Path | None:
     """Where the SFace weights are: `IMMASCAN_WEIGHTS_DIR` (the image), then the dev cache that
     scripts/dev_models.sh fills. None when absent: boxes are still found, vectors are not made."""
-    dirs = [os.environ.get("IMMASCAN_WEIGHTS_DIR"), str(Path.home() / ".cache/immascan/models")]
-    return next((p for d in dirs if d and (p := Path(d) / SFACE_FILE).is_file()), None)
+    return imaging.weights_file(SFACE_FILE)
 
 
 @cache
@@ -130,10 +127,7 @@ def _sface() -> cv2.FaceRecognizerSF:
 
 def oriented(data: Path, photo: Photo) -> pyvips.Image:
     """The photo as shown (rotation applied), 8-bit sRGB with three bands."""
-    img = imaging.render(data, photo)
-    if img.format != "uchar":  # a 16-bit master
-        img = (img / 257).cast("uchar")
-    return img[:3] if img.bands > 3 else img
+    return imaging.render(data, photo)  # render.jpg or restore.process: always 3-band uchar
 
 
 def _bgr(img: pyvips.Image) -> np.ndarray[Any, Any]:
@@ -439,19 +433,8 @@ def re_embed(payload: dict[str, Any]) -> None:
 
 def enqueue_detect(db: Session, photo_id: str) -> Job:
     """Queue a detection for the photo unless one is already waiting."""
-    job = db.scalar(
-        select(Job).where(
-            Job.kind == "photo_faces",
-            Job.status == JobStatus.QUEUED,
-            Job.payload["photo_id"].as_string() == photo_id,
-        )
-    )
-    if job is None:
-        # shortcut: two jobs may run at once when IMMASCAN_WORKERS > 1, a rare doubled box
-        job = Job(kind="photo_faces", payload={"photo_id": photo_id})
-        db.add(job)
-        db.flush()
-    return job
+    # shortcut: two jobs may run at once when IMMASCAN_WORKERS > 1, a rare doubled box
+    return jobs.enqueue_once(db, "photo_faces", photo_id)
 
 
 def photo_faces(payload: dict[str, Any]) -> None:

@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import faces, imaging, jobs, scans
+from immascan_api import faces, imaging, jobs, restore, scans
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine
@@ -93,7 +93,7 @@ def apply_rects(s: Session, data: Path, scan: Scan, rects: list[dict[str, Any]])
     staged: list[tuple[Path, Path]] = []  # tmp -> final
     created: list[Path] = []
     crops: list[str] = []  # face crops of photos that are cut again or gone
-    cut: list[str] = []  # photos with a new master: their faces are looked for again
+    cut: list[str] = []  # photos with a new master: rendered and searched for faces again
     try:
         for index, r in enumerate(rects):
             rect = {k: float(r[k]) for k in RECT_KEYS}
@@ -126,6 +126,8 @@ def apply_rects(s: Session, data: Path, scan: Scan, rects: list[dict[str, Any]])
             photo.index, photo.rect, photo.deskew_deg = index, rect, rect["angle"]
             photo.master_path = f"photos/{photo.id}/master.tif"
             photo.status = "review"  # a new crop is a new picture: it needs a look again
+            # the render and the dust mask (master px) belong to the old master
+            photo.render_path, photo.dust = None, None
         for i in gone:
             crops += faces.drop_boxes(s, i)
             s.delete(old[i])
@@ -144,6 +146,9 @@ def apply_rects(s: Session, data: Path, scan: Scan, rects: list[dict[str, Any]])
         shutil.rmtree(data / "photos" / i, ignore_errors=True)
     faces.unlink_crops(data, crops)
     for i in cut:  # the masters are in place now, so a job may read them
+        photo = s.get_one(Photo, i)
+        restore.mask_path(data, photo).unlink(missing_ok=True)
+        restore.enqueue_render(s, photo)  # first: faces then read the render, not rebuild it
         faces.enqueue_detect(s, i)
     s.commit()
 

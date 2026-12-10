@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import faces, imaging, photo_meta
+from immascan_api import faces, imaging, photo_meta, restore, split
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db
@@ -30,6 +30,11 @@ class PhotoOut(MetaOut):
     deskew_deg: float
     status: str
     updated_at: str
+    colour: restore.ColourIn
+    dust: restore.DustOut
+    rendered: bool  # render.jpg matches the settings; until then `preview` is the master
+    duplicate_of: str | None
+    duplicate_level: str | None
 
 
 def out(p: Photo) -> PhotoOut:
@@ -42,6 +47,12 @@ def out(p: Photo) -> PhotoOut:
         deskew_deg=p.deskew_deg,
         status=p.status,
         updated_at=p.updated_at,
+        # colour not decided yet (first render pending) shows as off
+        colour=restore.ColourIn.model_validate(p.colour or {"enabled": False}),
+        dust=restore.DustOut.model_validate(p.dust or {}),
+        rendered=p.render_path is not None,
+        duplicate_of=p.duplicate_of,
+        duplicate_level=p.duplicate_level,
         **dict(photo_meta.meta_out(p)),
     )
 
@@ -87,31 +98,70 @@ class PhotoPatch(MetaIn):
     """Rotation plus the metadata fields; any other field is a 422."""
 
     rotation: Literal[0, 90, 180, 270] | None = None
+    status: Literal["review", "ready"] | None = None  # the user's call: never out of exported
+    colour: restore.ColourIn | None = None
+    dust: restore.DustIn | None = None
 
 
 @router.patch("/{photo_id}")
 def patch_photo(photo_id: str, body: PhotoPatch, db: Db) -> PhotoOut:
     photo_meta.check(db, body)
     photo = _get(db, photo_id)
+    _check_status(photo, body.status)
+    turned = 0
     if body.rotation is not None:  # the user has decided, so the automatic guess no longer matters
-        if turned := (body.rotation - photo.rotation) % 360:
-            faces.turn_boxes(db, photo.id, turned)
+        turned = (body.rotation - photo.rotation) % 360
         photo.rotation, photo.orientation_unsure = body.rotation, False
+    if body.colour is not None:
+        photo.colour = body.colour.model_dump()
+    if body.dust is not None:
+        if body.dust.approved and not restore.DustOut.model_validate(photo.dust or {}).mask:
+            raise HTTPException(409, "dustmask_not_found")  # FR-14: approve what was seen
+        restore.set_dust(photo, **body.dust.model_dump())
+        if body.dust.enabled and not restore.DustOut.model_validate(photo.dust).mask:
+            restore.enqueue_dust(db, photo)
+    if {"rotation", "colour", "dust"} & body.model_fields_set:
+        # colour and dust keep the geometry, so face boxes stay; queued before the face job
+        # so that one reads the render instead of building it a second time
+        restore.enqueue_render(db, photo)
+    if turned:
+        faces.turn_boxes(db, photo.id, turned)
     photo_meta.apply(photo, body)
+    photo.status = body.status or photo.status
     db.commit()
     return out(photo)
 
 
+class PhotosPatch(BatchIn):
+    status: Literal["review", "ready"] | None = None
+
+
+def _check_status(photo: Photo, status: str | None) -> None:
+    """Review <-> ready is the user's call and never waits for a date, place or names; but an
+    exported photo stays exported, and only a cut photo (its master exists) can be ready."""
+    if status is None or status == photo.status:
+        return
+    if photo.status == "exported":
+        raise HTTPException(409, "photo_exported")
+    master = Settings.from_env().data / photo.master_path if photo.master_path else None
+    if status == "ready" and not (master and master.is_file()):
+        raise HTTPException(409, "photo_not_cut")
+
+
 @router.patch("")
-def patch_photos(body: BatchIn, db: Db) -> list[PhotoOut]:
-    """Metadata for several photos at once; all or nothing: one unknown id changes no photo."""
+def patch_photos(body: PhotosPatch, db: Db) -> list[PhotoOut]:
+    """Metadata (and review/ready) for several photos at once; all or nothing: one unknown id,
+    or one photo that cannot take the status, changes no photo."""
     photo_meta.check(db, body)
     ids = list(dict.fromkeys(body.ids))
     photos = list(db.scalars(select(Photo).where(Photo.id.in_(ids))))
     if len(photos) != len(ids):
         raise HTTPException(404, "photo_not_found")
     for p in photos:
+        _check_status(p, body.status)
+    for p in photos:
         photo_meta.apply(p, body)
+        p.status = body.status or p.status
     db.commit()
     return [out(p) for p in photos]
 
@@ -120,12 +170,15 @@ def patch_photos(body: BatchIn, db: Db) -> list[PhotoOut]:
 def get_image(
     photo_id: str, db: Db, variant: Literal["original", "render", "preview"] = "preview"
 ) -> Response:
-    """JPEG, rotation applied. `preview` and `original` are screen-sized (identical until colour
-    and dust processing exist); `render` is full resolution, made on request."""
+    """JPEG, rotation applied. `original` is the master, `preview` the processed photo (the
+    master until the render job is done), both screen-sized; `render` is full resolution."""
     photo = _get(db, photo_id)
     data = Settings.from_env().data
     if variant == "render":
         img = imaging.render(data, photo)
+    elif variant == "preview" and photo.render_path:
+        long_side = split.PHOTO_PREVIEW_LONG_SIDE
+        img = pyvips.Image.thumbnail(str(data / photo.render_path), long_side, size="down")
     else:
         img = pyvips.Image.new_from_file(str(data / "photos" / photo.id / "preview.jpg"))
         img = img.rot(f"d{photo.rotation}") if photo.rotation else img

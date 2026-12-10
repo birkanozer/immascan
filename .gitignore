@@ -19,3 +19,4 @@ apps/web/out/
 data/
 .leak-scan-personal.txt
 *.swp
+

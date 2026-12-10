@@ -1,14 +1,25 @@
 #!/usr/bin/env bash
-# Dev helper: fetch the SFace face embedder (Apache-2.0, OpenCV Zoo) into
-# ~/.cache/immascan/models, where the API finds it when IMMASCAN_WEIGHTS_DIR is unset. The weights
-# are not in the repo; the image build fetches the same file with the same checksum.
-# Face tests skip, saying so, when it is absent.
+# Dev helper: fetch the weights that are not in the repo into ~/.cache/immascan/models, where the
+# API finds them when IMMASCAN_WEIGHTS_DIR is unset: SFace face embedder (Apache-2.0, OpenCV Zoo)
+# and MI-GAN inpainting (MIT). The image build fetches the same files with the same checksums.
+# Tests that need them skip, saying so, when they are absent.
 set -euo pipefail
 dest="$HOME/.cache/immascan/models"
-name=face_recognition_sface_2021dec.onnx
-url="https://github.com/opencv/opencv_zoo/raw/26cc381e/models/face_recognition_sface/$name"
-sha=0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79
 mkdir -p "$dest"
-curl -fsSL -o "$dest/$name.part" "$url"
-echo "$sha  $dest/$name.part" | sha256sum -c -
-mv "$dest/$name.part" "$dest/$name"
+
+fetch() {  # name url sha256
+    if [ -f "$dest/$1" ] && echo "$3  $dest/$1" | sha256sum -c --status; then
+        echo "ok      $1"
+        return
+    fi
+    curl -fsSL -o "$dest/$1.part" "$2"
+    echo "$3  $dest/$1.part" | sha256sum -c -
+    mv "$dest/$1.part" "$dest/$1"
+}
+
+fetch face_recognition_sface_2021dec.onnx \
+    https://github.com/opencv/opencv_zoo/raw/26cc381e/models/face_recognition_sface/face_recognition_sface_2021dec.onnx \
+    0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79
+fetch migan_pipeline_v2.onnx \
+    https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/migan_pipeline_v2.onnx \
+    6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b

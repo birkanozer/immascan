@@ -108,3 +108,26 @@ def test_export_carries_the_rotation(
         out = exports.export_file(data_dir, p, None, 90, tmp_path)
     img = pyvips.Image.new_from_file(str(out))
     assert (img.width, img.height, img.format) == (round(p.rect["h"]), round(p.rect["w"]), "uchar")
+
+
+def test_ready_and_back(app_client: TestClient, data_dir: Path) -> None:
+    a, b, c = split_page(app_client, data_dir)  # no date, place or names: never blocks
+    url = f"/api/photos/{a.id}"
+    assert app_client.patch(url, json={"status": "ready"}).json()["status"] == "ready"
+    assert app_client.patch(url, json={"status": "review"}).json()["status"] == "review"
+    assert app_client.patch(url, json={"status": "exported"}).status_code == 422
+    assert app_client.patch(url, json={"status": "processing"}).status_code == 422
+    res = app_client.patch("/api/photos", json={"ids": [a.id, b.id], "status": "ready"})
+    assert [p["status"] for p in res.json()] == ["ready", "ready"]
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    with Session(engine) as s, s.begin():
+        s.get_one(Photo, c.id).status = "exported"
+    res = app_client.patch(f"/api/photos/{c.id}", json={"status": "review"})
+    assert res.status_code == 409 and res.json()["detail"] == "photo_exported"
+    res = app_client.patch("/api/photos", json={"ids": [a.id, c.id], "status": "review"})
+    assert res.json()["detail"] == "photo_exported"  # all or nothing
+    assert app_client.get(url).json()["status"] == "ready"
+    (data_dir / b.master_path).unlink()
+    assert app_client.patch(f"/api/photos/{b.id}", json={"status": "review"}).status_code == 200
+    res = app_client.patch(f"/api/photos/{b.id}", json={"status": "ready"})
+    assert res.json()["detail"] == "photo_not_cut"

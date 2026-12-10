@@ -2,6 +2,7 @@
 only ever see the preview or a downscaled photo."""
 
 import hashlib
+import os
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
@@ -59,15 +60,15 @@ def page_dpi(page: pyvips.Image, dpi: int | None) -> float:
 
 
 def render(data: Path, photo: Photo) -> pyvips.Image:
-    """The photo as shown, full resolution, 8-bit sRGB: render.jpg when a processing step has
-    written one (it is already rotated), else the master turned by the photo's rotation (the
-    master itself never is). Encode it with jpegsave/write_to_file and the wanted quality."""
+    """The photo as shown, full resolution, 8-bit sRGB: render.jpg when the render job has
+    written one for the current settings (it is already rotated), else built from the master
+    and the settings now (the master itself is never rotated or changed). Encode it with
+    jpegsave/write_to_file and the wanted quality."""
     if photo.render_path:
         return pyvips.Image.new_from_file(str(data / photo.render_path))
-    img = open_image(data / photo.master_path, access="random")
-    if photo.rotation:
-        img = img.rot(f"d{photo.rotation}")
-    return img.colourspace("srgb")
+    from immascan_api import restore  # restore builds on this module
+
+    return restore.process(data, photo)
 
 
 Rect = dict[str, float]  # cx, cy, w, h, angle: degrees clockwise on screen (y down), like CSS
@@ -106,7 +107,9 @@ def cut(page: pyvips.Image, r: Rect, dst: Path) -> None:
         )  # fmt: skip
     out = out.copy()
     out.remove("orientation")  # the master is upright in its own pixels; rotation lives in the DB
-    out.tiffsave(str(dst), compression="deflate", predictor="horizontal")
+    # tiled: the render reads it with random access (rotation), which on a strip TIFF costs
+    # a decoded copy of the whole photo in memory
+    out.tiffsave(str(dst), compression="deflate", predictor="horizontal", tile=True)
 
 
 SPLIT_DPI = 200  # gutters are ~1 px lines at 300 dpi: too faint, and phase-dependent, at 100
@@ -303,6 +306,13 @@ def _fit(pts: NDArray[np.float32]) -> Rect:
         "h": float(h),
         "angle": float(angle),
     }
+
+
+def weights_file(name: str) -> Path | None:
+    """A weights file kept out of the repo: `IMMASCAN_WEIGHTS_DIR` (the image), then the dev
+    cache that scripts/dev_models.sh fills. None when absent."""
+    dirs = [os.environ.get("IMMASCAN_WEIGHTS_DIR"), str(Path.home() / ".cache/immascan/models")]
+    return next((p for d in dirs if d and (p := Path(d) / name).is_file()), None)
 
 
 YUNET = Path(__file__).parent / "weights" / "face_detection_yunet_2026may.onnx"

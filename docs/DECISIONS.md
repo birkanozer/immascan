@@ -17,3 +17,5 @@ One line per decision, newest last.
 - Brand identity: "night" palette (indigo tiles, carnelian wedge, teal scan line), Space Grotesk/Inter, voice and claims guard in [docs/brand/brand-guide.md](brand/brand-guide.md); marketing claims follow CHANGELOG only.
 - [0009 — eSCL is driven directly (httpx), SANE stays for USB; scans are stored as received](../plans/archive/20261210_0112_m01-scan-probe/decisions/0009-escl-direct-client.md)
 - Cleanup deletes unnamed face samples with their photo; named samples, people and export hashes stay (m05 ruling, data minimisation per 05-compliance).
+- FR-13 colour restoration is on by default only for prints that look faded (channel end points drifted apart with lifted blacks, or a yellowed paper border); unfaded, toned (sepia, B&W), low-key and high-key prints keep their look unless the user turns it on (m03 ruling).
+- Duplicates need pHash ≤ 6 and dHash ≤ 10 ("possible" up to pHash 12); colour restoration is a float pipeline recomputed per render (no stored LUT yet) (m03 rulings).

@@ -24,6 +24,7 @@ from immascan_api import (
     people,
     photos,
     places,
+    restore,
     scanners,
     scans,
     split,
@@ -73,6 +74,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.secret_key = auth.load_secret_key(settings.data / "secret.key")
     app.state.engine = engine = make_engine(settings.data / "immascan.db")
     migrate(engine)
+    jobs.requeue_running(engine)  # crash leftovers first, so a render in flight is not doubled
+    restore.queue_missing_renders(engine)
     dispatcher = asyncio.create_task(jobs.run_dispatcher(engine, settings.workers))
     daily = asyncio.create_task(cleanup.daily())
     try:
@@ -105,6 +108,7 @@ def create_app() -> FastAPI:
     app.include_router(support.router)
     app.include_router(split.router)
     app.include_router(photos.router)
+    app.include_router(restore.router)
     app.include_router(faces.router)
     app.include_router(people.router)
     app.include_router(models_api.router)

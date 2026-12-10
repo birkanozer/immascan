@@ -68,7 +68,24 @@ def _finish(engine: Engine, job_id: str, error: str | None) -> None:
         )
 
 
-def _requeue_running(engine: Engine) -> None:
+def enqueue_once(db: Session, kind: str, photo_id: str) -> Job:
+    """Queue a `kind` job for the photo unless one is already waiting (a job reads the photo
+    only when it runs, so one waiting job covers every change made before it starts)."""
+    job = db.scalar(
+        select(Job).where(
+            Job.kind == kind,
+            Job.status == JobStatus.QUEUED,
+            Job.payload["photo_id"].as_string() == photo_id,
+        )
+    )
+    if job is None:
+        job = Job(kind=kind, payload={"photo_id": photo_id})
+        db.add(job)
+        db.flush()  # the id (UUIDv7) fixes its place in the queue now
+    return job
+
+
+def requeue_running(engine: Engine) -> None:
     # shortcut: assumes one API process (every `running` row is a leftover of a crash), upgrade
     # to a heartbeat/lease per job if uvicorn ever runs with more than one worker process.
     with Session(engine) as s, s.begin():
@@ -89,7 +106,7 @@ def _set_env(env: dict[str, str]) -> None:
 
 
 async def run_dispatcher(engine: Engine, workers: int) -> None:
-    await asyncio.to_thread(_requeue_running, engine)  # crash recovery
+    await asyncio.to_thread(requeue_running, engine)  # crash recovery
     pool = new_pool(workers)
     running: set[asyncio.Task[None]] = set()
 

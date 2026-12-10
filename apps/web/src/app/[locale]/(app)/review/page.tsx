@@ -2,27 +2,51 @@
 import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useEffect, useState} from 'react';
+import {DustEditor} from '@/components/dust-editor';
 import {FaceEditor} from '@/components/face-editor';
 import {MetadataPanel} from '@/components/metadata-panel';
+import {type Colour, ColourControls, type Dust, DustControls, DuplicateChip} from '@/components/restore-panel';
 import {Link} from '@/i18n/navigation';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import type {PhotoMeta} from '@/lib/meta';
 
-type Photo = PhotoMeta & {scan_id: string; index: number; rotation: number; orientation_unsure: boolean};
+type Photo = PhotoMeta & {
+  scan_id: string;
+  index: number;
+  rotation: number;
+  orientation_unsure: boolean;
+  updated_at: string;
+  rendered: boolean;
+  colour: Colour;
+  dust: Dust;
+  duplicate_of: string | null;
+  duplicate_level: string | null;
+};
+
+const POLL_MS = 10 * 60_000; // a render on a Pi takes seconds to a minute; a long queue more
 
 export default function Review() {
   const t = useTranslations();
   const qc = useQueryClient();
-  // shortcut: first 200 photos in review only, add paging when a session holds more
+  // polling for pending renders and dust masks: from the page's open or the last change, for
+  // a while (a failed job would otherwise leave it polling for good)
+  const [pendingSince, setPendingSince] = useState(() => Date.now());
+  const touched = () => setPendingSince(Date.now());
+  const [view, setView] = useState<'review' | 'ready'>('review'); // which photos the list shows
+  // shortcut: first 200 photos of the view only, add paging when a session holds more
   const photos = useQuery({
-    queryKey: ['photos', 'review'],
-    queryFn: () => api<{items: Photo[]}>('/photos?status=review&limit=200'),
+    queryKey: ['photos', view],
+    queryFn: () => api<{items: Photo[]}>(`/photos?status=${view}&limit=200`),
+    refetchInterval: (q) =>
+      Date.now() - pendingSince < POLL_MS && q.state.data?.items.some((p) => !p.rendered || (p.dust.enabled && !p.dust.mask)) ? 1000 : false,
   });
   const items = photos.data?.items ?? [];
   const [at, setAt] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<string[]>([]); // batch edit selection
+  const [editing, setEditing] = useState<string | null>(null); // photo id whose dust mask is open
+  const [against, setAgainst] = useState<string | null>(null); // photo id compared with its duplicate
   const i = Math.min(at, Math.max(0, items.length - 1));
   const photo = items[i];
 
@@ -30,9 +54,10 @@ export default function Review() {
     if (!photo) return;
     setError(null);
     const rotation = (photo.rotation + by + 360) % 360;
+    touched();
     // optimistic, so a second quick press builds on the first instead of on stale data
-    qc.setQueryData<{items: Photo[]}>(['photos', 'review'], (d) =>
-      d && {items: d.items.map((p) => (p.id === photo.id ? {...p, rotation, orientation_unsure: false} : p))},
+    qc.setQueryData<{items: Photo[]}>(['photos', view], (d) =>
+      d && {items: d.items.map((p) => (p.id === photo.id ? {...p, rotation, orientation_unsure: false, rendered: false} : p))},
     );
     try {
       await api(`/photos/${photo.id}`, 'PATCH', {rotation});
@@ -43,8 +68,44 @@ export default function Review() {
     }
   }
 
+  async function patch(body: {colour?: Colour; dust?: Omit<Dust, 'mask'>}) {
+    if (!photo) return;
+    setError(null);
+    touched();
+    // optimistic, so a checkbox or the slider moves at once (they show the stored settings)
+    qc.setQueryData<{items: Photo[]}>(['photos', view], (d) =>
+      d && {items: d.items.map((p) => (p.id === photo.id ? {...p, ...body, dust: {...p.dust, ...body.dust}, rendered: false} : p))},
+    );
+    try {
+      const saved = await api<Photo>(`/photos/${photo.id}`, 'PATCH', body);
+      qc.setQueryData<{items: Photo[]}>(['photos', view], (d) => d && {items: d.items.map((p) => (p.id === saved.id ? saved : p))});
+    } catch (err) {
+      setError(errorCode(err));
+      await qc.invalidateQueries({queryKey: ['photos']});
+    }
+  }
+
+  /** Ready ✓ (or back to review): the photo leaves this view and the next one shows. Never
+   * waits for a date, place or names. */
+  async function toggleReady() {
+    if (!photo) return;
+    setError(null);
+    try {
+      await api(`/photos/${photo.id}`, 'PATCH', {status: view === 'review' ? 'ready' : 'review'});
+      await qc.invalidateQueries({queryKey: ['photos']});
+    } catch (err) {
+      setError(errorCode(err));
+    }
+  }
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (editing) return; // the dust editor is open: leaving it would drop the edits
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        toggleReady();
+        return;
+      }
       if (e.target instanceof HTMLElement && e.target.matches('input:not([type=range]), textarea, select')) return;
       if (e.target instanceof HTMLInputElement && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return; // the slider owns them
       if (e.key === 'ArrowLeft') setAt(Math.max(0, i - 1));
@@ -57,12 +118,30 @@ export default function Review() {
 
   if (photos.isError) return <p role="alert">{t(errorKey(errorCode(photos.error)))}</p>;
   if (!photos.data) return <p aria-busy="true">{t('app.loading')}</p>;
-  if (!photo) return <p>{t('review.empty')}</p>;
+  const views = (
+    <div className="toolbar" role="group" aria-label={t('review.show')}>
+      {(['review', 'ready'] as const).map((v) => (
+        <button key={v} type="button" className="btn" aria-pressed={view === v} onClick={() => setView(v)}>
+          {t(v === 'review' ? 'review.showReview' : 'review.showReady')}
+        </button>
+      ))}
+    </div>
+  );
+  if (!photo)
+    return (
+      <section>
+        <h1>{t('review.title')}</h1>
+        {views}
+        <p>{t(view === 'review' ? 'review.empty' : 'review.emptyReady')}</p>
+      </section>
+    );
 
   const src = (variant: string) => `/api/photos/${photo.id}/image?variant=${variant}&r=${photo.rotation}`;
+  const comparing = against === photo.id && photo.duplicate_of;
   return (
     <section>
       <h1>{t('review.title')}</h1>
+      {views}
       <div className="toolbar">
         <button type="button" className="btn" onClick={() => rotate(-90)} aria-label={t('review.rotateLeft')}>
           ⟲
@@ -71,20 +150,58 @@ export default function Review() {
           ⟳
         </button>
         {photo.orientation_unsure && <span className="chip">⚠ {t('review.unsure')}</span>}
+        {photo.duplicate_of && photo.duplicate_level && (
+          <DuplicateChip
+            of={photo.duplicate_of}
+            level={photo.duplicate_level}
+            comparing={against === photo.id}
+            onCompare={() => setAgainst(against === photo.id ? null : photo.id)}
+          />
+        )}
         <span className="spacer" />
         <Link href={{pathname: '/split', query: {scan: photo.scan_id}}}>{t('review.editSplit')}</Link>
       </div>
       {error && <p role="alert">{t(errorKey(error))}</p>}
-      <div className="split">
-        <FaceEditor key={photo.id} photoId={photo.id} before={src('original')} after={src('preview')} />
-        <MetadataPanel photos={[photo]} onSaved={() => qc.invalidateQueries({queryKey: ['photos']})} />
+      <div className="review">
+        {editing === photo.id ? (
+          <DustEditor
+            photoId={photo.id}
+            version={`${photo.updated_at}-${photo.rotation}`}
+            image={src('original')}
+            after={`${src('preview')}&v=${photo.updated_at}`}
+            onDone={(saved) => {
+              setEditing(null);
+              if (saved) {
+                touched();
+                qc.invalidateQueries({queryKey: ['photos']});
+              }
+            }}
+          />
+        ) : (
+          <FaceEditor
+            key={photo.id}
+            photoId={photo.id}
+            before={comparing ? `/api/photos/${photo.duplicate_of}/image?variant=preview` : src('original')}
+            beforeLabel={comparing ? t('restore.duplicateSide') : undefined}
+            after={`${src('preview')}&v=${photo.updated_at}`}
+          />
+        )}
+        <aside>
+          {!photo.rendered && <p aria-live="polite">{t('restore.rendering')}</p>}
+          <ColourControls key={photo.id} colour={photo.colour} onChange={(colour) => patch({colour})} />
+          <DustControls dust={photo.dust} editing={editing === photo.id} onChange={(dust) => patch({dust})} onEdit={() => setEditing(photo.id)} />
+          <MetadataPanel photos={[photo]} onSaved={() => qc.invalidateQueries({queryKey: ['photos']})} />
+          <button type="button" className="btn primary" disabled={!!editing} onClick={toggleReady} aria-keyshortcuts="Control+Enter">
+            {t(view === 'review' ? 'review.ready' : 'review.unready')} <small>({t('review.readyKey')})</small>
+          </button>
+        </aside>
       </div>
       <div className="toolbar">
-        <button type="button" className="btn" disabled={i === 0} onClick={() => setAt(i - 1)}>
+        <button type="button" className="btn" disabled={i === 0 || !!editing} onClick={() => setAt(i - 1)}>
           ◀ {t('review.prev')}
         </button>
         <span aria-live="polite">{t('review.position', {n: i + 1, total: items.length})}</span>
-        <button type="button" className="btn" disabled={i === items.length - 1} onClick={() => setAt(i + 1)}>
+        <button type="button" className="btn" disabled={i === items.length - 1 || !!editing} onClick={() => setAt(i + 1)}>
           {t('review.next')} ▶
         </button>
         <span className="spacer" />
@@ -102,7 +219,7 @@ export default function Review() {
                   onChange={(e) => setPicked(e.target.checked ? [...picked, p.id] : picked.filter((x) => x !== p.id))}
                 />
                 {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
-                <img src={`/api/photos/${p.id}/image?variant=preview&r=${p.rotation}`} alt={t('review.pick', {n: n + 1})} />
+                <img src={`/api/photos/${p.id}/image?variant=preview&r=${p.rotation}&v=${p.updated_at}`} alt={t('review.pick', {n: n + 1})} />
               </label>
             </li>
           ))}

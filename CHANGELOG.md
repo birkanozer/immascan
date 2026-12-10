@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v0.8.0] - 2026-12-10
+
+### Added
+
+- Restore (m03): every photo is rendered from its master and stored settings in a job (`render.jpg`, re-made whenever rotation, colour or dust settings change or the photo is re-cut); until then the image is built on request, so exports and previews always match the settings. The Review compare shows the master against the processed photo.
+- Colour restoration with a strength slider and an optional local-contrast (CLAHE on L) switch, on by default only for prints that look faded (channel end points drifted apart with no true black left, or a yellowed paper border); unfaded, toned (sepia, B&W), low-key and high-key prints keep their look unless the user turns it on: per-channel percentile stretch, a paper border made neutral white, per-channel gamma for a strong midtone cast, LAB levels. Statistics come from a ~1 Mpx copy without the paper border and caption. Turned on for an unfaded print the change is mostly contrast (mean ΔE ≈ 5 on the reference prints); toned (sepia) prints come out neutral grey.
+- Dust and scratch removal, opt-in per photo: a detection job draws a mask of isolated grey specks and hairs (texture, edges, coloured detail and the paper border/caption left out), Review shows it over the photo for brushing and approval, and only an approved mask is filled: Telea for specks and hairs, MI-GAN (MIT, sha256-pinned ONNX fetched at image build, not kept in git; `scripts/dev_models.sh` for development, Telea when it is absent) for thicker defects. Nothing outside the mask changes. The mask brush works with mouse, touch or keyboard (arrows, Space, + and −). API: `PATCH /api/photos/{id}` `colour`/`dust`, `GET`/`PUT /api/photos/{id}/dustmask`.
+- Ready: `PATCH /api/photos/{id}` and the batch PATCH take `status: review | ready` (never out of exported, only for a cut photo, never blocked by a missing date, place or names); Review has a "Ready ✓" button (Ctrl+Enter) and a To review / Ready switch, so photos can go to Export from the UI.
+- The dust mask editor has its own before/after slider and hold `\` to see the original.
+- Duplicate warning: pHash + dHash of the oriented render against photos still in ImmaScan and the hashes of exported ones; "duplicate" (pHash ≤ 6 with dHash ≤ 10) or "possible duplicate" (≤ 12) chip in Review, with compare for a photo still here. Never deletes.
+
+### Changed
+
+- Master crops are tiled TIFFs: rendering a rotated 35 Mpx photo needs about 0.4 GB instead of 1.2 GB.
+- New dependency: onnxruntime (MIT).
+- Exports hash the file they send when a photo has no hash yet, so a photo exported before its render finished is still caught as a duplicate later.
+- At start, only photos in review or ready without a render get one queued (not exported ones, not ones whose last render failed).
+
 ## [v0.7.0] - 2026-12-10
 
 ### Added

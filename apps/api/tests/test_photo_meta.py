@@ -82,7 +82,8 @@ def test_rejects_bad_input(app_client: TestClient) -> None:
     assert (
         app_client.patch(url, json={"place": {"name": "x", "lat": 91, "lon": 0}}).status_code == 422
     )
-    assert app_client.patch(url, json={"colour": {}}).status_code == 422  # unknown: not ignored
+    assert app_client.patch(url, json={"sepia": True}).status_code == 422  # unknown: not ignored
+    assert app_client.patch(url, json={"colour": {"gamma": 2}}).status_code == 422
     assert app_client.patch(url, json={"rotation": 45}).status_code == 422
     assert app_client.patch("/api/photos/missing", json={}).json()["detail"] == "photo_not_found"
 
