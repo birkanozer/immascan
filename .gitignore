@@ -16,3 +16,4 @@ node_modules/
 apps/web/.next/
 apps/web/out/
 data/
+.leak-scan-personal.txt

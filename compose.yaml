@@ -9,7 +9,7 @@ services:
     environment:
       IMMASCAN_LOG_LEVEL: info  # debug | info | warning | error
       # IMMASCAN_PORT: "8470"  # also change the right side of `ports`
-      # IMMASCAN_TRUSTED_PROXIES: "172.18.0.1"  # reverse proxy IPs whose X-Forwarded-Proto is trusted (Secure cookie)
+      # IMMASCAN_TRUSTED_PROXIES: "172.18.0.1"  # reverse proxy IPs whose X-Forwarded-Proto is trusted (Secure cookie)  # leak-scan: allow
     # Linux with scanner discovery (mDNS) and optional USB: drop `ports`, then
     # network_mode: host
     # devices: ["/dev/bus/usb:/dev/bus/usb"]  # only if you scan over USB; never `privileged`

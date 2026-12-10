@@ -52,7 +52,7 @@ services:
     user: "1000:1000"
     environment:
       IMMASCAN_LOG_LEVEL: debug
-      IMMASCAN_TRUSTED_PROXIES: "172.18.0.1"   # reverse proxy IPs whose X-Forwarded-Proto is trusted
+      IMMASCAN_TRUSTED_PROXIES: "172.18.0.1"   # reverse proxy IPs whose X-Forwarded-Proto is trusted  # leak-scan: allow
     mem_limit: 1g                              # Raspberry Pi
     # network_mode: host                       # scanner discovery (mDNS) on Linux, together with:
     # ports: !reset []

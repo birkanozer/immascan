@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v0.2.2] - 2026-12-10
+
+### Added
+
+- `scripts/leak_scan.py` leak guard in the gate: secrets, e-mail addresses, home paths, LAN addresses and the personal lists (`~/.claude/leak-strings.txt`, git-ignored `.leak-scan-personal.txt`) over the working tree, or with `--range A..B` over the lines a push adds.
+- Brand kit wired into the app: favicon, Apple touch icon and PWA manifest, the lockup in the header, brand indigo as the PrimeReact primary colour; logo and tagline in the README.
+
 ## [v0.2.1] - 2026-12-10
 
 ### Added

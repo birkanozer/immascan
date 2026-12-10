@@ -30,7 +30,7 @@ Epson pages (support.epson.net) and the AUR returned 403 / bot-wall to automated
 From the upstream airscan.conf:
 ```
 [devices]
-"Kyocera MFP Scanner" = http://192.168.1.102:9095/eSCL      ; eSCL (default protocol)
+"Kyocera MFP Scanner" = http://192.168.1.102:9095/eSCL      ; eSCL (default protocol)  leak-scan: allow
 name2 = url2, protocol          ; protocol can be escl or wsd
 name2 = disable
 [options]

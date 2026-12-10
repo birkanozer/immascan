@@ -42,7 +42,8 @@ export default function AppLayout({children}: {children: React.ReactNode}) {
   return (
     <>
       <header>
-        <strong>{t('app.name')}</strong>
+        {/* eslint-disable-next-line @next/next/no-img-element -- static SVG, nothing to optimize */}
+        <img src="/lockup-on-light.svg" alt={t('app.name')} height={32} />
         <nav aria-label={t('nav.label')}>
           {sections.map((s) => (
             <Link key={s} href={`/${s}`} aria-current={pathname.startsWith(`/${s}`) ? 'page' : undefined}>

@@ -6,6 +6,7 @@ Self-hosted, container-only web app for digitizing old printed photos: scan seve
 
 - Secrets never in git, never logged. Export-target secrets are encrypted at rest with `/data/secret.key` and are write-only in the API; pre-provisioned secrets come via `*_FILE`.
 - Never push, merge or commit to `main` unless asked; `main` is the released version.
+- Public repo: every push runs gitleaks and `scripts/leak_scan.py --range origin/<branch>..HEAD` first; a hit stops the push (`leak-scan: allow` only for documented examples).
 - Public repo: no real personal photos, faces or names in git (fixtures, docs, screenshots). Images only with a source + licence line in the folder's `SOURCES.md`; the gate enforces it.
 - Licence is PolyForm Noncommercial 1.0.0 (GPL-incompatible): GPL tools (exiftool, scanimage) only via subprocess, never link or copy GPL code. Ship only permissive models in the image; non-commercial weights (InsightFace) only via the model runner's user download.
 - Never destroy a raw scan before its master crops exist; never mark an export done before the target confirms. Cleanup keeps people, face samples, embeddings and export hashes.
@@ -29,7 +30,7 @@ Self-hosted, container-only web app for digitizing old printed photos: scan seve
 
 Feature work follows the global **`feature-workflow`** skill (`~/.claude/skills/`). Keys it reads:
 
-- gate: uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest -q && (cd apps/web && bun run lint && bun run typecheck && bun test) && uv run python scripts/check_fixtures.py
+- gate: uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest -q && (cd apps/web && bun run lint && bun run typecheck && bun test) && uv run python scripts/check_fixtures.py && uv run python scripts/leak_scan.py
 - version-files: none
 - plan-naming: stamped             # plans/<STAMP>_<slug>/, STAMP = date -u +%Y%m%d_%H%M at creation
 - plans-after-ship: archive        # move the folder unchanged to plans/archive/

@@ -1,4 +1,8 @@
+<p align="center"><img src="docs/brand/logo/lockup-on-light.svg" alt="ImmaScan" height="64"></p>
+
 # ImmaScan
+
+*Out of the shoebox, into the light.*
 
 Self-hosted helper for digitizing old photos. Put several prints on a flatbed scanner, scan once, and ImmaScan splits them into separate photos, straightens and orients them, restores faded colour and dust, lets you add date, place and people (with local face recognition), writes it all into EXIF/XMP and exports to a folder, SMB, FTP/SFTP or Immich. Everything runs locally in a container on Linux, Raspberry Pi or macOS.
 

@@ -39,7 +39,6 @@
 
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
-- [ ] Use the brand kit in the app: web favicon, header logo and PWA icons from `docs/brand/logo/`, theme colours from `docs/brand/tokens/colors.css`; README logo + GitHub social preview (`docs/brand/social/github-social-1280x640.png`, set by hand in repo settings) (patch)
 - [ ] Leak guard in the gate for the public repo (gitleaks + personal string lists, oafe `tools/leak_scan.py` pattern) (patch)
 
 ## Later

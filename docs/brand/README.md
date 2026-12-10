@@ -14,3 +14,6 @@ Everything needed to present ImmaScan consistently, by hand or with AI tools.
 
 Quick start with an AI tool: paste Block A (or B) from `ai-brief.md`, attach `brand.json`, then use a prompt template.
 Regenerate images: `scripts/brand_assets.py` (see its docstring). All assets are original work under the repository licence.
+
+GitHub social preview (manual, not in git): repo Settings > General > Social preview > Edit > upload `social/github-social-1280x640.png`.
+The web app serves copies of the favicon, icons and header lockup from `apps/web/public/`; re-copy them there after regenerating.
