@@ -21,3 +21,4 @@ data/
 *.swp
 
 test-results/
+models/orientation/images.csv

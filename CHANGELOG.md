@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.1.0] - 2026-12-10
+
+### Added
+
+- Orientation model (m09): our own photo orientation classifier (`orientation-v1.onnx`, MobileNetV3-Small fine-tuned on 50,985 CC BY 2.0 Open Images photos with a simulated old-print look; model card and per-image attribution in `models/orientation/`, training code in `tools/orientation/`, dev only). It orients photos without clear faces: the four quarter turns are averaged, and below p 0.9 the photo is "orientation unsure"; clear faces still decide, and a confident classifier at odds with them marks the photo unsure. Held-out: 90.2 % top-1 (88.4 % with the old-print look), short of the 95 % target; about 0.5 % of photos get a confident wrong turn and about a third are flagged unsure (`reports/20261210_1405_orientation-model/`). sha256-pinned; fetched at image build and by `scripts/dev_models.sh` from the `orientation-v1` release asset, skipped while that is unpublished (faces only then).
+
+### Changed
+
+- `IMMASCAN_WEIGHTS_DIR`, when set, is the only place weights are looked up (the dev cache is used only when it is unset).
+
 ## [v1.0.0] - 2026-12-10
 
 ### Added

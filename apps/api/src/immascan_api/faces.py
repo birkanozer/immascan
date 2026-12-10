@@ -107,7 +107,7 @@ TEMPLATE = np.array(
 
 
 def sface_path() -> Path | None:
-    """Where the SFace weights are: `IMMASCAN_WEIGHTS_DIR` (the image), then the dev cache that
+    """Where the SFace weights are: `IMMASCAN_WEIGHTS_DIR` (the image), else the dev cache that
     scripts/dev_models.sh fills. None when absent: boxes are still found, vectors are not made."""
     return imaging.weights_file(SFACE_FILE)
 

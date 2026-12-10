@@ -309,10 +309,10 @@ def _fit(pts: NDArray[np.float32]) -> Rect:
 
 
 def weights_file(name: str) -> Path | None:
-    """A weights file kept out of the repo: `IMMASCAN_WEIGHTS_DIR` (the image), then the dev
-    cache that scripts/dev_models.sh fills. None when absent."""
-    dirs = [os.environ.get("IMMASCAN_WEIGHTS_DIR"), str(Path.home() / ".cache/immascan/models")]
-    return next((p for d in dirs if d and (p := Path(d) / name).is_file()), None)
+    """A weights file kept out of the repo: in `IMMASCAN_WEIGHTS_DIR` when set (the image), else
+    in the dev cache that scripts/dev_models.sh fills. None when absent."""
+    folder = os.environ.get("IMMASCAN_WEIGHTS_DIR") or Path.home() / ".cache/immascan/models"
+    return p if (p := Path(folder) / name).is_file() else None
 
 
 YUNET = Path(__file__).parent / "weights" / "face_detection_yunet_2026may.onnx"
@@ -340,10 +340,48 @@ def yunet_faces(bgr: NDArray[np.uint8]) -> list[float]:
     return [float(f[-1]) for f in yunet_rows(bgr)]
 
 
-def orient(bgr: NDArray[np.uint8], faces: Faces = yunet_faces) -> tuple[int, bool]:
-    """(rotation clockwise to show the photo upright, unsure). Vote over the 4 rotations by the
-    summed face confidence: the face count matters more than size, since YuNet still fires on
-    one large upside-down face. No faces, or no clear winner, means unsure (rotation 0 if none)."""
+ORIENT_MODEL = "orientation-v1.onnx"  # ours, tools/orientation; models/orientation/MODEL_CARD.md
+ORIENT_MODEL_SHA256 = "89991849c486286ae058c116bd169419bbca7acca78d997e7f71d1ba2bffc5af"
+# below this top probability the classifier's answer is "unsure". 0.9, not the plan's 0.8: the
+# model is short of its 95 % target (90 % held-out), and at 0.9 a confident wrong turn is ~0.5 %
+# of photos (2.3 % at 0.8, single pass), for ~30 % unsure (reports/*_orientation-model)
+ORIENT_SURE = 0.9
+Classify = Callable[[NDArray[np.uint8]], NDArray[np.float32] | None]  # BGR -> P(0/90/180/270)
+
+
+@cache
+def _orient_session(path: Path) -> Any:
+    """None when the file does not match its pin: orientation then falls back to faces only."""
+    if hashlib.sha256(path.read_bytes()).hexdigest() != ORIENT_MODEL_SHA256:
+        return None
+    import onnxruntime as ort  # only when needed: ~40 MB the API process need not hold
+
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 2  # Pi: leave cores to the rest
+    return ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
+
+
+def orientation_probs(bgr: NDArray[np.uint8]) -> NDArray[np.float32] | None:
+    """The classifier's probability for each rotation (index k = turn 90k° clockwise to show it
+    upright), None without its weights. Input as trained: squashed to 224 px, RGB. Averaged over
+    the photo's 4 quarter turns (+1.5 points held-out, confident errors more than halved)."""
+    path = weights_file(ORIENT_MODEL)
+    if path is None or (session := _orient_session(path)) is None:
+        return None
+    rgb = cv2.resize(bgr, (224, 224), interpolation=cv2.INTER_AREA)[..., ::-1]
+    turns = np.stack([np.rot90(rgb, j) for j in range(4)])  # j more turns: class k reads k + j
+    p = np.asarray(session.run(None, {"image": turns})[0], np.float32)
+    return np.mean([np.roll(p[j], -j) for j in range(4)], axis=0, dtype=np.float32)
+
+
+def orient(
+    bgr: NDArray[np.uint8], faces: Faces = yunet_faces, classify: Classify | None = None
+) -> tuple[int, bool]:
+    """(rotation clockwise to show the photo upright, unsure). Run on the cut, which is already
+    deskewed. Clear faces decide: vote over the 4 rotations by the summed face confidence (the
+    face count matters more than size, since YuNet still fires on one large upside-down face).
+    Otherwise the classifier decides; unsure when it is below ORIENT_SURE, or confident and at
+    odds with the faces. Without faces or the classifier: rotation 0, unsure."""
     scale = ORIENT_LONG_SIDE / max(bgr.shape[:2])
     small = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     scores = {
@@ -351,4 +389,11 @@ def orient(bgr: NDArray[np.uint8], faces: Faces = yunet_faces) -> tuple[int, boo
     }
     best, second = sorted(scores.values(), reverse=True)[:2]
     rotation = max(scores, key=scores.__getitem__) if best else 0
-    return rotation, best < 1.5 * second or best == 0
+    faces_unsure = best < 1.5 * second or best == 0
+    probs = (classify or orientation_probs)(np.ascontiguousarray(small))
+    if probs is None:
+        return rotation, faces_unsure
+    guess, sure = 90 * int(probs.argmax()), float(probs.max()) >= ORIENT_SURE
+    if faces_unsure:
+        return guess, not sure
+    return rotation, sure and guess != rotation

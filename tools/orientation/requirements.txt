@@ -1,0 +1,12 @@
+# Dev-only training env for the orientation model, never in the api package or the image:
+#   uv venv tools/orientation/.venv --python 3.14
+#   uv pip install --python tools/orientation/.venv -r tools/orientation/requirements.txt --index-strategy unsafe-best-match
+# CUDA 13.2 wheels (NVIDIA driver >= 595). Licences: torch/torchvision/numpy BSD-3, onnx and
+# opencv Apache-2.0, onnxruntime MIT.
+--extra-index-url https://download.pytorch.org/whl/cu132
+torch==2.15.0+cu132
+torchvision==0.29.2+cu132
+onnx==1.23.2
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+numpy==2.5.5

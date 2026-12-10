@@ -8,6 +8,7 @@ import immascan_api.db
 import pytest
 import pyvips
 from fastapi.testclient import TestClient
+from immascan_api import imaging
 from immascan_api.main import create_app
 from sqlalchemy import URL, create_engine
 
@@ -33,6 +34,22 @@ def data_dir(
     monkeypatch.setattr(immascan_api.db, "create_engine", guarded)
     monkeypatch.setenv("IMMASCAN_DATA", str(tmp_path / "data"))
     return tmp_path / "data"
+
+
+@pytest.fixture(autouse=True)
+def no_orientation_model(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Results on synthetic prints must not depend on whether this host has the orientation
+    model: tests see the other weights only (a test that wants it points the dir back)."""
+    real = imaging.weights_file(imaging.ORIENT_MODEL)
+    if real is None:
+        return
+    weights = tmp_path_factory.mktemp("weights")
+    for f in real.parent.iterdir():
+        if f.name != imaging.ORIENT_MODEL:
+            (weights / f.name).symlink_to(f)
+    monkeypatch.setenv("IMMASCAN_WEIGHTS_DIR", str(weights))
 
 
 def write_jpeg(path: Path) -> None:

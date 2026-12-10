@@ -1,15 +1,18 @@
 import hashlib
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 import pyvips
 from fastapi.testclient import TestClient
-from immascan_api import exports, imaging
+from immascan_api import exports, imaging, restore, split
 from immascan_api.models import Photo
 from numpy.typing import NDArray
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
+from synthetic import Print
+from test_faces import FIXTURE
 from test_split import THREE, add_scan, photos, run_job, wait_job
 
 
@@ -25,18 +28,91 @@ def marked(k: int) -> NDArray[np.uint8]:
     return np.ascontiguousarray(np.rot90(img, -k))  # scanned turned k * 90° clockwise
 
 
+def no_model(_: NDArray[np.uint8]) -> None:
+    return None
+
+
+def classifier(rotation: int, p: float) -> imaging.Classify:
+    probs = np.full(4, (1 - p) / 3, np.float32)
+    probs[rotation // 90] = p
+    return lambda _: probs
+
+
 @pytest.mark.parametrize(("k", "rotation"), [(0, 0), (1, 270), (2, 180), (3, 90)])
 def test_orient_votes_for_the_upright_rotation(k: int, rotation: int) -> None:
-    assert imaging.orient(marked(k), upright_face) == (rotation, False)
+    assert imaging.orient(marked(k), upright_face, no_model) == (rotation, False)
 
 
 def test_orient_without_faces_is_unsure() -> None:
-    assert imaging.orient(marked(0), lambda _: []) == (0, True)
+    assert imaging.orient(marked(0), lambda _: [], no_model) == (0, True)
 
 
 def test_orient_without_a_clear_winner_is_unsure() -> None:
-    _, unsure = imaging.orient(marked(0), lambda img: [0.9] if img.shape[0] < img.shape[1] else [])
+    two = lambda img: [0.9] if img.shape[0] < img.shape[1] else []  # noqa: E731
+    _, unsure = imaging.orient(marked(0), two, no_model)
     assert unsure  # 0° and 180° tie
+
+
+def test_without_clear_faces_the_classifier_decides() -> None:
+    assert imaging.orient(marked(0), lambda _: [], classifier(270, 0.95)) == (270, False)
+    assert imaging.orient(marked(0), lambda _: [], classifier(90, 0.6)) == (90, True)
+
+
+def test_clear_faces_beat_the_classifier() -> None:
+    assert imaging.orient(marked(1), upright_face, classifier(270, 0.95)) == (270, False)
+    assert imaging.orient(marked(1), upright_face, classifier(270, 0.5)) == (270, False)
+    # a confident classifier at odds with the faces: keep the faces' answer, ask the user
+    assert imaging.orient(marked(1), upright_face, classifier(90, 0.95)) == (270, True)
+
+
+ORIENT_MODEL = imaging.weights_file(imaging.ORIENT_MODEL)  # before the conftest hides it
+needs_orient_model = pytest.mark.skipif(
+    ORIENT_MODEL is None, reason="orientation model missing: run scripts/dev_models.sh"
+)
+
+
+@needs_orient_model
+@pytest.mark.parametrize("k", range(4))
+def test_orientation_model_finds_each_turn(k: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert ORIENT_MODEL is not None
+    monkeypatch.setenv("IMMASCAN_WEIGHTS_DIR", str(ORIENT_MODEL.parent))
+    upright = cv2.imread(str(FIXTURE))
+    turned = np.ascontiguousarray(np.rot90(upright, k))  # k quarter turns counter-clockwise
+    probs = imaging.orientation_probs(turned)
+    assert probs is not None, "orientation model does not match its pinned sha256"
+    assert int(probs.argmax()) * 90 == 90 * k  # turn it back clockwise by the same amount
+    assert imaging.orient(turned, lambda _: []) == (90 * k, False)
+
+
+def test_tilted_upside_down_print_ends_upright_and_straight(
+    app_client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deskew first (the fine angle, from the cut), then the quarter turn: a print lying 4°
+    off and upside down comes out with its dark sky on top and its horizon level."""
+
+    def dark_top(bgr: NDArray[np.uint8]) -> NDArray[np.float32]:  # stand-in for the model
+        tops = [np.rot90(bgr, -k)[: bgr.shape[0] // 5].mean() for k in range(4)]
+        probs = np.zeros(4, np.float32)
+        probs[int(np.argmin(tops))] = 1
+        return probs
+
+    monkeypatch.setattr(imaging, "orientation_probs", dark_top)
+    print_ = Print(900, 1100, 1000, 700, angle=184, sky=40, seed=3)
+    scan_id = add_scan(app_client, data_dir, [print_])
+    split.scan_split({"scan_id": scan_id})  # in this process, so the stand-in is used
+    (photo,) = photos(app_client, scan_id)
+    assert (photo.rotation, photo.orientation_unsure) == (180, False)
+    assert abs(photo.deskew_deg - 4) < 0.3  # angle in the rect frame: 184° = 4° + a half turn
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        shown = restore.process(data_dir, s.get_one(Photo, photo.id)).numpy()[..., :3]
+    h, w = shown.shape[:2]
+    grey = shown.mean(2)
+    inner = grey[40 : h - 40, 40 : w - 40]  # inside the white border
+    assert inner[: inner.shape[0] // 3].mean() < 60 < inner[-inner.shape[0] // 3 :].mean()
+    # the sky's lower edge is level: the same row across the picture, not a 4° (~60 px) slope;
+    # most columns, since a dark shape just below the sky lengthens a few
+    edge = np.array([np.argmax(inner[:, x] > 90) for x in range(50, inner.shape[1] - 50, 25)])
+    assert (abs(edge - np.median(edge)) <= 2).mean() > 0.6, edge
 
 
 def test_yunet_weights_match_the_pin_and_load() -> None:

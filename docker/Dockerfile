@@ -21,16 +21,18 @@ COPY apps/api/src apps/api/src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable --package immascan-api
 
-# SFace (Apache-2.0, OpenCV Zoo) and MI-GAN (MIT) are fetched here and not kept in the repo. The
+# SFace (Apache-2.0, OpenCV Zoo), MI-GAN (MIT) and our orientation classifier (a release asset of
+# this repo, models/orientation/MODEL_CARD.md) are fetched here and not kept in the repo. The
 # sha256 values below are plain on purpose: they pin the files (also in weights/SOURCES.md and
-# scripts/dev_models.sh), and the API checks the weights' hash again at run time. Both licences
-# ask for their text to travel with the weights, so it is fetched from the same commit.
+# scripts/dev_models.sh), and the API checks the weights' hash again at run time. SFace's and
+# MI-GAN's licences ask for their text to travel with the weights: fetched from the same commit.
 FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58 AS weights
 RUN mkdir /weights && python - <<'EOF'
-import hashlib, urllib.request
+import hashlib, urllib.error, urllib.request
 sface = "https://github.com/opencv/opencv_zoo/raw/26cc381e/models/face_recognition_sface/"
 migan = "https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/"
 migan_repo = "https://github.com/Picsart-AI-Research/MI-GAN/raw/2b793c5ece43f4253e32d4afc257120a5deed6f5/"
+ours = "https://github.com/birkanozer/immascan/releases/download/orientation-v1/"
 files = [  # (url, name here, sha256)
     (sface + "face_recognition_sface_2021dec.onnx", "face_recognition_sface_2021dec.onnx",
      "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"),
@@ -40,9 +42,19 @@ files = [  # (url, name here, sha256)
      "6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b"),
     (migan_repo + "LICENSE-WEIGHTS", "migan_pipeline_v2.LICENSE",
      "674e33456b8d03693b84ab305aa7372d93c91e68b234651b0adad106d518e6eb"),
+    (ours + "orientation-v1.onnx", "orientation-v1.onnx",
+     "89991849c486286ae058c116bd169419bbca7acca78d997e7f71d1ba2bffc5af"),
 ]
 for url, name, sha in files:
-    data = urllib.request.urlopen(url, timeout=300).read()
+    try:
+        data = urllib.request.urlopen(url, timeout=300).read()
+    except urllib.error.HTTPError as e:
+        # shortcut: the orientation model is skipped until its release asset is published (the
+        # API then orients by faces only), drop this once it is
+        if e.code == 404 and url.startswith(ours):
+            print("not published yet, skipped:", name)
+            continue
+        raise
     assert hashlib.sha256(data).hexdigest() == sha, f"sha256 mismatch: {name}"
     open("/weights/" + name, "wb").write(data)
 EOF

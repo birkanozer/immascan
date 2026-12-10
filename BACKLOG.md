@@ -5,9 +5,6 @@
 
 ## Milestones
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
-### m09-orientation-model — orientation classifier trained on CC-BY data (replaces the face vote as primary signal) · status: planned
-- [ ] t01 dataset (CC-BY images, licence list), training script, small ONNX model
-- [ ] t02 integrate with the face vote; accuracy report
 ### m10-near-duplicates — embedding-based near-duplicate detection (DINOv2 / SigLIP2) · status: planned
 - [ ] t01 embedding model (licence check), cosine search, thresholds on real rescans
 ### m11-worker-container — separate worker container for faces and image processing · status: planned
@@ -30,7 +27,7 @@
 - [ ] t03 move unfinished photos (one or many) between albums; finished photos stay; processing is not re-run
 - [ ] t04 gallery page: finished photos only, saved version only, large view, "back to edit" under each
 - [ ] t05 face auto-tagging above a confidence bar (default: the current "likely" bar, adjustable in Settings); shown as auto, one click to confirm or change; unconfirmed auto tags are not recognition samples
-- [ ] t06 desktop visual pass (1440x900, EN and TR, every screen) if not shipped earlier as v1.0.1
+- [ ] t06 desktop visual pass (1440x900, EN and TR, every screen) if not shipped earlier as a patch
 
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
