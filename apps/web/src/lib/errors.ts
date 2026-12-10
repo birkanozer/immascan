@@ -76,6 +76,9 @@ export const knownErrors = [
   'photo_exported',
   'photo_not_cut',
   'dustmask_not_found',
+  'job_not_retryable',
+  'worker_crashed',
+  'unknown_kind',
 ] as const;
 
 /** Message key for an error code; unknown codes get the generic message, never raw server text. */

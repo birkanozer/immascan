@@ -14,8 +14,9 @@ import pytest
 from fastapi.testclient import TestClient
 from immascan_api import escl, jobs, outbound, sane, scans
 from immascan_api.jobs import JobError
-from immascan_api.models import Scanner
+from immascan_api.models import Job, Scan, Scanner
 from PIL import Image
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 BASE = "https://scanner.test/eSCL"
@@ -586,7 +587,12 @@ def test_scan_job_end_to_end_with_mocked_device(
     assert (bad.status_code, bad.json()["detail"]) == (422, "invalid_scan_options")
     r = app_client.post("/api/scans", json={"scanner_id": sid, "dpi": 300, "mode": "color"})
     assert r.status_code == 202 and r.json()["kind"] == "scan"
-    assert r.json()["payload"] == {"scanner_id": sid, "dpi": 300, "mode": "color"}
+    assert r.json()["payload"] == {
+        "scanner_id": sid,
+        "dpi": 300,
+        "mode": "color",
+        "auto_colour": None,
+    }
 
     scans.scan_job(r.json()["payload"])
     items = app_client.get("/api/scans").json()["items"]
@@ -651,3 +657,28 @@ def test_scan_job_runs_through_the_dispatcher_and_fails_with_a_code(  # error is
             break
         time.sleep(0.05)
     assert body["error"] == "scanner_not_found"
+
+
+def test_scan_runs_on_its_own_and_carries_the_colour_choice(
+    app_client: TestClient, mock_escl: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Leaving the page (or logging out) does not touch a running scan: the job is a row the
+    dispatcher works through, nothing polls it; and the Scan page's choice reaches the scan."""
+    mock_escl(Device())
+    sid = add_escl(app_client).json()["id"]
+    monkeypatch.setitem(jobs.HANDLERS, "scan", jobs.noop)  # the real handler runs below, inline
+    job = app_client.post(
+        "/api/scans", json={"scanner_id": sid, "dpi": 300, "mode": "color", "auto_colour": True}
+    ).json()
+    assert app_client.post("/api/logout").status_code == 204  # the client is gone
+    engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    for _ in range(800):
+        with Session(engine) as s:
+            if (row := s.get(Job, job["id"])) is not None and row.status == "done":
+                break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("the scan job did not finish without a client")
+    scans.scan_job(job["payload"])
+    with Session(engine) as s:
+        assert s.scalars(select(Scan.auto_colour)).one() is True

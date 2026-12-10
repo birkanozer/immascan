@@ -46,7 +46,7 @@ export function FacePanel({faces, people, selected, onSelect, label, error, draw
   const nameOf = (id: string) => people.find((p) => p.id === id)?.name ?? '';
 
   return (
-    <aside className="face-panel" aria-label={t('title')}>
+    <aside className="face-panel panel" aria-label={t('title')}>
       <h2>{t('title')}</h2>
       <div className="toolbar">
         <button type="button" className="btn" onClick={onAdd}>

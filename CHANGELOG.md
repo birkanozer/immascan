@@ -2,6 +2,49 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.0.0] - 2026-12-10
+
+### Added
+
+- Release polish (m07): batch "mark ready" / "back to review" for the photos ticked in the Review batch panel.
+- Dark mode, following the system setting: PrimeReact's dark theme under a media query, brand night, lavender, teal and carnelian, the dark lockup in the header.
+- Jobs screen (it was still a placeholder): newest jobs with kind, status, time, the translated reason of a failed one and a Retry button; `worker_crashed` and `unknown_kind` have messages.
+- End-to-end tests outside the gate (`bun run e2e` in `apps/web`, Playwright with system Chrome): the whole flow on a synthetic page (setup, import, split, review, ready, folder export, then a real exiftool read-back) and an axe (WCAG 2 A/AA) pass over every screen in the light and the dark scheme.
+- `scripts/smoke.py IMAGE [platform]`: starts a built image read-only with its hardening flags and drives health, setup, import, split, ready and a folder export through the API. Run on the amd64 image and on the arm64 image under qemu.
+- User guide (`docs/user-guide.md`: scanning tips with a dark sheet and 600 dpi, the whole workflow, troubleshooting); README with screenshots (synthetic page, public-domain portraits, sources in `docs/screenshots/SOURCES.md`), models table, privacy note (GDPR and KVKK) and a quick start from the published image.
+- New development dependencies in `apps/web`: `@playwright/test` (Apache-2.0) and `@axe-core/playwright` (Apache-2.0, pulls axe-core, MPL-2.0); neither is shipped in the image.
+
+- Colour correction is optional: Settings has "Correct faded photos automatically" (default off, so originals are kept) and the Scan page can override it for one scan or import (`scans.auto_colour`, migration 0003; `PUT /api/settings/auto_colour`, `auto_colour` on `POST /api/scans` and `POST /api/imports`). The per-photo switch in Review stays; the earlier default ("on when the print looks faded") now applies only when the setting or the scan choice is on.
+- Review has an Advanced colour section (collapsed): black and white point, neutral balance, red/green/blue gamma, LAB lightness levels and the local-contrast clip limit, each starting at the value worked out for the photo (`GET /api/photos/{id}/colour/auto`), overridable, with "Auto" per step and "Reset to automatic". Stored in the photo's colour JSON (`advanced`, validated ranges, unknown fields refused) and rendered by the job as before.
+- Header indicator on every page: how many jobs are running (a scan keeps running server-side whenever you move around) with a link to Jobs; the Scan page shows a running scan or import again when you return.
+- Maps: choose a country for an offline region (Natural Earth boxes, public domain, `apps/web/src/gazetteer`), besides drawing or typing coordinates; the Places text says packs exist for any country. A first-time note on the map picker says that online tiles come from OpenFreeMap, with a link to switch them off.
+
+- Online place search: Settings, Places has the checkbox "Use online place search (Nominatim)" (off by default; offline GeoNames stays the default path) and the server address is prefilled with the public Nominatim server and editable (`/api/geo/config` now holds `nominatim_url` and `nominatim_enabled`; an install that had saved a URL keeps it and counts as enabled). The public server's policy is respected as before and stated next to the checkbox: an identifying `ImmaScan/<version>` user agent without personal data, one request per second, searches only on Enter or the button, never while typing.
+
+### Changed
+
+- `GET /api/scans/{id}/rects` also returns `busy` (a split or crop job is still waiting or running); the Split screen refreshes itself and disables its actions until it ends. Before, a scan opened right after its import showed "No photos found" and never updated.
+- Button colours meet WCAG AA contrast in the light theme (brand indigo for PrimeReact buttons, darker red for danger).
+- Both compose files mount `./export` at `/export`, which "Folder" export targets need (the read-only container had no writable export folder); the install guide creates it.
+
+- `compose.dev.yaml` for local development servers (builds both images from the working tree, project `immascan-dev`, port 8480, same hardening as production, model runner included); `deploy/compose.yaml` is unchanged.
+- Settings, Models: the Runner URL field explains what to type (`http://model-insightface:8471` with the compose example); a compose service name on the docker network is covered by a test.
+- Maps: choosing a country also names the offline region (country name in the UI language) unless you typed a name yourself since the last pick.
+
+### Upgrading
+
+- Folder export targets need `./export` (mounted at `/export`). The updater now creates it; if Docker created it as root, run `mkdir -p export && sudo chown 10001:10001 export` (or your `user:` uid).
+
+### Fixed
+
+- Offline map regions: the size estimate and the download failed on the real Protomaps planet build with `archive_too_large`: the header's `leaf_directory_length` is all leaf directories together (~350 MB there), not one blob, and was compared with the 16 MiB cap meant for a single one. Only the root and metadata lengths are checked up front now; every leaf read stays capped (16 MiB stored, 64 MiB inflated) and one extract reads at most 1 GiB of directories. Checked against the 20261209 planet build: Türkiye at zoom 12 is estimated at 27,012 tiles, about 230 MB; a Bursa-sized region at zoom 10 downloaded in 15 s (14 tiles, 1.1 MB).
+- Settings, Maps: "Use visible area" did nothing until the map had been moved (the area was only reported on `moveend`), and a zoomed-out view gave longitudes past ±180 that the API refuses; the area is reported when the map loads and clamped to what the API accepts.
+- The image had no favicon, app icon, manifest or header logos: `.dockerignore` left `apps/web/public` out of the build context. It is included now, and `scripts/smoke.py` fails if any of those files is not served.
+- A render job could overwrite a rotation made while it was finishing (it now takes the write lock before its last check).
+- Jobs: Retry is refused for split and crop jobs (`job_not_retryable`) and hidden for them: replaying an old one would re-cut the scan from stale boxes and drop the photos made since. Unexpected job failures are logged with kind and id.
+- A scan's split job is queued together with its row, so the Split page never sees a scan with neither boxes nor a job; box edits are ignored while a split runs; the Review batch selection is cleared when the view changes.
+- The in-process SFTP server used by the export tests no longer raises an unhandled thread exception when a client only pins the host key.
+
 ## [v0.8.0] - 2026-12-10
 
 ### Added

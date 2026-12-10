@@ -104,6 +104,8 @@ def apply_rects(s: Session, data: Path, scan: Scan, rects: list[dict[str, Any]])
             new = photo is None
             if photo is None:
                 photo = Photo(scan_id=scan.id, index=index, rect=rect, master_path="")
+                if (colour := restore.default_colour(s, scan)) is not None:
+                    photo.colour = colour  # (None stays unset: SQL NULL, the render decides)
                 s.add(photo)
                 s.flush()  # assigns the id
             else:
@@ -164,16 +166,23 @@ def _scan(db: Session, scan_id: str) -> Scan:
     return scan
 
 
+def _busy(db: Session, scan_id: str) -> bool:
+    """A split or crop job is waiting or running for the scan."""
+    return (
+        db.scalar(
+            select(Job.id).where(
+                Job.kind.in_(("scan_split", "scan_crop")),
+                Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
+                Job.payload["scan_id"].as_string() == scan_id,
+            )
+        )
+        is not None
+    )
+
+
 def _enqueue(db: Session, kind: str, payload: dict[str, Any]) -> jobs.JobOut:
     # two jobs on one scan would race on its photo rows and files (IMMASCAN_WORKERS > 1)
-    busy = db.scalar(
-        select(Job.id).where(
-            Job.kind.in_(("scan_split", "scan_crop")),
-            Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
-            Job.payload["scan_id"].as_string() == payload["scan_id"],
-        )
-    )
-    if busy:
+    if _busy(db, payload["scan_id"]):
         raise HTTPException(409, "scan_busy")
     job = Job(kind=kind, payload=payload)
     db.add(job)
@@ -205,6 +214,7 @@ class RectsOut(BaseModel):
     width: int
     height: int
     rects: list[RectOut]
+    busy: bool  # the boxes are about to change: a split or crop job has not finished
 
 
 @router.get("/{scan_id}/rects")
@@ -215,6 +225,7 @@ def get_rects(scan_id: str, db: Db) -> RectsOut:
         width=scan.width,
         height=scan.height,
         rects=[RectOut(id=p.id, **p.rect) for p in photos],
+        busy=_busy(db, scan.id),
     )
 
 

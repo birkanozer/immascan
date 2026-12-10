@@ -45,6 +45,9 @@ GAP = 64 << 10  # tiles closer than this share one range request
 SPAN = 8 << 20  # and one request never reads more than this (a tile entry is capped to it too)
 MAX_DIR = 16 << 20  # root, leaf directory and metadata blobs of a remote archive, as stored
 MAX_INFLATED = 64 << 20  # and as decompressed (a gzip bomb stays below this)
+MAX_DIRS_TOTAL = (
+    1 << 30
+)  # all directory bytes one extract may read (the planet has ~350 MB of leaves)
 OUTBOUND = outbound.Codes("tile_source_invalid", "tile_source_unreachable", "tile_source_invalid")
 MAX_LAT = 85.0511
 
@@ -133,10 +136,15 @@ def wanted_ids(bbox: list[float], minzoom: int, maxzoom: int) -> list[int]:
 def select(get: GetBytes, header: Any, ids: list[int]) -> list[Entry]:
     """The source's tile entries for `ids` (sorted), one per id that exists in the archive."""
     out: list[Entry] = []
+    read = 0
 
     def walk(offset: int, length: int, depth: int) -> None:
+        nonlocal read
+        read += length
         if depth > 3:
             raise ValueError("bad_archive")
+        if read > MAX_DIRS_TOTAL:
+            raise ValueError("archive_too_large")
         raw = get(offset, length)
         gunzip(raw)  # the library inflates without a limit: check the size first
         try:
@@ -163,10 +171,9 @@ def select(get: GetBytes, header: Any, ids: list[int]) -> list[Entry]:
 
 def open_source(get: GetBytes) -> Any:
     header = deserialize_header(get(0, 127))
-    if (
-        max(header["root_length"], header["metadata_length"], header["leaf_directory_length"])
-        > MAX_DIR
-    ):
+    # leaf_directory_length is the size of ALL leaf directories together (the planet build has
+    # ~350 MB); each leaf read is capped by `http_source` (MAX_DIR), its inflated size by `gunzip`
+    if max(header["root_length"], header["metadata_length"]) > MAX_DIR:
         raise ValueError("archive_too_large")
     if header["internal_compression"] != Compression.GZIP or not header["clustered"]:
         raise ValueError("unsupported_archive")

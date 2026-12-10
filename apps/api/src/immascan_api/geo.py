@@ -292,9 +292,16 @@ NOMINATIM_CACHE = 500
 # re-searches the same names across restarts often enough to matter.
 
 
-def nominatim_url(db: Db) -> str | None:
-    row = db.get(Setting, "geocoder")
-    return (row.value or {}).get("nominatim_url") if row else None
+NOMINATIM_DEFAULT = "https://nominatim.openstreetmap.org"  # public server: usage policy applies
+
+
+def nominatim_config(db: Db) -> tuple[str, bool]:
+    """(URL, enabled). The URL defaults to the public server; online search is off until the
+    user turns it on. An install that saved a URL before the switch existed keeps it and counts
+    as enabled."""
+    value = (row.value or {}) if (row := db.get(Setting, "geocoder")) else {}
+    url = value.get("nominatim_url")
+    return url or NOMINATIM_DEFAULT, bool(value.get("nominatim_enabled", url is not None))
 
 
 def search_nominatim(url: str, q: str, limit: int) -> list[Candidate]:
@@ -349,7 +356,8 @@ def geocode(
     ]
     items += search_local(db, q, 10)
     failed: list[str] = []
-    if online and (url := nominatim_url(db)):
+    url, enabled = nominatim_config(db)
+    if online and enabled:
         try:
             items += search_nominatim(url, q, 5)
         except Exception:
@@ -362,11 +370,13 @@ class GeoConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     # https://nominatim.openstreetmap.org (public, usage policy applies) or a self-hosted URL
     nominatim_url: Annotated[str, Field(pattern=r"^https?://\S+$", max_length=300)] | None = None
+    nominatim_enabled: bool = False  # local-first: online place search is opt-in
 
 
 @router.get("/geo/config")
 def get_config(db: Db) -> GeoConfig:
-    return GeoConfig(nominatim_url=nominatim_url(db))
+    url, enabled = nominatim_config(db)
+    return GeoConfig(nominatim_url=url, nominatim_enabled=enabled)
 
 
 @router.put("/geo/config")
@@ -376,6 +386,14 @@ def put_config(body: GeoConfig, db: Db) -> GeoConfig:
             outbound.check(body.nominatim_url)
         except JobError as e:
             raise HTTPException(422, str(e)) from None
-    db.merge(Setting(key="geocoder", value={"nominatim_url": body.nominatim_url}))
+    db.merge(
+        Setting(
+            key="geocoder",
+            value={
+                "nominatim_url": body.nominatim_url,
+                "nominatim_enabled": body.nominatim_enabled,
+            },
+        )
+    )
     db.commit()
-    return body
+    return get_config(db)

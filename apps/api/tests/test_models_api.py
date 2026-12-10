@@ -236,3 +236,23 @@ def test_a_lost_crop_does_not_keep_pending_above_zero(
     (data_dir / "faces" / f"{sample_id}.png").unlink()
     body = app_client.get("/api/models").json()
     assert body["pending"] == 0  # nothing the job could still do
+
+
+def test_a_compose_service_name_on_the_docker_network_is_accepted(
+    app_client: TestClient, runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """deploy/README.md: the runner is http://model-insightface:8471, a name that resolves to a
+    172.16/12 address on the compose network. Public, loopback and metadata addresses stay out."""
+    seen: list[str] = []
+
+    def resolve(host: str) -> list[str]:
+        seen.append(host)
+        return ["172.18.0.3"]  # leak-scan: allow
+
+    monkeypatch.setattr(outbound, "_resolve", resolve)
+    assert register(app_client, "http://model-insightface:8471").status_code == 201
+    assert "model-insightface" in seen
+    for bad in ("8.8.8.8", "127.0.0.1", "169.254.169.254"):  # leak-scan: allow
+        monkeypatch.setattr(outbound, "_resolve", lambda host, bad=bad: [bad])
+        res = register(app_client, "http://elsewhere:8471")
+        assert (res.status_code, res.json()["detail"]) == (422, "invalid_runner_url")

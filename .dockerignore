@@ -12,6 +12,7 @@
 !apps/web/tsconfig.json
 !apps/web/messages
 !apps/web/src
+!apps/web/public
 !deploy/compose.yaml
 **/__pycache__
 **/node_modules

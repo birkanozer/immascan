@@ -20,3 +20,4 @@ data/
 .leak-scan-personal.txt
 *.swp
 
+test-results/

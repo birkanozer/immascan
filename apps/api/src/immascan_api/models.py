@@ -92,6 +92,8 @@ class Scan(Base):
     height: Mapped[int] = mapped_column(Integer)
     bit_depth: Mapped[int | None] = mapped_column(Integer, default=None)
     status: Mapped[str] = mapped_column(String, default="new")
+    # per-scan override of the setting `auto_colour` (None: follow the setting)
+    auto_colour: Mapped[bool | None] = mapped_column(Boolean, default=None)
     created_at: Mapped[str] = mapped_column(String, default=now)
 
 

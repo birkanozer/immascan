@@ -92,6 +92,19 @@ export default function Review() {
     setError(null);
     try {
       await api(`/photos/${photo.id}`, 'PATCH', {status: view === 'review' ? 'ready' : 'review'});
+      setPicked([]);
+      await qc.invalidateQueries({queryKey: ['photos']});
+    } catch (err) {
+      setError(errorCode(err));
+    }
+  }
+
+  /** Batch ready / back to review for the ticked photos; all or nothing (the API refuses the lot). */
+  async function batchReady() {
+    setError(null);
+    try {
+      await api('/photos', 'PATCH', {ids: picked, status: view === 'review' ? 'ready' : 'review'});
+      setPicked([]);
       await qc.invalidateQueries({queryKey: ['photos']});
     } catch (err) {
       setError(errorCode(err));
@@ -121,7 +134,10 @@ export default function Review() {
   const views = (
     <div className="toolbar" role="group" aria-label={t('review.show')}>
       {(['review', 'ready'] as const).map((v) => (
-        <button key={v} type="button" className="btn" aria-pressed={view === v} onClick={() => setView(v)}>
+        <button key={v} type="button" className="btn" aria-pressed={view === v} onClick={() => {
+            setView(v);
+            setPicked([]);
+          }}>
           {t(v === 'review' ? 'review.showReview' : 'review.showReady')}
         </button>
       ))}
@@ -188,7 +204,7 @@ export default function Review() {
         )}
         <aside>
           {!photo.rendered && <p aria-live="polite">{t('restore.rendering')}</p>}
-          <ColourControls key={photo.id} colour={photo.colour} onChange={(colour) => patch({colour})} />
+          <ColourControls key={photo.id} photoId={photo.id} colour={photo.colour} onChange={(colour) => patch({colour})} />
           <DustControls dust={photo.dust} editing={editing === photo.id} onChange={(dust) => patch({dust})} onEdit={() => setEditing(photo.id)} />
           <MetadataPanel photos={[photo]} onSaved={() => qc.invalidateQueries({queryKey: ['photos']})} />
           <button type="button" className="btn primary" disabled={!!editing} onClick={toggleReady} aria-keyshortcuts="Control+Enter">
@@ -224,6 +240,11 @@ export default function Review() {
             </li>
           ))}
         </ul>
+        {picked.length >= 1 && (
+          <button type="button" className="btn" onClick={batchReady}>
+            {t(view === 'review' ? 'review.batchReady' : 'review.batchUnready', {count: picked.length})}
+          </button>
+        )}
         {picked.length >= 2 ? (
           <MetadataPanel
             photos={items.filter((p) => picked.includes(p.id))}

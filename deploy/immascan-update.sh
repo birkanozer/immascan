@@ -62,5 +62,6 @@ if [ "$no_start" = 1 ]; then
 elif [ -z "$(docker compose ps --status running --status restarting -q)" ]; then
   echo "no ImmaScan container is running: not starting"
 else
+  mkdir -p export  # the compose file mounts it; created here it belongs to you, not to root
   docker compose up -d
 fi

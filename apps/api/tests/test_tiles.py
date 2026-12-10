@@ -247,7 +247,7 @@ def set_header(archive: bytes, **fields: int) -> bytes:
     return bytes(out)
 
 
-@pytest.mark.parametrize("field", ["root_length", "metadata_length", "leaf_directory_length"])
+@pytest.mark.parametrize("field", ["root_length", "metadata_length"])
 def test_oversized_header_lengths_are_refused(archive: bytes, field: str) -> None:
     got: list[tuple[int, int]] = []
 
@@ -260,6 +260,22 @@ def test_oversized_header_lengths_are_refused(archive: bytes, field: str) -> Non
     with pytest.raises(ValueError, match="archive_too_large"):
         tiles.estimate(get, BBOX, 2)
     assert got == [(0, 127)]  # nothing else was read
+
+
+def test_the_total_leaf_size_in_the_header_is_not_a_limit(archive: bytes) -> None:
+    """The real Protomaps planet build: leaf_directory_length is all leaves together (~350 MB);
+    only one directory blob is capped (MAX_DIR), so a region of small leaves still extracts."""
+    plain = tiles.estimate(MemorySource(archive), BBOX, 2)
+    huge = set_header(archive, leaf_directory_length=354_563_960)
+    assert tiles.estimate(MemorySource(huge), BBOX, 2) == plain
+
+
+def test_the_directories_one_extract_reads_are_bounded(
+    archive: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tiles, "MAX_DIRS_TOTAL", 8)  # smaller than the root directory
+    with pytest.raises(ValueError, match="archive_too_large"):
+        tiles.estimate(MemorySource(archive), BBOX, 2)
 
 
 def test_a_read_longer_than_a_directory_is_refused(source: str) -> None:

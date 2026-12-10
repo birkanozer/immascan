@@ -35,3 +35,5 @@ no image from the probe is stored in the repo.
    hint that OCR of border text could pre-fill metadata (backlog idea).
 
 USB (free SANE backends, epsonscan2): pending; the cable will be connected next.
+
+USB result (probe, 2026-12-10): the free SANE backends (epson2, epsonds, also with a manual `usb 0x04b8 0x1407` line) do not find the L3350 (USB id 04b8:1407), and epsonscan2 6.7.80.0 does not list the device either (`scanimage -L` finds nothing). Version 6.7.93.0 could not be downloaded without a browser, so it was not tried; retest it when possible. Wi-Fi eSCL remains the way to scan with this model.

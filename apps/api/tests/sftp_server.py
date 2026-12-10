@@ -1,5 +1,6 @@
 """A minimal in-process SFTP server (password auth, one root dir) for transport tests."""
 
+import contextlib
 import os
 import socket
 import threading
@@ -94,7 +95,9 @@ class SftpServer:
             t = paramiko.Transport(conn)
             t.add_server_key(self.key)
             t.set_subsystem_handler("sftp", paramiko.SFTPServer, self.files)
-            t.start_server(server=_Auth())
+            # a client that only pins the host key hangs up before authenticating
+            with contextlib.suppress(paramiko.SSHException, OSError, EOFError):
+                t.start_server(server=_Auth())
 
     def close(self) -> None:
         self.sock.close()

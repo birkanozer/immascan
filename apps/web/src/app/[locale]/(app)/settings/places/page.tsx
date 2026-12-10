@@ -72,20 +72,36 @@ function Nominatim() {
   const t = useTranslations('settings.places');
   const cfg = useGeoConfig();
   const [url, setUrl] = useState<string | null>(null); // null = untouched
-  const save = useApi((u: string) => api('/geo/config', 'PUT', {nominatim_url: u || null}).then(() => setUrl(null)), 'geoconfig');
+  const save = useApi(
+    (c: {nominatim_url: string | null; nominatim_enabled: boolean}) => api('/geo/config', 'PUT', c).then(() => setUrl(null)),
+    'geoconfig',
+  );
+  if (!cfg.data) return <Err error={cfg.error} />;
+  const enabled = cfg.data.nominatim_enabled;
   return (
     <section aria-labelledby="nom-h">
       <h2 id="nom-h">{t('nominatim')}</h2>
-      <p>{t('nominatimHelp')}</p>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={enabled}
+          disabled={save.isPending}
+          onChange={(e) => save.mutate({nominatim_url: cfg.data.nominatim_url, nominatim_enabled: e.target.checked})}
+        />
+        {t('nominatimOn')}
+      </label>
+      <p>
+        <small>{t('nominatimHelp')}</small>
+      </p>
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (url !== null) save.mutate(url.trim());
+          if (url !== null) save.mutate({nominatim_url: url.trim() || null, nominatim_enabled: enabled});
         }}
       >
         <label>
           {t('nominatimUrl')}
-          <input type="url" value={url ?? cfg.data?.nominatim_url ?? ''} onChange={(e) => setUrl(e.target.value)} />
+          <input type="url" value={url ?? cfg.data.nominatim_url} onChange={(e) => setUrl(e.target.value)} />
         </label>
         <button type="submit" className="btn" disabled={url === null || save.isPending}>
           {t('save')}

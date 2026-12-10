@@ -5,9 +5,9 @@ import {useState} from 'react';
 import {JobLine} from '@/components/job-line';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
-import {type ImportResult, importable} from '@/lib/scan';
+import {type ColourChoice, colourValue, type ImportResult, importable} from '@/lib/scan';
 
-export function ImportPanel() {
+export function ImportPanel({colour}: {colour: ColourChoice}) {
   const t = useTranslations();
   const [over, setOver] = useState(false);
   const [skipped, setSkipped] = useState<string[]>([]);
@@ -17,7 +17,8 @@ export function ImportPanel() {
     mutationFn: (files: File[]) => {
       const body = new FormData();
       files.forEach((f) => body.append('files', f));
-      return api<ImportResult>('/imports', 'POST', body);
+      const choice = colourValue(colour);
+      return api<ImportResult>(`/imports${choice === null ? '' : `?auto_colour=${choice}`}`, 'POST', body);
     },
     onSuccess: ({items}) => {
       setRefused(items.flatMap((i) => (i.error ? [{name: i.name ?? '', error: i.error}] : [])));

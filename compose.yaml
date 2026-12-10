@@ -1,18 +1,19 @@
 # ImmaScan: LAN only, no TLS. Quick start: docker compose up -d, then open http://localhost:8470
-# ./data must be writable by uid 10001:  mkdir -p data && sudo chown 10001:10001 data
+# ./data and ./export must be writable by uid 10001:  mkdir -p data export && sudo chown 10001:10001 data export
 services:
   immascan:
-    image: immascan:dev # built locally: docker buildx bake core --load
+    image: immascan:dev # built locally: docker buildx bake core --load --set '*.platform=linux/amd64'  (linux/arm64 on a Pi)
     restart: unless-stopped
     ports: ["8470:8470"]
-    volumes: ["./data:/data"]
+    volumes: ["./data:/data", "./export:/export"]  # /export: where "Folder" export targets write
     environment:
       IMMASCAN_LOG_LEVEL: info  # debug | info | warning | error
       # IMMASCAN_PORT: "8470"  # also change the right side of `ports`
       # IMMASCAN_TRUSTED_PROXIES: "172.18.0.1"  # reverse proxy IPs whose X-Forwarded-Proto is trusted (Secure cookie)  # leak-scan: allow
-    # Linux with scanner discovery (mDNS) and optional USB: drop `ports`, then
+    # Linux, host network (for mDNS scanner discovery once it ships) and optional USB: drop `ports`, then
     # network_mode: host
     # devices: ["/dev/bus/usb:/dev/bus/usb"]  # only if you scan over USB; never `privileged`
+    # group_add: ["<gid of the group that owns /dev/bus/usb/*/*, e.g. lp or scanner>"]  # the container user needs it to open the device; USB is built but not yet verified with a real device
     read_only: true
     tmpfs: ["/tmp"]
     cap_drop: [ALL]

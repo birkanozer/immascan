@@ -21,7 +21,7 @@ export const useGeocode = (q: string, online: boolean) =>
     staleTime: 60_000,
   });
 
-export const useGeoConfig = () => useQuery({queryKey: ['geoconfig'], queryFn: () => api<{nominatim_url: string | null}>('/geo/config')});
+export const useGeoConfig = () => useQuery({queryKey: ['geoconfig'], queryFn: () => api<{nominatim_url: string; nominatim_enabled: boolean}>('/geo/config')});
 
 export const useFavourites = () =>
   useQuery({queryKey: ['places'], queryFn: () => api<{items: Favourite[]}>('/places?limit=200')});

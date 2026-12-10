@@ -21,7 +21,7 @@ export function PlaceField({value, onChange}: {value: PhotoPlace | null; onChang
     const h = setTimeout(() => setQ(typed.trim()), 300);
     return () => clearTimeout(h);
   }, [typed]);
-  const nominatim = useGeoConfig().data?.nominatim_url != null;
+  const nominatim = useGeoConfig().data?.nominatim_enabled === true;
   const found = useGeocode(q, onlineFor === q);
   const star = useApi(
     (p: PhotoPlace) =>

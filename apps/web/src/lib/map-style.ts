@@ -5,6 +5,15 @@ import type {StyleSpecification} from 'maplibre-gl';
 export const ONLINE_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 
 export type Bbox = [number, number, number, number]; // west, south, east, north
+/** The visible map area as an extract box the API accepts: a zoomed-out map reports longitudes past
+ * ±180 and latitudes past the Web Mercator limit, which the API refuses. */
+export const MAX_LAT = 85.0511;
+export function clampBbox([w, s, e, n]: Bbox): Bbox {
+  const lon = (v: number) => Math.min(180, Math.max(-180, v));
+  const lat = (v: number) => Math.min(MAX_LAT, Math.max(-MAX_LAT, v));
+  return [lon(w), lat(s), lon(e), lat(n)];
+}
+
 export type Region = {id: string; name: string; bbox: Bbox; bytes: number; downloaded_at: string};
 export type TileConfig = {online: boolean; source_url: string | null};
 export type Source = {kind: 'online'} | {kind: 'region'; region: Region};

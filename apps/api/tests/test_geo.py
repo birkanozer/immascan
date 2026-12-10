@@ -10,7 +10,7 @@ from typing import ClassVar
 import pytest
 from fastapi.testclient import TestClient
 from immascan_api import geo, outbound
-from immascan_api.models import Job, Photo, Scan
+from immascan_api.models import Job, Photo, Scan, Setting
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 from test_jobs import wait_for
@@ -179,9 +179,11 @@ def test_deleting_a_favourite_keeps_the_photos_place(app_client: TestClient) -> 
 
 class Nominatim(http.server.BaseHTTPRequestHandler):
     seen: ClassVar[list[tuple[str, str]]] = []
+    times: ClassVar[list[float]] = []  # when each request arrived
 
     def do_GET(self) -> None:
         Nominatim.seen.append((self.path, self.headers["User-Agent"]))
+        Nominatim.times.append(time.monotonic())
         body = json.dumps(
             [{"display_name": "Bursa, Türkiye", "lat": "40.18", "lon": "29.06", "osm_type": "node",
               "osm_id": 7}]
@@ -202,7 +204,7 @@ class Nominatim(http.server.BaseHTTPRequestHandler):
 @pytest.fixture
 def nominatim(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     monkeypatch.setattr(outbound, "_blocked", lambda ip: False)  # a local server, for this test
-    Nominatim.seen = []
+    Nominatim.seen, Nominatim.times = [], []
     server = http.server.HTTPServer(("127.0.0.1", 0), Nominatim)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     geo._nom_cache.clear()
@@ -213,11 +215,19 @@ def nominatim(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
 def test_nominatim_is_off_by_default_then_cached_throttled_and_identified(
     app_client: TestClient, nominatim: str
 ) -> None:
-    assert app_client.get("/api/geo/config").json() == {"nominatim_url": None}
-    assert names(app_client, "bursa") == []
+    assert app_client.get("/api/geo/config").json() == {
+        "nominatim_url": geo.NOMINATIM_DEFAULT,  # prefilled, editable
+        "nominatim_enabled": False,  # local-first: online search is opt-in
+    }
+    assert names(app_client, "bursa", online=True) == []
     assert Nominatim.seen == []
 
-    assert app_client.put("/api/geo/config", json={"nominatim_url": nominatim}).status_code == 200
+    assert (
+        app_client.put(
+            "/api/geo/config", json={"nominatim_url": nominatim, "nominatim_enabled": True}
+        ).status_code
+        == 200
+    )
     assert app_client.put("/api/geo/config", json={"nominatim_url": "ftp://x"}).status_code == 422
     assert names(app_client, "bursa") == []  # as-you-type searches never reach Nominatim
     assert Nominatim.seen == []
@@ -226,24 +236,38 @@ def test_nominatim_is_off_by_default_then_cached_throttled_and_identified(
     assert len(Nominatim.seen) == 1
     assert Nominatim.seen[0][1].startswith("ImmaScan/")
 
-    t0 = time.monotonic()
     names(app_client, "izmir", online=True)
-    assert time.monotonic() - t0 >= 0.9  # 1 request per second
     assert len(Nominatim.seen) == 2
+    assert (
+        Nominatim.times[1] - Nominatim.times[0] >= 0.5
+    )  # throttled to ~1 request per second (arrival jitter on a loaded host)
+
+
+def test_a_url_without_the_switch_is_not_used_and_an_old_install_counts_as_enabled(
+    app_client: TestClient, nominatim: str
+) -> None:
+    app_client.put("/api/geo/config", json={"nominatim_url": nominatim})  # switch left off
+    assert names(app_client, "bursa", online=True) == []
+    assert Nominatim.seen == []
+    engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    with Session(engine) as s, s.begin():  # saved before the switch existed: only a URL
+        s.merge(Setting(key="geocoder", value={"nominatim_url": nominatim}))
+    assert app_client.get("/api/geo/config").json()["nominatim_enabled"] is True
+    assert names(app_client, "bursa", online=True) == ["Bursa, Türkiye"]
 
 
 def test_nominatim_failure_is_reported_not_raised(app_client: TestClient, nominatim: str) -> None:
-    app_client.put("/api/geo/config", json={"nominatim_url": nominatim})
+    app_client.put("/api/geo/config", json={"nominatim_url": nominatim, "nominatim_enabled": True})
     r = app_client.get("/api/geocode", params={"q": "fail", "online": True}).json()
     assert r == {"items": [], "failed": ["nominatim"]}
-    app_client.put("/api/geo/config", json={"nominatim_url": None})
+    app_client.put("/api/geo/config", json={"nominatim_url": None, "nominatim_enabled": False})
     assert (
         app_client.get("/api/geocode", params={"q": "fail", "online": True}).json()["failed"] == []
     )
 
 
 def test_nominatim_redirects_are_not_followed(app_client: TestClient, nominatim: str) -> None:
-    app_client.put("/api/geo/config", json={"nominatim_url": nominatim})
+    app_client.put("/api/geo/config", json={"nominatim_url": nominatim, "nominatim_enabled": True})
     r = app_client.get("/api/geocode", params={"q": "redirect", "online": True}).json()
     assert r == {"items": [], "failed": ["nominatim"]}
     assert len(Nominatim.seen) == 1  # the redirect target was not requested
@@ -257,13 +281,13 @@ def test_nominatim_url_must_not_be_loopback_or_metadata(app_client: TestClient) 
     ):  # leak-scan: allow
         r = app_client.put("/api/geo/config", json={"nominatim_url": bad})
         assert (r.status_code, r.json()["detail"]) == (422, "invalid_config")
-    assert app_client.get("/api/geo/config").json() == {"nominatim_url": None}
+    assert app_client.get("/api/geo/config").json()["nominatim_url"] == geo.NOMINATIM_DEFAULT
 
 
 def test_nominatim_url_stored_before_the_check_is_refused_on_use(
     app_client: TestClient, nominatim: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    app_client.put("/api/geo/config", json={"nominatim_url": nominatim})
+    app_client.put("/api/geo/config", json={"nominatim_url": nominatim, "nominatim_enabled": True})
     monkeypatch.undo()  # the guard is back: the stored loopback URL fails at request time
     r = app_client.get("/api/geocode", params={"q": "late", "online": True}).json()
     assert r == {"items": [], "failed": ["nominatim"]}

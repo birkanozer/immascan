@@ -3,12 +3,14 @@ import {useQuery} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useEffect, useState} from 'react';
 import {api} from '@/lib/api';
+import type {Advanced} from '@/lib/colour';
+import {ColourAdvanced} from './colour-advanced';
 
-export type Colour = {enabled: boolean; strength: number; clahe: boolean};
+export type Colour = {enabled: boolean; strength: number; clahe: boolean; advanced: Advanced};
 
 /** Colour restoration controls for one photo. The strength slider saves after a pause, so a
  * drag queues one render, not one per step. */
-export function ColourControls({colour, onChange}: {colour: Colour; onChange: (c: Colour) => void}) {
+export function ColourControls({photoId, colour, onChange}: {photoId: string; colour: Colour; onChange: (c: Colour) => void}) {
   const t = useTranslations('restore');
   const [draft, setDraft] = useState<number | null>(null); // mount with key={photo.id}
   const strength = draft ?? colour.strength;
@@ -49,6 +51,7 @@ export function ColourControls({colour, onChange}: {colour: Colour; onChange: (c
         />
         {t('clahe')}
       </label>
+      <ColourAdvanced photoId={photoId} colour={colour} onChange={onChange} />
     </fieldset>
   );
 }

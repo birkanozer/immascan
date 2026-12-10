@@ -2,6 +2,7 @@
 import {useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useEffect, useState} from 'react';
+import {HeaderJobs} from '@/components/header-jobs';
 import {LocaleSwitch} from '@/components/locale-switch';
 import {Link, usePathname, useRouter} from '@/i18n/navigation';
 import {api, ApiError} from '@/lib/api';
@@ -42,8 +43,10 @@ export default function AppLayout({children}: {children: React.ReactNode}) {
   return (
     <>
       <header>
-        {/* eslint-disable-next-line @next/next/no-img-element -- static SVG, nothing to optimize */}
-        <img src="/lockup-on-light.svg" alt={t('app.name')} height={32} />
+        <picture>
+          <source srcSet="/lockup-on-dark.svg" media="(prefers-color-scheme: dark)" />
+          <img src="/lockup-on-light.svg" alt={t('app.name')} height={32} />
+        </picture>
         <nav aria-label={t('nav.label')}>
           {sections.map((s) => (
             <Link key={s} href={`/${s}`} aria-current={pathname.startsWith(`/${s}`) ? 'page' : undefined}>
@@ -51,6 +54,7 @@ export default function AppLayout({children}: {children: React.ReactNode}) {
             </Link>
           ))}
         </nav>
+        <HeaderJobs />
         <LocaleSwitch />
         <button
           type="button"

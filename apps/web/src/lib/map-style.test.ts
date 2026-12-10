@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test';
-import {pickSource, type Region, regionStyle} from './map-style';
+import {clampBbox, pickSource, type Region, regionStyle} from './map-style';
 
 const region = (id: string, bbox: Region['bbox']): Region => ({id, name: id, bbox, bytes: 1, downloaded_at: ''});
 const tr = region('tr', [26, 36, 45, 42]);
@@ -27,4 +27,9 @@ describe('regionStyle', () => {
     expect(style.layers.some((l) => l.type === 'symbol')).toBe(false);
     expect(style.glyphs).toBeUndefined();
   });
+});
+
+test('the visible area is clamped to what the API accepts', () => {
+  expect(clampBbox([-250, -89, 250, 89.9])).toEqual([-180, -85.0511, 180, 85.0511]);
+  expect(clampBbox([26.1, 36.2, 44.4, 41.9])).toEqual([26.1, 36.2, 44.4, 41.9]);
 });

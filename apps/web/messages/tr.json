@@ -9,13 +9,8 @@
     "jobs": "İşler",
     "settings": "Ayarlar"
   },
-  "header": {"language": "Dil", "logout": "Çıkış yap"},
-  "placeholder": {
-    "review": "İnceleme burada görünecek.",
-    "people": "Kişiler burada görünecek.",
-    "export": "Dışa aktarma burada görünecek.",
-    "jobs": "İşler burada görünecek."
-  },
+  "header": {"scanning": "Taranıyor…", "running": "{count, plural, one {# iş çalışıyor} other {# iş çalışıyor}}", "language": "Dil", "logout": "Çıkış yap"},
+  "jobs": {"empty": "Hiç iş yok.", "kind": "İş", "status": "Durum", "created": "Başlangıç", "actions": "İşlemler", "retry": "Yeniden dene", "kinds": {"scan": "Tarama", "import": "İçe aktarma", "scan_split": "Bölme", "scan_crop": "Kırpma", "photo_render": "Fotoğraf işleme", "photo_dust": "Toz algılama", "photo_faces": "Yüz algılama", "re_embed": "Yüzleri yeniden işleme", "export": "Dışa aktarma", "cleanup": "Temizlik", "geo_pack": "Yer paketi", "tile_region": "Harita bölgesi"}},
   "job": {
     "queued": "Sırada…",
     "running": "Çalışıyor…",
@@ -38,6 +33,11 @@
     "lowDpi": "Bu tarayıcının en yüksek çözünürlüğü 600 dpi'nin altında; bu, küçük baskılarda kaliteyi sınırlar.",
     "tip": "İpucu: baskılar daha iyi ayrışsın diye üzerlerini koyu renkli bir kâğıtla örtün.",
     "start": "Tara",
+    "colour": "Bu tarama veya içe aktarmadan gelen fotoğraflar için otomatik renk düzeltme",
+    "colourFollow": "Ayarlardaki seçimi izle",
+    "colourOn": "Açık: solmuş fotoğrafları düzelt",
+    "colourOff": "Kapalı: fotoğrafları tarandığı gibi bırak",
+    "colourHelp": "Varsayılan olarak kapalıdır, böylece özgün hâl korunur. Renk onarımını Gözden geçir ekranında tek tek fotoğraf için yine açabilirsiniz.",
     "job": "Tarama"
   },
   "add": {
@@ -100,12 +100,12 @@
       "yes": "Evet",
       "no": "Hayır",
       "planned": "Planlandı",
-      "pending": "Doğrulama bekliyor"
+      "pending": "Henüz yok"
     },
     "notes": {
       "escl_l3350": "Epson L3350 üzerinde doğrulandı: eSCL ağ taraması 1200 dpi'ye kadar, JPEG olarak çalışıyor.",
       "usb_l3350": "Ücretsiz SANE sürücüleri Epson L3350'yi USB üzerinden desteklemiyor (USB kimliği 04b8:1407).",
-      "epsonscan2_pending": "epsonscan2 desteğinin doğrulanması bekleniyor."
+      "epsonscan2_pending": "epsonscan2 varyantı henüz yok."
     }
   },
   "setup": {
@@ -210,6 +210,8 @@
     "hint": "← → gez, [ ] döndür, orijinal için \\ basılı tut, hazır için Ctrl+Enter.",
     "batch": "Birden çok fotoğrafı birlikte düzenle",
     "batchHint": "Tarih, yer veya açıklamayı birlikte ayarlamak için iki veya daha fazla fotoğraf seçin.",
+    "batchReady": "Seçili {count} fotoğrafı hazır işaretle ✓",
+    "batchUnready": "Seçili {count} fotoğrafı incelemeye geri al",
     "pick": "{n}. fotoğrafı seç",
     "ready": "Hazır ✓",
     "unready": "İncelemeye geri al",
@@ -248,7 +250,8 @@
     "photo_gone": "Fotoğraf artık yok.",
     "target_gone": "Hedef artık yok.",
     "secret_unreadable": "Kayıtlı parola okunamıyor. Yeniden girin.",
-    "job_not_found": "Bu dışa aktarma artık yok.",
+    "job_not_found": "Bu iş artık yok.",
+    "job_not_retryable": "Bu iş burada yeniden denenemez. Bölme ekranından yeniden yapın.",
     "scanner_unreachable": "Tarayıcıya ulaşılamıyor. Açık olduğunu ve aynı ağda bulunduğunu kontrol edin.",
     "scanner_busy": "Tarayıcı meşgul. Bir dakika sonra yeniden deneyin.",
     "scanner_unsupported": "Bu tarayıcı desteklenmiyor.",
@@ -300,6 +303,8 @@
     "photo_exported": "Bu fotoğraf zaten dışa aktarıldı.",
     "photo_not_cut": "Bu fotoğrafın henüz kırpımı yok. Önce bölmeyi kontrol edin.",
     "dustmask_not_found": "Onaylamadan önce toz maskesine bakın.",
+    "worker_crashed": "İşçi beklenmedik biçimde durdu. İşi yeniden deneyin.",
+    "unknown_kind": "Bu tür iş tanınmıyor.",
     "unknown": "Bir şeyler ters gitti."
   },
   "restore": {
@@ -328,6 +333,26 @@
     "colourOn": "Rengi onar",
     "strength": "Güç %{n}",
     "clahe": "Yerel kontrast",
+    "advanced": {
+      "title": "Gelişmiş",
+      "loading": "Otomatik değerler hesaplanıyor…",
+      "failed": "Otomatik değerler hesaplanamadı.",
+      "help": "Renk onarımının her adımı. Kaydırıcılar bu fotoğraf için hesaplanan değerlerle başlar; geçersiz kılmak için birini oynatın, geri vermek için Otomatik'e basın.",
+      "noPaper": "Bu baskıda kağıt kenarlığı bulunamadı, bu yüzden nötr dengenin yükseltecek bir şeyi yok.",
+      "blackPoint": "Siyah nokta (yüzdelik)",
+      "whitePoint": "Beyaz nokta (yüzdelik)",
+      "balance": "Nötr denge (kağıt kenarlığı beyaz yapılır)",
+      "gammaR": "Kırmızı orta tonlar (gama)",
+      "gammaG": "Yeşil orta tonlar (gama)",
+      "gammaB": "Mavi orta tonlar (gama)",
+      "lBlack": "Siyah olacak parlaklık",
+      "lWhite": "Beyaz olacak parlaklık",
+      "claheClip": "Yerel kontrast sınırı",
+      "automatic": "otomatik",
+      "automaticWas": "sizin ayarınız; otomatik değer {value}",
+      "auto": "Otomatik",
+      "reset": "Otomatiğe sıfırla"
+    },
     "rendering": "İşlenmiş fotoğraf güncelleniyor…"
   },
   "meta": {
@@ -337,6 +362,8 @@
     "description": "Açıklama",
     "noDate": "Henüz tarih yok.",
     "dismiss": "Kapat",
+    "mapNotice": "Bu harita karoları, baktığınız alanı gören OpenFreeMap'ten yükler.",
+    "mapNoticeSwitch": "Çevrimiçi karoları kapat",
     "save": "Kaydet",
     "batch": "{count} fotoğraf düzenleniyor. Yalnızca değiştirdiğiniz alanlar uygulanır.",
     "place": "Yer",
@@ -358,7 +385,7 @@
       "title": "Haritalar",
       "online": "Çevrimiçi harita",
       "onlineTiles": "Çevrimiçi harita karolarını kullan",
-      "onlineHelp": "Yer seçerken harita karoları tarayıcınızda OpenFreeMap'ten yüklenir (© OpenStreetMap katkıcıları). Yalnızca indirilmiş bir bölgeyi kullanmak için kapatın.",
+      "onlineHelp": "Çevrimiçi karolar varsayılan olarak açıktır: harita açıldığında karolar tarayıcınızda OpenFreeMap'ten yüklenir (© OpenStreetMap katkıcıları), yani o sunucu hangi alana baktığınızı görür. Yalnızca indirilmiş bir bölgeyi kullanmak için kapatın. Bölge (Protomaps) veya yer paketi (GeoNames) indirme yalnızca siz başlattığınızda olur.",
       "sourceUrl": "Çevrimdışı kaynak (PMTiles adresi)",
       "sourceHelp": "En son günlük Protomaps sürümü için boş bırakın. Bölgeler bu arşivden aralık istekleriyle kopyalanır.",
       "save": "Kaydet",
@@ -368,7 +395,8 @@
       "newRegion": "Bölge indir",
       "newHelp": "Haritayı istediğiniz alana getirip görünen alanı kullanın veya köşeleri yazın. Daha yüksek ayrıntı çok daha fazla yer kaplar.",
       "useView": "Görünen alanı kullan",
-      "useCountry": "Kurulu bir ülkeyi kullan",
+      "useCountry": "Ülke seçin",
+      "countryHelp": "Köşeleri bir ülke sınırından doldurur (Natural Earth, yaklaşık). Yine de haritada çizebilir veya koordinat yazabilirsiniz.",
       "name": "Ad",
       "west": "Batı (boylam)",
       "south": "Güney (enlem)",
@@ -391,7 +419,7 @@
       "save": "Kaydet",
       "delete": "Sil",
       "packs": "Yer adı paketleri (GeoNames)",
-      "packsHelp": "Yer araması, buradan indirdiğiniz paketlerle çevrimdışı çalışır. Şehir paketleri belirli bir nüfusun üzerindeki yerleşimleri, ülke paketleri ayrıca bölgeleri, dağları ve suları içerir.",
+      "packsHelp": "Yer araması, buradan indirdiğiniz paketlerle (her ülke için bir paket) çevrimdışı çalışır. Şehir paketleri belirli bir nüfusun üzerindeki yerleşimleri, ülke paketleri ayrıca bölgeleri, dağları ve suları içerir.",
       "pack": "Paket",
       "cities": "{n} nüfusun üzerindeki şehirler",
       "rows": "{n} yer",
@@ -400,7 +428,8 @@
       "packFailed": "İndirme başarısız oldu. Bağlantıyı kontrol edip yeniden deneyin.",
       "credit": "Yer adları kaynağı:",
       "nominatim": "Nominatim (çevrimiçi arama)",
-      "nominatimHelp": "Varsayılan olarak kapalıdır. Çevrimiçi de aramak için bir Nominatim sunucu adresi girin; aramalar saniyede bir ile sınırlıdır. Çevrimdışı kalmak için boş bırakın.",
+      "nominatimOn": "Çevrimiçi yer aramasını kullan (Nominatim)",
+      "nominatimHelp": "Varsayılan olarak kapalıdır: yer araması yer paketlerinizle çevrimdışı çalışır. Açıkken fotoğraf panelinde Enter veya “Çevrimiçi ara” aşağıdaki sunucuya da sorar. Genel sunucu saniyede en fazla bir isteğe izin verir, yazarken arama yapılmaz ve kişisel veri içermeyen “ImmaScan” kullanıcı aracısı gönderilir; yalnızca aradığınız metin iletilir.",
       "nominatimUrl": "Sunucu adresi"
     }
   },
@@ -485,8 +514,14 @@
     "retry": "Yeniden dene",
     "reembedding": "{count} örnek yeniden işleniyor…",
     "runnerUrl": "Çalıştırıcı adresi",
+    "runnerUrlHelp": "Compose örneğiyle: http://model-insightface:8471; aksi halde http://SUNUCU-IP:8471",
     "addRunner": "Çalıştırıcı ekle",
     "licenceHint": "Çalıştırıcı, lisansı kabul edene kadar bekler: lisansı yukarıda okuyun, sonra o çalıştırıcıda IMMASCAN_ACCEPT_LICENCE=true ayarlayıp yeniden başlatın. Ağırlıkları çalıştırıcı indirir, ImmaScan ile birlikte dağıtılmaz."
+  },
+  "autoColour": {
+    "title": "Renk düzeltme",
+    "label": "Solmuş fotoğrafları otomatik düzelt",
+    "help": "Varsayılan olarak kapalıdır, fotoğraflarınız tarandığı gibi kalır. Açıkken yeni kesilen ve solmuş görünen fotoğraflara renk onarımı uygulanır (Gözden geçir ekranında fotoğraf başına yine değiştirebilirsiniz). Tarama sayfası bunu tek bir tarama veya içe aktarma için geçersiz kılabilir. Daha önce kesilen fotoğraflar ayarlarını korur."
   },
   "stageSettings": {
     "title": "Yaşam evreleri",

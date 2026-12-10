@@ -24,6 +24,7 @@ class Print:
     border: int = 30  # white paper margin in px, 0 = borderless
     seed: int = 0
     sky: int | None = None  # flat grey level for the top half of the picture (lid-coloured sky)
+    image: Path | None = None  # a real picture (public domain) instead of the generated one
 
 
 def corners(cx: float, cy: float, w: float, h: float, angle: float) -> Quad:
@@ -51,7 +52,13 @@ def _print_image(p: Print, paper: Colour) -> NDArray[np.uint8]:
     img = np.empty((h, w, 3), np.uint8)
     img[:] = paper
     b = p.border
-    img[b : h - b, b : w - b] = _content(w - 2 * b, h - 2 * b, p.seed)
+    if p.image:  # shortcut: stretched to the print, give the print the picture's aspect ratio
+        pic = cv2.resize(
+            cv2.imread(str(p.image)), (w - 2 * b, h - 2 * b), interpolation=cv2.INTER_AREA
+        )
+    else:
+        pic = _content(w - 2 * b, h - 2 * b, p.seed)
+    img[b : h - b, b : w - b] = pic
     if p.sky is not None:
         img[b : h // 2, b : w - b] = p.sky
     if b:  # the thin dark frame line real prints have around the picture

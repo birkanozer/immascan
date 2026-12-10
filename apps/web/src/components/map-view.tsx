@@ -3,7 +3,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import type {Map as MapLibreMap, Marker} from 'maplibre-gl';
 import {useTranslations} from 'next-intl';
 import {useEffect, useRef} from 'react';
-import {pickSource, ONLINE_STYLE, regionStyle, type Bbox} from '@/lib/map-style';
+import {clampBbox, pickSource, ONLINE_STYLE, regionStyle, type Bbox} from '@/lib/map-style';
 import {useRegions, useTileConfig} from '@/lib/maps';
 
 type Pin = {lat: number; lon: number};
@@ -54,10 +54,12 @@ export function MapView({pin, onPin, onView}: {pin?: Pin | null; onPin?: (p: Pin
         cb.current.onPin?.({lat: p.lat, lon: p.lng});
       });
       m.on('click', (e: {lngLat: {lat: number; lng: number}}) => cb.current.onPin?.({lat: e.lngLat.lat, lon: e.lngLat.lng}));
-      m.on('moveend', () => {
+      const reportView = () => {
         const b = m.getBounds();
-        cb.current.onView?.([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]);
-      });
+        cb.current.onView?.(clampBbox([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]));
+      };
+      m.on('load', reportView); // "Use visible area" works before the map has been moved
+      m.on('moveend', reportView);
       map.current = m;
       marker.current = mk;
     })();

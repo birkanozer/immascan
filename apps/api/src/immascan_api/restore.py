@@ -23,10 +23,35 @@ from immascan_api import imaging, jobs
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine
-from immascan_api.models import ExportHash, Job, JobStatus, Photo
+from immascan_api.models import ExportHash, Job, JobStatus, Photo, Scan, Setting
 
 log = logging.getLogger(__name__)
+GAMMA = (0.6, 1.6)  # per-channel midtone correction limits
+PCT = (0.5, 99.5)  # stretch end points: percentiles of the picture
+CLAHE_CLIP = 1.5
 RENDER_Q = 95  # an export at another quality re-encodes the render: keep the loss small
+
+
+class AdvancedIn(BaseModel):
+    """Overrides of the steps `colour_params` computes; None leaves a step automatic. Ranges are
+    the ones the pipeline is built for (GAMMA, the percentile and level windows below)."""
+
+    model_config = ConfigDict(extra="forbid")
+    black_pct: Annotated[float, Field(ge=0, le=10)] | None = (
+        None  # stretch: low end point percentile
+    )
+    white_pct: Annotated[float, Field(ge=90, le=100)] | None = None  # stretch: high end point
+    balance: Annotated[int, Field(ge=0, le=100)] | None = (
+        None  # share of the paper-border white lift
+    )
+    gamma_r: Annotated[float, Field(ge=GAMMA[0], le=GAMMA[1])] | None = None  # per-channel midtones
+    gamma_g: Annotated[float, Field(ge=GAMMA[0], le=GAMMA[1])] | None = None
+    gamma_b: Annotated[float, Field(ge=GAMMA[0], le=GAMMA[1])] | None = None
+    l_black: Annotated[float, Field(ge=0, le=40)] | None = None  # LAB lightness that becomes black
+    l_white: Annotated[float, Field(ge=60, le=100)] | None = (
+        None  # LAB lightness that becomes white
+    )
+    clahe_clip: Annotated[float, Field(ge=0.5, le=5)] | None = None  # local contrast clip limit
 
 
 class ColourIn(BaseModel):
@@ -36,6 +61,7 @@ class ColourIn(BaseModel):
     enabled: bool = True  # FR-13 on; new photos: on when faded (auto_colour)
     strength: Annotated[int, Field(ge=0, le=100)] = 100
     clahe: bool = False
+    advanced: AdvancedIn = Field(default_factory=AdvancedIn)
 
 
 class DustIn(BaseModel):
@@ -51,7 +77,6 @@ class DustOut(DustIn):
 
 STATS_PIXELS = 1_000_000  # colour statistics come from a copy this size
 MAX_GAIN = 3.0  # a badly faded channel is stretched at most this much (noise)
-GAMMA = (0.6, 1.6)  # per-channel midtone correction limits
 MAX_AB_SHIFT = 8.0  # residual cast removed in LAB, ΔE units
 FADE_MIN = 0.09  # fade score from which colour restoration is on by default
 LIFTED_BLACK = (0.025, 0.25)  # darkest channel's 0.5th percentile (0..1) on a faded print
@@ -91,16 +116,20 @@ def inset(rgb: NDArray[np.float32]) -> tuple[Box, NDArray[np.float32] | None]:
     return (top, bottom, left, right), edge if paper else None
 
 
-def colour_params(rgb: NDArray[np.float32]) -> dict[str, Any]:
+def colour_params(rgb: NDArray[np.float32], adv: AdvancedIn | None = None) -> dict[str, Any]:
     """Correction for a downscaled photo (float 0..1 RGB), applied by `apply_colour`:
     per-channel percentile stretch (lo, hi); neutral balance, a gain that makes the paper
     border white (prints without one get none: grey-world would take a warm pavement or a
     blue sea for a cast); per-channel gamma that makes the near-neutral midtones grey (black
-    and white stay put); then LAB levels: L stretch and a residual a/b shift."""
+    and white stay put); then LAB levels: L stretch and a residual a/b shift. `adv` overrides
+    single steps (end point percentiles, balance share, gamma, L levels); later steps are
+    computed from the overridden earlier ones."""
+    adv = adv or AdvancedIn()
     (top, bottom, left, right), paper = inset(rgb)
     h, w = rgb.shape[:2]
     px = rgb[top : h - bottom, left : w - right].reshape(-1, 3)
-    lo, hi = np.percentile(px, 0.5, axis=0), np.percentile(px, 99.5, axis=0)
+    lo = np.percentile(px, PCT[0] if adv.black_pct is None else adv.black_pct, axis=0)
+    hi = np.percentile(px, PCT[1] if adv.white_pct is None else adv.white_pct, axis=0)
     # dyes fading unevenly: channel end points drift apart; uniformly low highs are exposure
     drift = max(np.ptp(hi), 2 * np.ptp(lo))
     # fading lightens every dye, so no channel keeps its black; but a print with nothing dark
@@ -114,15 +143,21 @@ def colour_params(rgb: NDArray[np.float32]) -> dict[str, Any]:
     if paper is not None:
         white = np.clip((paper - lo) / (hi - lo), 0.05, 1)
         gain = np.clip(white.max() / white, 1, MAX_PAPER_GAIN)
+    yellowed = gain.max() - 1  # a paper border needing a lift is itself a sign of age
+    if adv.balance is not None:
+        gain = gain ** (adv.balance / 100)
     x = np.clip(x * gain, 0, 1)
     # toned or black-and-white: the stretch leaves (nearly) no colour, and toning is no fade
     mono = float(np.hypot(*_lab(x[:: max(1, len(x) // 20000)])[:, 1:].T).mean()) < MONO_CHROMA
-    yellowed = gain.max() - 1  # a paper border needing a lift is itself a sign of age
     fade = 0.0 if mono else max(yellowed, drift if lifted else 0.0)
     gamma, share = _cast(x)
+    for c, g in enumerate((adv.gamma_r, adv.gamma_g, adv.gamma_b)):
+        if g is not None:
+            gamma[c] = g
     lab = _lab(x**gamma)
     l_lo, l_hi = np.percentile(lab[:, 0], [0.5, 99.5])
     l_lo, l_hi = min(l_lo, 50 - 50 / MAX_GAIN), max(l_hi, 50 + 50 / MAX_GAIN)
+    l_lo, l_hi = adv.l_black if adv.l_black is not None else l_lo, adv.l_white or l_hi
     grey = _neutral_mask(lab)
     ab = -share * np.median(lab[grey, 1:], axis=0) if grey.any() else np.zeros(2)
     return {
@@ -164,7 +199,9 @@ def _cast(x: NDArray[np.float32]) -> tuple[NDArray[np.float64], float]:
     return gamma**share, share
 
 
-def apply_colour(x: pyvips.Image, p: dict[str, Any], clahe: bool) -> pyvips.Image:
+def apply_colour(
+    x: pyvips.Image, p: dict[str, Any], clahe: bool, clip: float = CLAHE_CLIP
+) -> pyvips.Image:
     """`colour_params` on the full image (float 0..1 RGB in, 8-bit sRGB out)."""
     lo, hi = np.array(p["lo"]), np.array(p["hi"])
     y = ((x - lo.tolist()) / (hi - lo).tolist()).clamp(min=0, max=1)
@@ -174,7 +211,7 @@ def apply_colour(x: pyvips.Image, p: dict[str, Any], clahe: bool) -> pyvips.Imag
     light = ((lab[0] - l_lo) * (100 / (l_hi - l_lo))).clamp(min=0, max=100)
     if clahe:  # on L only (per RGB channel it shifts colours); uint8 L of one photo, not a page
         l8 = (light * 2.55).cast("uchar").numpy()
-        tiles = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(8, 8)).apply(l8)
+        tiles = cv2.createCLAHE(clipLimit=clip, tileGridSize=(8, 8)).apply(l8)
         light = pyvips.Image.new_from_array(tiles).cast("float") / 2.55
     lab = light.bandjoin([lab[1] + p["ab"][0], lab[2] + p["ab"][1]]).copy(interpretation="lab")
     return lab.colourspace("srgb")
@@ -354,18 +391,33 @@ def find_duplicate(s: Session, photo: Photo) -> tuple[str | None, str | None]:
     return i, "duplicate" if p <= DUPLICATE and d <= DHASH_AGREES else "possible"
 
 
-def stats(data: Path, photo: Photo) -> dict[str, Any]:
+def stats(data: Path, photo: Photo, adv: AdvancedIn | None = None) -> dict[str, Any]:
     """`colour_params` of the master, from a block-average shrink on a sequential read of its
     own (the cheapest in memory)."""
     master = imaging.open_image(data / photo.master_path)
     k = max(1, int((master.width * master.height / STATS_PIXELS) ** 0.5))
-    return colour_params(to_unit(master.shrink(k, k)).numpy())
+    return colour_params(to_unit(master.shrink(k, k)).numpy(), adv)
 
 
 def auto_colour(params: dict[str, Any]) -> dict[str, Any]:
     """The default colour settings: on only for a print that looks faded (an unfaded, toned or
     low-key one would only lose its own look); the user can still turn it on."""
     return ColourIn(enabled=params["fade"] >= FADE_MIN).model_dump()
+
+
+def auto_colour_on(db: Session, scan: Scan) -> bool:
+    """Whether photos cut from `scan` are corrected automatically: the scan's own choice, else
+    the setting `auto_colour` (off by default: originals are kept as they are)."""
+    if scan.auto_colour is not None:
+        return scan.auto_colour
+    row = db.get(Setting, "auto_colour")
+    return bool(row and row.value)
+
+
+def default_colour(db: Session, scan: Scan) -> dict[str, Any] | None:
+    """Colour settings of a new photo: switched off, or None to let the first render decide by
+    fade (`auto_colour`)."""
+    return None if auto_colour_on(db, scan) else ColourIn(enabled=False).model_dump()
 
 
 def process(data: Path, photo: Photo) -> pyvips.Image:
@@ -379,7 +431,12 @@ def process(data: Path, photo: Photo) -> pyvips.Image:
         params = stats(data, photo)
         colour = ColourIn.model_validate(auto_colour(params))
     if colour.enabled and colour.strength:
-        out = apply_colour(x, params or stats(data, photo), colour.clahe)
+        out = apply_colour(
+            x,
+            params or stats(data, photo, colour.advanced),
+            colour.clahe,
+            colour.advanced.clahe_clip or CLAHE_CLIP,
+        )
         s = colour.strength / 100
         img = (x * 255 * (1 - s) + out * s) if s < 1 else out
     else:
@@ -408,6 +465,9 @@ def enqueue_render(s: Session, photo: Photo) -> None:
     """The cached render no longer matches the settings: drop it (render() then builds the
     image on request) and queue a render job unless one is waiting."""
     photo.render_path = None
+    # an explicit UPDATE: if a render job committed a path since this row was loaded, the attribute
+    # assignment above is no change and would leave that stale render in place
+    s.execute(update(Photo).where(Photo.id == photo.id).values(render_path=None))
     jobs.enqueue_once(s, "photo_render", photo.id)
 
 
@@ -455,11 +515,15 @@ def photo_render(payload: dict[str, Any]) -> None:
             folder = data / "photos" / photo.id
             tmp = folder / "render.tmp.jpg"
             process(data, photo).jpegsave(str(tmp), Q=RENDER_Q)
+            small = pyvips.Image.thumbnail(str(tmp), HASH_SIDE).numpy()
+            # take the write lock first, then look again: a PATCH that drops the render cannot
+            # land between the check and the commit (it waits for this one)
+            s.execute(update(Photo).where(Photo.id == photo.id).values(id=photo.id))
             s.refresh(photo)
             if _inputs(data, photo) != seen:  # changed meanwhile: the job queued then redoes it
+                s.rollback()
                 tmp.unlink()
                 return
-            small = pyvips.Image.thumbnail(str(tmp), HASH_SIDE).numpy()
             os.replace(tmp, folder / "render.jpg")
             photo.render_path = f"photos/{photo.id}/render.jpg"
             photo.phash, photo.dhash = hashes(np.ascontiguousarray(small[..., :3]))
@@ -511,6 +575,30 @@ def photo_dust(payload: dict[str, Any]) -> None:
 
 jobs.HANDLERS["photo_dust"] = photo_dust
 
+settings_router = APIRouter(
+    prefix="/api/settings", tags=["restore"], dependencies=[Depends(require_session)]
+)
+
+
+class AutoColourIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+@settings_router.get("/auto_colour")
+def get_auto_colour(db: Db) -> AutoColourIn:
+    row = db.get(Setting, "auto_colour")
+    return AutoColourIn(enabled=bool(row and row.value))
+
+
+@settings_router.put("/auto_colour")
+def put_auto_colour(body: AutoColourIn, db: Db) -> AutoColourIn:
+    """Correct faded photos automatically: for photos cut after the change (a scan can override)."""
+    db.merge(Setting(key="auto_colour", value=body.enabled))
+    db.commit()
+    return body
+
+
 router = APIRouter(prefix="/api/photos", tags=["restore"], dependencies=[Depends(require_session)])
 MAX_MASK_BYTES = 8 * 1024 * 1024  # a 3000 px PNG mask is far smaller
 
@@ -522,6 +610,44 @@ def _mask_of(db: Session, photo_id: str) -> tuple[Photo, Path]:
     if not DustOut.model_validate(photo.dust or {}).mask or not path.is_file():
         raise HTTPException(404, "dustmask_not_found")
     return photo, path
+
+
+class ColourAuto(BaseModel):
+    """What the automatic colour steps compute for one photo, in the units of `AdvancedIn`."""
+
+    black_pct: float
+    white_pct: float
+    balance: int  # 100: the paper-border white lift in full
+    paper: bool  # a paper border was found (without one the balance does nothing)
+    gamma: list[float]  # r, g, b
+    l_black: float
+    l_white: float
+    clahe_clip: float
+    fade: float
+
+
+def describe_auto(params: dict[str, Any]) -> ColourAuto:
+    l_black, l_white = params["l"]
+    return ColourAuto(
+        black_pct=PCT[0],
+        white_pct=PCT[1],
+        balance=100,
+        paper=bool(max(params["gain"]) > 1),
+        gamma=[float(g) for g in params["gamma"]],
+        l_black=float(l_black),
+        l_white=float(l_white),
+        clahe_clip=CLAHE_CLIP,
+        fade=float(params["fade"]),
+    )
+
+
+@router.get("/{photo_id}/colour/auto")
+def colour_auto(photo_id: str, db: Db) -> ColourAuto:
+    """The automatic values of the colour steps for this photo (the Advanced panel's defaults),
+    computed from its master with no overrides."""
+    if (photo := db.get(Photo, photo_id)) is None or not photo.master_path:
+        raise HTTPException(404, "photo_not_found")
+    return describe_auto(stats(Settings.from_env().data, photo))
 
 
 @router.get("/{photo_id}/dustmask")

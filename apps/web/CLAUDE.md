@@ -14,3 +14,8 @@ Next.js 16 static export (`output: 'export'`, `trailingSlash: true`) on Bun, Rea
 - Navigation uses `@/i18n/navigation` (locale-aware links); URLs end with a slash.
 - The session is probed with `GET /api/session`; state-changing requests send `X-ImmaScan: 1`.
 - Logic worth testing goes in plain `.ts` files next to a `*.test.ts` (`bun test`); no component test setup in m0.
+
+## End-to-end tests (outside the gate)
+
+- `bun run build && bun run e2e` (Playwright with system Chrome, `uv`, the Python deps and `exiftool`; `scripts/dev_exiftool.sh` provides it). `playwright.config.ts` starts the API on a throw-away data dir and serves `out/`; `e2e/flow.spec.ts` is the whole flow, `e2e/screens.spec.ts` runs axe on every screen in both colour schemes.
+- Docs screenshots: `E2E_SHOTS=1 E2E_FACES="a.jpg b.jpg c.jpg" bun run e2e shots` (public-domain portraits only, listed in `docs/screenshots/SOURCES.md`).

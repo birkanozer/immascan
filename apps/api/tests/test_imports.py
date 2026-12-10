@@ -9,7 +9,9 @@ from fastapi.testclient import TestClient
 from immascan_api import imports, jobs, scans, support
 from immascan_api.jobs import JobError
 from immascan_api.main import create_app
+from immascan_api.models import Scan
 from PIL import Image
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 
@@ -173,3 +175,25 @@ def test_pixel_limit_is_for_imports_not_for_scans(app_client: TestClient, data_d
     with Session(app_client.app.state.engine) as db:  # type: ignore[attr-defined]
         scan = scans.save_scan(db, data_dir, path, source="scan", dpi=2400)
         assert (scan.width, scan.height, scan.bit_depth) == (17_000, 12_000, 1)
+
+
+@pytest.mark.parametrize(
+    ("query", "stored"), [("", None), ("?auto_colour=true", True), ("?auto_colour=false", False)]
+)
+def test_import_carries_the_colour_choice_to_the_scan(
+    app_client: TestClient, query: str, stored: bool | None
+) -> None:
+    r = app_client.post(
+        f"/api/imports{query}", files=[("files", ("a.jpg", image("JPEG"), "image/jpeg"))]
+    )
+    item = r.json()["items"][0]
+    run(item)
+    engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    with Session(engine) as s:
+        assert s.scalars(select(Scan.auto_colour)).one() is stored
+    assert (
+        app_client.post(
+            "/api/imports?auto_colour=maybe", files=[("files", ("a.jpg", b"x"))]
+        ).status_code
+        == 422
+    )

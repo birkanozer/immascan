@@ -30,6 +30,7 @@ def noop(payload: dict[str, Any]) -> None:
 
 # Handlers run in worker processes, so they must be importable top-level functions. Feature
 # modules add theirs here at import (main imports every router module).
+NO_RETRY = ("scan_split", "scan_crop")
 HANDLERS: dict[str, Callable[[dict[str, Any]], None]] = {"noop": noop}
 
 
@@ -129,6 +130,8 @@ async def run_dispatcher(engine: Engine, workers: int) -> None:
         except Exception as e:
             # no traceback, bounded size
             error = str(e) if isinstance(e, JobError) else f"{type(e).__name__}: {e}"[:500]
+            if not isinstance(e, JobError):  # an unexpected failure: the kind and id only
+                log.warning("job %s (%s) failed: %s", job_id, kind, type(e).__name__)
         try:
             await asyncio.to_thread(_finish, engine, job_id, error)
         except Exception:  # row stays `running` and is re-queued on the next start
@@ -207,6 +210,10 @@ def get_job(job_id: str, db: Db) -> JobOut:
 
 @router.post("/{job_id}/retry", status_code=202)
 def retry_job(job_id: str, db: Db) -> JobOut:
+    # a split or crop is redone from the Split screen: replaying an old one would re-cut the
+    # scan from stale boxes and drop the photos (and their metadata) made since
+    if (old := db.get(Job, job_id)) is not None and old.kind in NO_RETRY:
+        raise HTTPException(409, "job_not_retryable")
     job = db.scalars(
         update(Job)
         .where(Job.id == job_id, Job.status == JobStatus.FAILED)

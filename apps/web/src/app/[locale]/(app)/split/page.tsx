@@ -10,7 +10,7 @@ import {runJob} from '@/lib/jobs';
 import {angleTo, clamp, corners, type Point, type Rect, resizeCorner} from '@/lib/rect';
 
 type Box = Rect & {id: string | null; key: number};
-type Rects = {width: number; height: number; rects: (Rect & {id: string})[]};
+type Rects = {width: number; height: number; rects: (Rect & {id: string})[]; busy: boolean};
 type Drag = {key: number; mode: 'move' | 'rotate' | number; start: Point; rect: Rect};
 
 export default function Page() {
@@ -30,6 +30,7 @@ function Split() {
     queryKey: ['rects', scan],
     queryFn: () => api<Rects>(`/scans/${scan}/rects`),
     enabled: !!scan,
+    refetchInterval: (q) => (q.state.data?.busy ? 1000 : false), // the page was opened while the first split still ran
   });
   const [boxes, setBoxes] = useState<Box[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
@@ -58,6 +59,7 @@ function Split() {
   if (data.isError) return <p role="alert">{t(errorKey(errorCode(data.error)))}</p>;
   if (!data.data) return <p aria-busy="true">{t('app.loading')}</p>;
   const {width, height} = data.data;
+  const working = busy || data.data.busy;
   const step = width / 200;
 
   const update = (key: number, f: (r: Rect) => Rect) =>
@@ -91,6 +93,7 @@ function Split() {
   }
 
   function startDrag(e: React.PointerEvent, b: Box, mode: Drag['mode']) {
+    if (working) return; // the boxes are about to be replaced
     e.stopPropagation();
     (e.target as Element).setPointerCapture(e.pointerId);
     setSelected(b.key);
@@ -107,6 +110,7 @@ function Split() {
   }
 
   function onKey(e: React.KeyboardEvent, b: Box) {
+    if (working) return;
     const arrows: Record<string, Point> = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]};
     const k = e.key;
     if (k in arrows) {
@@ -129,7 +133,7 @@ function Split() {
         <button
           type="button"
           className="btn"
-          disabled={busy}
+          disabled={working}
           onClick={() => (boxes.length === 0 || confirm(t('split.redetectConfirm'))) && job(`/scans/${scan}/detect`, 'POST')}
         >
           {t('split.redetect')}
@@ -137,7 +141,7 @@ function Split() {
         <button
           type="button"
           className="btn"
-          disabled={busy}
+          disabled={working}
           onClick={() => {
             const key = nextKey.current++;
             setBoxes((bs) => [...bs, {id: null, key, cx: width / 2, cy: height / 2, w: width / 4, h: height / 4, angle: 0}]);
@@ -147,15 +151,15 @@ function Split() {
         >
           {t('split.add')}
         </button>
-        <button type="button" className="btn" disabled={busy || selected === null} onClick={() => remove(selected!)}>
+        <button type="button" className="btn" disabled={working || selected === null} onClick={() => remove(selected!)}>
           {t('split.delete')}
         </button>
         <span className="spacer" />
-        {busy && <span aria-live="polite">{t('split.working')}</span>}
+        {working && <span aria-live="polite">{t('split.working')}</span>}
         <button
           type="button"
           className="btn"
-          disabled={busy}
+          disabled={working}
           onClick={() =>
             job(`/scans/${scan}/rects`, 'PUT', {rects: boxes.map(({key: _, ...b}) => b)}, () => router.push('/review'))
           }

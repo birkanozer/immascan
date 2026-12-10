@@ -1,6 +1,16 @@
+import {useQuery} from '@tanstack/react-query';
 import {api, ApiError} from './api';
+import {type Job, jobActive} from './scan';
 
-type Job = {id: string; status: 'queued' | 'running' | 'done' | 'failed'};
+export type JobRow = Job & {kind: string; created_at: string};
+
+/** The newest jobs (the Jobs screen, the header indicator and the Scan page share this query). */
+export const useJobList = () =>
+  useQuery({
+    queryKey: ['jobs'],
+    queryFn: () => api<{items: JobRow[]}>('/jobs?limit=50'),
+    refetchInterval: (q) => (q.state.data?.items.some((j) => jobActive(j.status)) ? 2000 : 15_000),
+  });
 
 /** Start a job-returning request (202 + job) and poll it until it ends; failed → `job_failed`. */
 export async function runJob(path: string, method: string, body?: unknown): Promise<void> {

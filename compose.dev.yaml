@@ -1,0 +1,48 @@
+# Local development server, separate from the production deploy/compose.yaml (GHCR image).
+# Dev server = `docker compose -f compose.dev.yaml up -d --build`  (builds from this working tree)
+# http://localhost:8480 ; data lives under ${IMMASCAN_DEV_DIR:-/data/immascan-dev}: data/ export/ models/insightface/
+# (create them first, owned by uid 1000, or set `user:` to yours).
+name: immascan-dev
+services:
+  immascan:
+    image: immascan:dev
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args: {IMMASCAN_VERSION: dev}
+    restart: unless-stopped
+    user: "1000:1000"
+    ports: ["8480:8470"]
+    volumes:
+      - "${IMMASCAN_DEV_DIR:-/data/immascan-dev}/data:/data"
+      - "${IMMASCAN_DEV_DIR:-/data/immascan-dev}/export:/export"
+    environment:
+      IMMASCAN_LOG_LEVEL: debug
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+  # Optional runner (non-commercial weights, downloaded by you): in Settings > Models add the runner
+  # at http://model-insightface:8471. Set IMMASCAN_ACCEPT_LICENCE=true (shell or .env) only after
+  # reading the licence shown there; empty means it downloads nothing.
+  model-insightface:
+    image: immascan-model:dev
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.model-runner
+      args: {IMMASCAN_VERSION: dev}
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      IMMASCAN_MODEL: insightface-buffalo_l
+      IMMASCAN_ACCEPT_LICENCE: "${IMMASCAN_ACCEPT_LICENCE:-}"
+    volumes:
+      - "${IMMASCAN_DEV_DIR:-/data/immascan-dev}/models/insightface:/models"
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

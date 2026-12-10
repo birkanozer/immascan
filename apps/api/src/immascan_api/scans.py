@@ -45,6 +45,7 @@ class ScanRequest(BaseModel):
     scanner_id: str
     dpi: int
     mode: Literal["color", "gray", "lineart"]
+    auto_colour: bool | None = None  # this scan's choice; None follows the setting
 
 
 def save_scan(
@@ -56,6 +57,7 @@ def save_scan(
     dpi: int | None = None,
     original_name: str | None = None,
     scan_id: str | None = None,
+    auto_colour: bool | None = None,
 ) -> Scan:
     """Record the image at `path` (inside `data`) as a new scan. Only the header is read.
     Raises JobError (`unsupported_image`); the caller decides what that means."""
@@ -70,6 +72,7 @@ def save_scan(
         width=width,
         height=height,
         bit_depth=depth,
+        auto_colour=auto_colour,
     )
     if scan_id:
         scan.id = scan_id
@@ -105,15 +108,18 @@ def ingest(db: Session, data: Path, path: Path, **kw: Any) -> Scan:
     read but does not decode is not kept: the row goes (the caller deletes the file). Raises
     JobError."""
     scan = save_scan(db, data, path, **kw)
+    # its own job: a failed split must not fail (or delete) the saved scan. Queued with the row
+    # (before the preview) so the Split page never sees a scan with neither boxes nor a job.
+    job = Job(kind="scan_split", payload={"scan_id": scan.id})
+    db.add(job)
+    db.commit()
     try:
         make_preview(path, scan.id, scan.dpi)
     except pyvips.Error as e:
+        db.delete(job)
         db.delete(scan)
         db.commit()
         raise JobError("unsupported_image") from e
-    # its own job: a failed split must not fail (or delete) the saved scan
-    db.add(Job(kind="scan_split", payload={"scan_id": scan.id}))
-    db.commit()
     return scan
 
 
@@ -140,7 +146,15 @@ def scan_job(payload: dict[str, Any]) -> None:
                         scanner.capabilities or {}, dpi
                     ):
                         raise JobError("scan_failed")
-                ingest(db, settings.data, path, source="scan", dpi=dpi, scan_id=scan_id)
+                ingest(
+                    db,
+                    settings.data,
+                    path,
+                    source="scan",
+                    dpi=dpi,
+                    scan_id=scan_id,
+                    auto_colour=payload.get("auto_colour"),
+                )
             except JobError as e:  # not a usable image: nothing to keep
                 path.unlink(missing_ok=True)
                 raise JobError("scan_failed") from e

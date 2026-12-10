@@ -9,13 +9,8 @@
     "jobs": "Jobs",
     "settings": "Settings"
   },
-  "header": {"language": "Language", "logout": "Log out"},
-  "placeholder": {
-    "review": "Review will appear here.",
-    "people": "People will appear here.",
-    "export": "Export will appear here.",
-    "jobs": "Jobs will appear here."
-  },
+  "header": {"language": "Language", "logout": "Log out", "scanning": "Scanning…", "running": "{count, plural, one {# job running} other {# jobs running}}"},
+  "jobs": {"empty": "No jobs yet.", "kind": "Job", "status": "Status", "created": "Started", "actions": "Actions", "retry": "Retry", "kinds": {"scan": "Scan", "import": "Import", "scan_split": "Split", "scan_crop": "Crop", "photo_render": "Photo processing", "photo_dust": "Dust detection", "photo_faces": "Face detection", "re_embed": "Re-embedding faces", "export": "Export", "cleanup": "Cleanup", "geo_pack": "Place pack", "tile_region": "Map region"}},
   "job": {
     "queued": "Waiting…",
     "running": "Working…",
@@ -38,6 +33,11 @@
     "lowDpi": "This scanner's highest resolution is below 600 dpi, which limits the quality of small prints.",
     "tip": "Tip: cover the prints with a dark sheet for better separation.",
     "start": "Scan",
+    "colour": "Automatic colour correction for photos from this scan or import",
+    "colourFollow": "Follow the setting in Settings",
+    "colourOn": "On: correct faded photos",
+    "colourOff": "Off: keep the photos as scanned",
+    "colourHelp": "Off by default, so originals are kept. You can still turn colour restoration on for a single photo in Review.",
     "job": "Scan"
   },
   "add": {
@@ -100,12 +100,12 @@
       "yes": "Yes",
       "no": "No",
       "planned": "Planned",
-      "pending": "Pending verification"
+      "pending": "Not available yet"
     },
     "notes": {
       "escl_l3350": "Verified on an Epson L3350: eSCL network scanning works up to 1200 dpi, as JPEG.",
       "usb_l3350": "The free SANE backends do not support the Epson L3350 over USB (USB id 04b8:1407).",
-      "epsonscan2_pending": "epsonscan2 support is pending verification."
+      "epsonscan2_pending": "an epsonscan2 variant is not available yet."
     }
   },
   "setup": {
@@ -210,6 +210,8 @@
     "hint": "← → browse, [ ] rotate, hold \\ for the original, Ctrl+Enter ready.",
     "batch": "Edit several photos at once",
     "batchHint": "Tick two or more photos to set their date, place or description together.",
+    "batchReady": "Mark {count} selected ready ✓",
+    "batchUnready": "Move {count} selected back to review",
     "pick": "Select photo {n}",
     "ready": "Ready ✓",
     "unready": "Back to review",
@@ -248,7 +250,8 @@
     "photo_gone": "The photo no longer exists.",
     "target_gone": "The target no longer exists.",
     "secret_unreadable": "The stored password cannot be read. Enter it again.",
-    "job_not_found": "That export no longer exists.",
+    "job_not_found": "That job no longer exists.",
+    "job_not_retryable": "This job cannot be retried here. Redo it from the Split screen.",
     "scanner_unreachable": "The scanner cannot be reached. Check that it is on and on the same network.",
     "scanner_busy": "The scanner is busy. Try again in a minute.",
     "scanner_unsupported": "This scanner is not supported.",
@@ -300,6 +303,8 @@
     "photo_exported": "This photo is already exported.",
     "photo_not_cut": "This photo has no crop yet. Check the split first.",
     "dustmask_not_found": "Look at the dust mask before approving it.",
+    "worker_crashed": "The worker stopped unexpectedly. Retry the job.",
+    "unknown_kind": "This kind of job is not known.",
     "unknown": "Something went wrong."
   },
   "restore": {
@@ -328,6 +333,26 @@
     "colourOn": "Restore colour",
     "strength": "Strength {n} %",
     "clahe": "Local contrast",
+    "advanced": {
+      "title": "Advanced",
+      "loading": "Working out the automatic values…",
+      "failed": "The automatic values could not be worked out.",
+      "help": "Every step of the colour restoration. The sliders start at the values worked out for this photo; move one to override it, or press Auto to hand it back.",
+      "noPaper": "No paper border was found on this print, so the neutral balance has nothing to lift.",
+      "blackPoint": "Black point (percentile)",
+      "whitePoint": "White point (percentile)",
+      "balance": "Neutral balance (paper border made white)",
+      "gammaR": "Red midtones (gamma)",
+      "gammaG": "Green midtones (gamma)",
+      "gammaB": "Blue midtones (gamma)",
+      "lBlack": "Lightness that becomes black",
+      "lWhite": "Lightness that becomes white",
+      "claheClip": "Local contrast clip limit",
+      "automatic": "automatic",
+      "automaticWas": "set by you; automatic is {value}",
+      "auto": "Auto",
+      "reset": "Reset to automatic"
+    },
     "rendering": "Updating the processed photo…"
   },
   "meta": {
@@ -337,6 +362,8 @@
     "description": "Description",
     "noDate": "No date yet.",
     "dismiss": "Dismiss",
+    "mapNotice": "This map loads tiles from OpenFreeMap, which sees the area you look at.",
+    "mapNoticeSwitch": "Switch online tiles off",
     "save": "Save",
     "batch": "Editing {count} photos. Only the fields you change are applied.",
     "place": "Place",
@@ -358,7 +385,7 @@
       "title": "Maps",
       "online": "Online map",
       "onlineTiles": "Use online map tiles",
-      "onlineHelp": "The map loads tiles from OpenFreeMap in your browser while you pick a place (© OpenStreetMap contributors). Turn it off to use a downloaded region only.",
+      "onlineHelp": "Online tiles are on by default: opening a map loads tiles from OpenFreeMap in your browser (© OpenStreetMap contributors), so that server sees which area you look at. Turn it off to use a downloaded region only. Downloading a region (Protomaps) or a place pack (GeoNames) happens only when you start it.",
       "sourceUrl": "Offline source (PMTiles URL)",
       "sourceHelp": "Leave empty for the latest daily Protomaps build. Regions are copied from this archive with range requests.",
       "save": "Save",
@@ -368,7 +395,8 @@
       "newRegion": "Download a region",
       "newHelp": "Move the map to the area you want, then use the visible area, or type the corners. Higher detail needs far more space.",
       "useView": "Use visible area",
-      "useCountry": "Use an installed country",
+      "useCountry": "Choose a country",
+      "countryHelp": "Fills in the corners from a country outline (Natural Earth, approximate). You can still draw on the map or type coordinates.",
       "name": "Name",
       "west": "West (longitude)",
       "south": "South (latitude)",
@@ -391,7 +419,7 @@
       "save": "Save",
       "delete": "Delete",
       "packs": "Place name packs (GeoNames)",
-      "packsHelp": "Place search works offline from packs you download here. Cities packs list towns above a population; country packs add towns, regions, mountains and water.",
+      "packsHelp": "Place search works offline from packs you download here, for any country (one pack per country). Cities packs list towns above a population; country packs add towns, regions, mountains and water.",
       "pack": "Pack",
       "cities": "Cities over {n} inhabitants",
       "rows": "{n} places",
@@ -400,7 +428,8 @@
       "packFailed": "The download failed. Check the connection and try again.",
       "credit": "Place names from",
       "nominatim": "Nominatim (online search)",
-      "nominatimHelp": "Off by default. Enter a Nominatim server address to also search online; searches are limited to one per second. Leave empty to stay offline.",
+      "nominatimOn": "Use online place search (Nominatim)",
+      "nominatimHelp": "Off by default: place search works offline from your place packs. When on, pressing Enter or “Search online” in the photo panel also asks the server below. The public server allows at most one request per second, no search-as-you-type, and sends an identifying “ImmaScan” user agent with no personal data; only the text you search for is sent.",
       "nominatimUrl": "Server address"
     }
   },
@@ -485,8 +514,14 @@
     "retry": "Try again",
     "reembedding": "Re-embedding {count} samples…",
     "runnerUrl": "Runner URL",
+    "runnerUrlHelp": "With the compose example: http://model-insightface:8471; otherwise http://HOST-IP:8471",
     "addRunner": "Add runner",
     "licenceHint": "A runner waits until you accept its licence: read it above, then set IMMASCAN_ACCEPT_LICENCE=true on that runner and restart it. Its weights are downloaded by the runner, never shipped with ImmaScan."
+  },
+  "autoColour": {
+    "title": "Colour correction",
+    "label": "Correct faded photos automatically",
+    "help": "Off by default, so your photos stay as scanned. When on, newly cut photos that look faded get colour restoration (you can still change it per photo in Review). The Scan page can override this for one scan or import. Photos cut earlier keep their settings."
   },
   "stageSettings": {
     "title": "Life stages",

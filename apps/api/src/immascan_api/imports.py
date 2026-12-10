@@ -5,6 +5,7 @@ limit) happens in the worker: one `import` job per accepted file."""
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
@@ -137,7 +138,7 @@ async def receive(request: Request, folder: Path, limit: int) -> list[Upload]:
     return uploads
 
 
-def import_job(payload: dict[str, str]) -> None:
+def import_job(payload: dict[str, Any]) -> None:
     """Job handler (worker process): header read, pixel limit, scans row. A refused file is
     deleted."""
     settings = Settings.from_env()
@@ -156,6 +157,7 @@ def import_job(payload: dict[str, str]) -> None:
                     source="import",
                     original_name=payload["name"] or None,
                     scan_id=payload["scan_id"],
+                    auto_colour=payload.get("auto_colour"),
                 )
             except JobError:
                 path.unlink(missing_ok=True)
@@ -177,7 +179,9 @@ class ImportOut(BaseModel):
     items: list[ImportItem]
 
 
-def queue(db: Session, folder: Path, uploads: list[Upload]) -> ImportOut:
+def queue(
+    db: Session, folder: Path, uploads: list[Upload], auto_colour: bool | None = None
+) -> ImportOut:
     items = []
     for up in uploads:
         name = clean_name(up.name)
@@ -189,7 +193,12 @@ def queue(db: Session, folder: Path, uploads: list[Upload]) -> ImportOut:
         up.path.replace(final)
         job = Job(
             kind="import",
-            payload={"path": f"scans/{up.id}{ext}", "name": name or "", "scan_id": up.id},
+            payload={
+                "path": f"scans/{up.id}{ext}",
+                "name": name or "",
+                "scan_id": up.id,
+                "auto_colour": auto_colour,
+            },
         )
         try:
             db.add(job)
@@ -202,11 +211,11 @@ def queue(db: Session, folder: Path, uploads: list[Upload]) -> ImportOut:
 
 
 @router.post("", status_code=202)
-async def create_import(request: Request, db: Db) -> ImportOut:
+async def create_import(request: Request, db: Db, auto_colour: bool | None = None) -> ImportOut:
     settings = Settings.from_env()
     folder = settings.data / "scans"
     folder.mkdir(parents=True, exist_ok=True)
     uploads = await receive(request, folder, settings.max_upload_mb * 1024 * 1024)
     if not uploads:
         raise HTTPException(422, "no_files")
-    return await run_in_threadpool(queue, db, folder, uploads)
+    return await run_in_threadpool(queue, db, folder, uploads, auto_colour)

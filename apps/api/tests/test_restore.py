@@ -1,6 +1,7 @@
 import hashlib
 import time
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -8,12 +9,13 @@ import pytest
 import pyvips
 from fastapi.testclient import TestClient
 from immascan_api import imaging, restore
-from immascan_api.models import ExportHash, Job, Photo
+from immascan_api.models import ExportHash, Job, Photo, Scan
 from numpy.typing import NDArray
 from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from test_photos import split_page
+from test_split import THREE, add_scan, photos, run_job
 
 
 def idle(client: TestClient) -> None:
@@ -466,10 +468,10 @@ def test_first_render_keeps_a_colour_set_meanwhile(
     chosen = {"enabled": True, "strength": 30, "clahe": True}
     stats = restore.stats
 
-    def slow_stats(data: Path, p: Photo) -> dict[str, object]:
+    def slow_stats(data: Path, p: Photo, adv: object = None) -> dict[str, object]:
         with Session(engine) as s, s.begin():  # the user's PATCH lands while stats run
             s.get_one(Photo, photo.id).colour = chosen
-        return stats(data, p)
+        return stats(data, p, adv)  # type: ignore[arg-type]
 
     monkeypatch.setattr(restore, "stats", slow_stats)
     restore.photo_render({"photo_id": photo.id})
@@ -481,3 +483,136 @@ def test_a_mask_is_approved_only_once_it_exists(app_client: TestClient, data_dir
     url = f"/api/photos/{photo.id}"
     res = app_client.patch(url, json={"dust": {"enabled": True, "approved": True}})
     assert res.status_code == 409 and res.json()["detail"] == "dustmask_not_found"
+
+
+def faded_scan(client: TestClient, data: Path, auto_colour: bool | None) -> list[Photo]:
+    """Split a badly faded page (yellowed, lifted blacks) whose scan carries `auto_colour`."""
+    scan_id = add_scan(client, data, THREE[:1])
+    engine: Engine = client.app.state.engine  # type: ignore[attr-defined]
+    with Session(engine) as s, s.begin():
+        scan = s.get_one(Scan, scan_id)
+        scan.auto_colour = auto_colour
+        img = cv2.imread(str(data / scan.path)).astype(np.float32) / 255  # BGR
+        faded = img * [0.52, 0.72, 0.78] + [0.06, 0.12, 0.14]
+        cv2.imwrite(str(data / scan.path), (faded * 255).astype(np.uint8))
+    assert run_job(client, "scan_split", scan_id=scan_id)["status"] == "done"
+    idle(client)
+    return photos(client, scan_id)
+
+
+def test_automatic_colour_is_off_by_default(app_client: TestClient, data_dir: Path) -> None:
+    assert app_client.get("/api/settings/auto_colour").json() == {"enabled": False}
+    [photo] = faded_scan(app_client, data_dir, None)
+    assert photo.colour == restore.ColourIn(enabled=False).model_dump()  # faded, left alone
+    assert app_client.get(f"/api/photos/{photo.id}").json()["colour"]["enabled"] is False
+
+
+@pytest.mark.parametrize(
+    ("setting", "scan_choice", "enabled"),
+    [(False, None, False), (True, None, True), (False, True, True), (True, False, False)],
+)
+def test_scan_choice_beats_the_setting(
+    app_client: TestClient, data_dir: Path, setting: bool, scan_choice: bool | None, enabled: bool
+) -> None:
+    assert app_client.put("/api/settings/auto_colour", json={"enabled": setting}).status_code == 200
+    [photo] = faded_scan(app_client, data_dir, scan_choice)
+    assert photo.colour is not None and photo.colour["enabled"] is enabled
+
+
+def test_setting_is_validated(app_client: TestClient) -> None:
+    assert app_client.put("/api/settings/auto_colour", json={"enabled": "x"}).status_code == 422
+    assert app_client.put("/api/settings/auto_colour", json={"on": True}).status_code == 422
+
+
+def advanced_params(**adv: float) -> dict[str, Any]:
+    faded = scene() * [0.78, 0.72, 0.52] + [0.14, 0.12, 0.06]
+    return restore.colour_params(faded.astype(np.float32), restore.AdvancedIn(**adv))
+
+
+def test_advanced_values_override_the_computed_ones() -> None:
+    auto = advanced_params()
+    assert advanced_params() == auto  # nothing set: the automatic result, unchanged
+    g = advanced_params(gamma_g=1.25)
+    assert g["gamma"][1] == 1.25 and g["gamma"][0] == auto["gamma"][0]  # one channel only
+    lv = advanced_params(l_black=12, l_white=88)
+    assert lv["l"] == [12, 88] and lv["lo"] == auto["lo"]
+    wide = advanced_params(black_pct=5, white_pct=95)
+    assert (np.array(wide["lo"]) > np.array(auto["lo"])).all()  # a higher black point
+    assert (np.array(wide["hi"]) < np.array(auto["hi"])).all()
+    none = advanced_params(balance=0)
+    assert none["gain"] == [1.0, 1.0, 1.0]
+    half = advanced_params(balance=50)
+    assert np.allclose(half["gain"], np.array(auto["gain"]) ** 0.5)
+
+
+def test_advanced_values_change_the_render(data_dir: Path) -> None:
+    folder = data_dir / "photos" / "p"
+    folder.mkdir(parents=True)
+    faded = (scene() * [0.78, 0.72, 0.52] + [0.14, 0.12, 0.06]) * 255
+    cv2.imwrite(str(folder / "master.tif"), faded.astype(np.uint8)[..., ::-1])
+    photo = Photo(master_path="photos/p/master.tif", rotation=0)
+
+    def out(**adv: float) -> NDArray[np.float32]:
+        photo.colour = {"enabled": True, "advanced": adv}
+        return np.asarray(restore.process(data_dir, photo).numpy(), np.float32)
+
+    auto = out()
+    assert np.array_equal(auto, out())  # deterministic
+    assert np.abs(out(gamma_g=1.4) - auto).mean() > 1  # a green gamma moves the picture
+    assert np.abs(out(l_black=25, l_white=75) - auto).mean() > 1
+    photo.colour = {"enabled": True, "clahe": True, "advanced": {"clahe_clip": 4}}
+    strong = np.asarray(restore.process(data_dir, photo).numpy(), np.float32)
+    photo.colour = {"enabled": True, "clahe": True, "advanced": {"clahe_clip": 0.5}}
+    weak = np.asarray(restore.process(data_dir, photo).numpy(), np.float32)
+    assert np.abs(strong - weak).mean() > 0.5  # the clip limit is used
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"black_pct": 11},
+        {"white_pct": 80},
+        {"balance": 101},
+        {"gamma_r": 0.2},
+        {"gamma_b": 2},
+        {"l_black": 50},
+        {"l_white": 50},
+        {"clahe_clip": 9},
+        {"unknown": 1},
+        {"gamma_g": "x"},
+    ],
+)
+def test_advanced_ranges_are_validated(
+    app_client: TestClient, data_dir: Path, bad: dict[str, Any]
+) -> None:
+    photo = split_page(app_client, data_dir)[0]
+    r = app_client.patch(f"/api/photos/{photo.id}", json={"colour": {"advanced": bad}})
+    assert r.status_code == 422
+
+
+def test_advanced_is_stored_rendered_and_auto_is_shown(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    photo = split_page(app_client, data_dir)[0]
+    idle(app_client)
+    url = f"/api/photos/{photo.id}"
+    auto = app_client.get(f"{url}/colour/auto").json()
+    assert (auto["black_pct"], auto["white_pct"], auto["balance"], auto["clahe_clip"]) == (
+        0.5,
+        99.5,
+        100,
+        1.5,
+    )
+    assert len(auto["gamma"]) == 3 and auto["l_black"] < auto["l_white"]
+    body = app_client.patch(
+        url, json={"colour": {"enabled": True, "advanced": {"gamma_g": 1.3}}}
+    ).json()
+    assert body["colour"]["advanced"]["gamma_g"] == 1.3 and not body["rendered"]
+    idle(app_client)
+    assert app_client.get(url).json()["colour"]["advanced"]["gamma_g"] == 1.3
+    assert app_client.get(f"{url}/colour/auto").json() == auto  # the defaults ignore overrides
+    reset = app_client.patch(
+        url, json={"colour": {"enabled": True}}
+    ).json()  # sent whole: back to automatic
+    assert reset["colour"]["advanced"]["gamma_g"] is None
+    assert app_client.get("/api/photos/nope/colour/auto").status_code == 404

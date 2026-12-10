@@ -114,6 +114,9 @@ export function ModelsSettings() {
           {t('runnerUrl')}
           <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} required placeholder="http://model-insightface:8471" />
         </label>
+        <p>
+          <small>{t('runnerUrlHelp')}</small>
+        </p>
         <button type="submit" className="btn" disabled={add.isPending}>
           {t('addRunner')}
         </button>

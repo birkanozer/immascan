@@ -4,6 +4,7 @@ import {useLocale, useTranslations} from 'next-intl';
 import {useEffect, useState} from 'react';
 import {MapView} from '@/components/map-view';
 import {api} from '@/lib/api';
+import {countryList, nameAfterPick} from '@/lib/countries';
 import {errorCode, errorKey} from '@/lib/errors';
 import {type Job, useApi, useJob} from '@/lib/geo';
 import type {Bbox, Region} from '@/lib/map-style';
@@ -84,16 +85,13 @@ function NewRegion() {
   const t = useTranslations('settings.maps');
   const locale = useLocale();
   const [name, setName] = useState('');
+  const [typed, setTyped] = useState(false); // the user wrote the name (a country pick no longer replaces it)
   const [bbox, setBbox] = useState<string[]>(['', '', '', '']);
   const [maxzoom, setMaxzoom] = useState(12);
   const [view, setView] = useState<Bbox | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const job = useJob(jobId);
   const running = job.data !== undefined && ['queued', 'running'].includes(job.data.status);
-  const packs = useQuery({
-    queryKey: ['packs'],
-    queryFn: () => api<{installed: {id: string}[]}>('/geo/packs'),
-  });
   const nums = bbox.map(Number);
   const valid = name.trim() !== '' && bbox.every((v) => v.trim() !== '' && Number.isFinite(Number(v)));
   const body = {bbox: nums, maxzoom};
@@ -106,8 +104,12 @@ function NewRegion() {
     setBbox(b.map((v) => String(Number(v.toFixed(4)))));
     estimate.reset();
   };
-  const fromCountry = async (id: string) => {
-    if (id) set(await api<number[]>(`/geo/packs/${id}/bbox`));
+  const countries = countryList(locale);
+  const fromCountry = (code: string) => {
+    const c = countries.find((x) => x.code === code);
+    if (!c) return;
+    set(c.bbox);
+    setName(nameAfterPick(name, typed, c.name));
   };
   const qc = useQueryClient();
   const jobStatus = job.data?.status;
@@ -115,8 +117,6 @@ function NewRegion() {
     if (jobStatus === 'done') void qc.invalidateQueries({queryKey: ['regions']});
   }, [jobStatus, qc]);
   const labels = ['west', 'south', 'east', 'north'] as const;
-  const countries = packs.data?.installed.filter((p) => !p.id.startsWith('cities')) ?? [];
-  const regionNames = new Intl.DisplayNames(locale, {type: 'region'});
   return (
     <section aria-labelledby="new-h">
       <h2 id="new-h">{t('newRegion')}</h2>
@@ -125,19 +125,20 @@ function NewRegion() {
       <button type="button" className="btn" disabled={!view} onClick={() => view && set(view)}>
         {t('useView')}
       </button>
-      {countries.length > 0 && (
-        <label>
-          {t('useCountry')}
-          <select value="" onChange={(e) => void fromCountry(e.target.value)}>
-            <option value="">–</option>
-            {countries.map((p) => (
-              <option key={p.id} value={p.id}>
-                {regionNames.of(p.id) ?? p.id}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
+      <label>
+        {t('useCountry')}
+        <select value="" onChange={(e) => fromCountry(e.target.value)}>
+          <option value="">–</option>
+          {countries.map((c) => (
+            <option key={c.code} value={c.code}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p>
+        <small>{t('countryHelp')}</small>
+      </p>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -146,7 +147,14 @@ function NewRegion() {
       >
         <label>
           {t('name')}
-          <input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
+          <input
+            value={name}
+            maxLength={100}
+            onChange={(e) => {
+              setName(e.target.value);
+              setTyped(true);
+            }}
+          />
         </label>
         {labels.map((l, i) => (
           <label key={l}>

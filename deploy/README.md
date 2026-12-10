@@ -10,12 +10,12 @@ Needs Docker with Compose. The updater is also the installer (releases from the 
 
 ```sh
 sudo mkdir -p /data/immascan && sudo chown "$USER" /data/immascan   # any dir works: set IMMASCAN_DIR for it
-cd /data/immascan && mkdir data
+cd /data/immascan && mkdir data export     # data: database and photos; export: where Folder targets write
 cp /path/to/immascan/deploy/immascan-update.sh .
 cat > compose.override.yaml <<'YAML'
 services:
   immascan:
-    user: "1000:1000"   # your uid:gid, so ./data needs no chown (the image runs as 10001 by default)
+    user: "1000:1000"   # your uid:gid, so ./data and ./export need no chown (the image runs as 10001 by default)
 YAML
 echo IMMASCAN_TAG=latest > .env
 ./immascan-update.sh        # pulls the image and writes compose.yaml
@@ -34,7 +34,7 @@ docker compose up -d        # http://localhost:8470 : set the password right awa
 Daily, as a systemd **user** timer (assumes `/data/immascan`; otherwise edit `ExecStart` and add `Environment=IMMASCAN_DIR=...`):
 
 ```sh
-mkdir -p ~/.config/systemd/user && cp systemd/immascan-update.* ~/.config/systemd/user/
+mkdir -p ~/.config/systemd/user && cp /path/to/immascan/deploy/systemd/immascan-update.* ~/.config/systemd/user/
 loginctl enable-linger "$USER"      # runs without a login session
 systemctl --user daemon-reload && systemctl --user enable --now immascan-update.timer
 journalctl --user -u immascan-update    # what it did
@@ -54,7 +54,7 @@ services:
       IMMASCAN_LOG_LEVEL: debug
       IMMASCAN_TRUSTED_PROXIES: "172.18.0.1"   # reverse proxy IPs whose X-Forwarded-Proto is trusted  # leak-scan: allow
     mem_limit: 1g                              # Raspberry Pi
-    # network_mode: host                       # scanner discovery (mDNS) on Linux, together with:
+    # network_mode: host                       # host network, for mDNS scanner discovery once it ships (Linux), together with:
     # ports: !reset []
 
   model-insightface:                           # optional model runner, non-commercial weights downloaded by you
@@ -70,6 +70,8 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 ```
+
+Then in Settings > Models add the runner at `http://model-insightface:8471` (the compose service name resolves on the compose network; a runner elsewhere on your LAN is `http://HOST-IP:8471`).
 
 To change the port, set `ports: !override ["9000:8470"]` (and keep the container side 8470).
 

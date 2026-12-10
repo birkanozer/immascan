@@ -40,3 +40,7 @@ export const lowDpi = (resolutions: number[]) => resolutions.length > 0 && Math.
 
 /** Client-side pre-filter by extension; the server still checks the content. */
 export const importable = (name: string) => /\.(jpe?g|png|tiff?)$/i.test(name);
+
+/** The Scan page's choice about automatic colour correction: follow the setting, or force on/off. */
+export type ColourChoice = '' | 'true' | 'false';
+export const colourValue = (c: ColourChoice): boolean | null => (c === '' ? null : c === 'true');

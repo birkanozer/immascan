@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from immascan_api import imaging, scans, split
 from immascan_api.imaging import Rect
 from immascan_api.jobs import JobError
-from immascan_api.models import Job, Photo, Scan
+from immascan_api.models import Job, JobStatus, Photo, Scan
 from numpy.typing import NDArray
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
@@ -247,6 +247,7 @@ def test_detect_endpoint_cuts_masters(app_client: TestClient, data_dir: Path) ->
     body = app_client.get(f"/api/scans/{scan_id}/rects").json()
     assert (body["width"], body["height"]) == A4
     assert [r["id"] for r in body["rects"]] == [p.id for p in rows]
+    assert body["busy"] is False
     res = app_client.get(f"/api/scans/{scan_id}/preview")
     assert res.status_code == 200 and res.headers["content-type"] == "image/jpeg"
 
@@ -405,3 +406,11 @@ def test_unknown_scan_is_404(app_client: TestClient) -> None:
         app_client.get("/api/scans/nope/preview"),
     ):
         assert (res.status_code, res.json()["detail"]) == (404, "scan_not_found")
+
+
+def test_rects_report_a_running_split(app_client: TestClient, data_dir: Path) -> None:
+    scan_id = add_scan(app_client, data_dir, [])
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    with Session(engine) as s, s.begin():  # the page was opened before the first split ended
+        s.add(Job(kind="scan_split", payload={"scan_id": scan_id}, status=JobStatus.RUNNING))
+    assert app_client.get(f"/api/scans/{scan_id}/rects").json()["busy"] is True

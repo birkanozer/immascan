@@ -6,6 +6,7 @@ import {routing} from '@/i18n/routing';
 import {brandMetadata} from '@/lib/brand';
 import 'primereact/resources/themes/lara-light-indigo/theme.css';
 import 'primereact/resources/primereact.min.css';
+import '../prime-dark.css';
 import '../globals.css';
 
 export const generateStaticParams = () => routing.locales.map((locale) => ({locale}));

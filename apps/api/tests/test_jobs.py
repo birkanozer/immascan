@@ -77,22 +77,22 @@ def test_failed_migration_leaves_schema_unchanged(
     shutil.copytree(
         src / "migrations", tmp_path / "migrations", ignore=shutil.ignore_patterns("__pycache__")
     )
-    (tmp_path / "migrations" / "versions" / "0003_bad.py").write_text(
+    (tmp_path / "migrations" / "versions" / "0004_bad.py").write_text(
         "import sqlalchemy as sa\nfrom alembic import op\n\n"
-        'revision = "0003"\ndown_revision = "0002"\n\n\n'
+        'revision = "0004"\ndown_revision = "0003"\n\n\n'
         "def upgrade() -> None:\n"
         '    op.create_table("half", sa.Column("id", sa.Integer, primary_key=True))\n'
         f"    {body}\n"
     )
     engine = make_engine(tmp_path / "t.db")
-    migrate(engine)  # the real migrations: head is 0002
+    migrate(engine)  # the real migrations: head is 0003
     tables = set(inspect(engine).get_table_names())
     monkeypatch.setattr(immascan_api.db, "__file__", str(tmp_path / "db.py"))
     with pytest.raises(Exception, match=error):
         migrate(engine)
     assert set(inspect(engine).get_table_names()) == tables
     with engine.connect() as c:
-        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0002"
+        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0003"
         assert c.execute(text("PRAGMA foreign_keys")).scalar() == 1  # back on for app connections
 
 
@@ -232,3 +232,11 @@ def test_worker_env_drops_removed_variables(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(jobs.os, "environ", fake)
     jobs._set_env({"NEW": "2"})
     assert fake == {"NEW": "2"}
+
+
+@pytest.mark.parametrize("kind", ["scan_split", "scan_crop"])
+def test_retry_refuses_split_and_crop(app_client: TestClient, kind: str) -> None:
+    """Replaying an old split would re-cut from stale boxes and drop the photos made since."""
+    job_id = add_job(app_client, kind=kind, payload={"scan_id": "x"}, status="failed")
+    r = app_client.post(f"/api/jobs/{job_id}/retry")
+    assert (r.status_code, r.json()["detail"]) == (409, "job_not_retryable")

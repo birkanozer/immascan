@@ -5,10 +5,6 @@
 
 ## Milestones
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
-### m07-release-1-0 — v1.0.0 ready for others · status: planned · est. ~2 h
-- [ ] t01 final platform matrix, screenshots from synthetic data, docs
-- [ ] t02 hardening review + e2e; decision on going public + GHCR
-
 ### m09-orientation-model — orientation classifier trained on CC-BY data (replaces the face vote as primary signal) · status: planned
 - [ ] t01 dataset (CC-BY images, licence list), training script, small ONNX model
 - [ ] t02 integrate with the face vote; accuracy report
@@ -22,13 +18,29 @@
 - [ ] t02 official-files allowlist: sha256 of known Epson bundles/sources (6.7.94.0 bundle + source to start); unknown files refused
 - [ ] t03 driver-preparation container (one-shot, before the app): prefers the prebuilt debs (amd64), builds from source on arm64; no root, no network, no package scripts; output in /data/drivers/epsonscan2; reruns only when a file hash changes
 - [ ] t04 app integration: "epsonscan2" scanner kind (USB + network IP), lossless TIFF scans into the existing pipeline; platform page and docs
+### m13-review-workflow — scanners in Settings, auto split, zoom and loupe, render versions · status: planned
+- [ ] t01 scanners managed in Settings: user-given names, several scanners, per-scanner presets (dpi, mode, auto colour); the Scan page only picks one
+- [ ] t02 after a scan, go to Split automatically (setting, default on)
+- [ ] t03 Review: zoom (wheel, pinch, pan) and a loupe reading the full-resolution image
+- [ ] t04 render versions: server cache keyed by a hash of source + settings, so toggling a step back is instant; kept N days after save (Settings, default 5), removed with the photo by cleanup
+- [ ] t05 instant preview: the API sends the global colour steps (levels, balance, gamma, lightness) as curves/LUT, the browser applies them to the preview; local steps (CLAHE, dust, deskew) stay server-side and use the cache
+### m14-albums-gallery — albums with presets, gallery, face auto-tagging · status: planned
+- [ ] t01 albums: optional album before scanning; a built-in Default album always uses the global settings; other albums can override presets (scanner, dpi, auto colour, auto split)
+- [ ] t02 album bulk date and place: fill empty photo fields; photo-level values win; moving swaps values that came from the old album's defaults
+- [ ] t03 move unfinished photos (one or many) between albums; finished photos stay; processing is not re-run
+- [ ] t04 gallery page: finished photos only, saved version only, large view, "back to edit" under each
+- [ ] t05 face auto-tagging above a confidence bar (default: the current "likely" bar, adjustable in Settings); shown as auto, one click to confirm or change; unconfirmed auto tags are not recognition samples
+- [ ] t06 desktop visual pass (1440x900, EN and TR, every screen) if not shipped earlier as v1.0.1
+
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
 - [ ] faces: a box the user deleted comes back on the next detection (rotation, re-detect, person deletion) because rejected boxes are not remembered; store them or compare against deleted boxes
-- [ ] Intermittent PytestUnhandledThreadExceptionWarning from the in-process SFTP test server thread in test_export.py (trivial)
-- [ ] Leak guard in the gate for the public repo (gitleaks + personal string lists, oafe `tools/leak_scan.py` pattern) (patch)
 
 ## Later
+- Jobs screen lists the newest 50 jobs only (no paging, no filter); Review lists the first 200 photos of a view.
+- Dark mode follows the OS only; add a manual switch if asked. Playwright e2e covers one flow in English; add Turkish and a failed-export path.
+- Export: a mounted `/export` is needed for Folder targets (compose files mount `./export` since 1.0.0); show a hint in the UI when the folder is missing.
+- Release: the arm64 image is built and smoke-tested under qemu here, not on a Pi; run `scripts/smoke.py` on real Pi hardware once.
 - Restore: "keep sepia tone" option; store colour parameters / LUT path for speed on a Pi; re-tile masters cut before v0.8.0 (untiled TIFFs need ~3x memory to render rotated).
 - Duplicates: rotation-invariant hashes; compare view for photos with different aspect ratios.
 - Lossless master exports (`include_master`) carry no metadata yet (TIFF tagging via exiftool).
@@ -38,7 +50,6 @@
 - Read printed date/place text on photo borders (OCR) to pre-fill metadata.
 - mDNS discovery of network scanners (host network on Linux); manual URL only for now.
 - USB scanning for the Epson L3350: retest with epsonscan2 6.7.93+ (6.7.80 lacks the device).
-- Dark mode (deferred in m0).
 - Progress reporting from job handlers (the dispatcher only sets progress 0 to 1 on completion).
 - Multi-user support.
 - Google Photos export (append-only scope; OAuth verification hassle for self-hosters).

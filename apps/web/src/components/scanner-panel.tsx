@@ -6,9 +6,9 @@ import {AddScanner} from '@/components/add-scanner';
 import {JobLine} from '@/components/job-line';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
-import {type Job, lossyOnly, lowDpi, type Options, pickDpi, type Scanner} from '@/lib/scan';
+import {type ColourChoice, colourValue, type Job, lossyOnly, lowDpi, type Options, pickDpi, type Scanner} from '@/lib/scan';
 
-export function ScannerPanel() {
+export function ScannerPanel({colour}: {colour: ColourChoice}) {
   const t = useTranslations();
   const scanners = useQuery({queryKey: ['scanners'], queryFn: () => api<Scanner[]>('/scanners')});
   const [picked, setPicked] = useState('');
@@ -26,7 +26,7 @@ export function ScannerPanel() {
   const dpi = opts && dpiChoice && opts.resolutions.includes(dpiChoice) ? dpiChoice : opts && pickDpi(opts.resolutions);
   const mode = opts && opts.modes.includes(modeChoice) ? modeChoice : opts?.modes.includes('color') ? 'color' : opts?.modes[0];
   const scan = useMutation({
-    mutationFn: () => api<Job>('/scans', 'POST', {scanner_id: id, dpi, mode}),
+    mutationFn: () => api<Job>('/scans', 'POST', {scanner_id: id, dpi, mode, auto_colour: colourValue(colour)}),
     onSuccess: (job) => setJobs((j) => [job.id, ...j]),
   });
   const error = scanners.error ?? options.error ?? scan.error;
