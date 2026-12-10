@@ -1,0 +1,23 @@
+# Driver preparation (m12): a one-shot container that runs before the app, with no network.
+# It holds no Epson files: it unpacks (amd64) or builds (arm64) the files the user uploaded (/in,
+# read-only) into the `drivers` volume (/drivers) at run time (immascan_api/drivers_prepare.py).
+# Build from the repo root: docker buildx bake drivers
+FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58
+ARG TARGETARCH
+# arm64 has no Epson packages: the SANE backend is built from Epson's source, so the toolchain lives
+# here (never in the app image). Same Debian release as the app image, so the build links against
+# the libraries the app has. amd64 needs only dpkg-deb, which the base image has.
+RUN if [ "$TARGETARCH" = arm64 ]; then \
+      apt-get update && apt-get install -y --no-install-recommends cmake make g++ libboost-dev \
+        libboost-filesystem-dev libjpeg-dev libtiff-dev libpng-dev zlib1g-dev libusb-1.0-0-dev \
+        libsane-dev && rm -rf /var/lib/apt/lists/*; \
+    fi \
+    && useradd --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin immascan \
+    && mkdir /in /drivers && chown immascan:immascan /drivers  # a new volume takes this owner
+COPY apps/api/src/immascan_api/drivers_prepare.py apps/api/src/immascan_api/drivers_allowlist.json /app/
+ARG IMMASCAN_VERSION=dev
+LABEL org.opencontainers.image.version=$IMMASCAN_VERSION
+# the version is in the manifest: a new image prepares again, even after a failure
+ENV IMMASCAN_VERSION=$IMMASCAN_VERSION PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+USER 10001
+CMD ["python", "/app/drivers_prepare.py"]

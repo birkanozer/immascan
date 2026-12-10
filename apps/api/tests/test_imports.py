@@ -156,10 +156,16 @@ def test_platform_reports_this_install(
             (net / name / "device").mkdir()
     monkeypatch.setattr(support, "SYS_NET", net)
     monkeypatch.setattr(support, "USB_BUS", tmp_path / "no-usb")
+    libs = tmp_path / "sane"
+    libs.mkdir()
+    (libs / "libsane-pixma.so.1").write_bytes(b"")
+    (libs / "libsane-epsonscan2.so.1").symlink_to("../epsonscan2/libsane-epsonscan2.so")
+    monkeypatch.setattr(support, "SANE_LIBS", str(libs / "libsane-*.so.1"))
     body = app_client.get("/api/platform").json()
     assert body["mdns"] is True and body["usb_bus"] is False
     assert body["scanners"] == {"sane": 0, "escl": 0}
-    assert isinstance(body["sane_backends"], list) and body["arch"]
+    assert body["sane_backends"] == ["pixma"] and body["arch"]  # no driver prepared: no epsonscan2
+    assert body["epsonscan2"]["state"] == "absent"
     assert body["matrix"]["platforms"] == list(support.PLATFORMS)
     assert {f["id"] for f in body["matrix"]["features"]} >= {"import", "escl_url", "usb_sane"}
     (net / "eth0" / "device").rmdir()  # only virtual interfaces left: bridge networking

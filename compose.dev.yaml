@@ -16,6 +16,7 @@ services:
     volumes:
       - "${IMMASCAN_DEV_DIR:-/data/immascan-dev}/data:/data"
       - "${IMMASCAN_DEV_DIR:-/data/immascan-dev}/export:/export"
+      - drivers:/drivers:ro  # Epson Scan 2 as the `drivers` service prepared it
     environment:
       IMMASCAN_LOG_LEVEL: debug
     read_only: true
@@ -25,6 +26,26 @@ services:
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
+
+  # One-shot, once the app is up: prepares Epson Scan 2 from the official files you added in
+  # Settings > Scanner drivers (nothing to do otherwise) into the `drivers` volume, then exits.
+  # No network; reads only the uploads; holds no Epson files itself. Runs as 10001 whatever user
+  # the app runs as: the app only reads the volume.
+  drivers:
+    image: immascan-drivers:dev
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.drivers
+      args: {IMMASCAN_VERSION: dev}
+    restart: "no"
+    network_mode: none
+    volumes: ["${IMMASCAN_DEV_DIR:-/data/immascan-dev}/data/drivers/files:/in:ro", "drivers:/drivers"]
+    depends_on:
+      immascan: {condition: service_healthy}  # the app creates the uploads folder
+    read_only: true
+    tmpfs: ["/tmp:exec"]  # the arm64 source build works in /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
   # Optional runner (non-commercial weights, downloaded by you): in Settings > Models add the runner
   # at http://model-insightface:8471. Set IMMASCAN_ACCEPT_LICENCE=true (shell or .env) only after
@@ -46,3 +67,6 @@ services:
     tmpfs: ["/tmp"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+
+volumes:
+  drivers:  # the prepared scanner driver; holds Epson files: never copy or share it

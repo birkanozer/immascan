@@ -2,6 +2,7 @@
 import {useQuery} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {SettingsNav} from '@/components/settings-nav';
+import {Link} from '@/i18n/navigation';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import type {Platform} from '@/lib/scan';
@@ -34,6 +35,15 @@ export default function Page() {
             <dd>{yesNo(p.mdns)}</dd>
             <dt>{t('platform.scanners')}</dt>
             <dd>{t('platform.scannersValue', p.scanners)}</dd>
+            <dt>{t('platform.epsonscan2')}</dt>
+            <dd>
+              {t(`settings.drivers.state.${p.epsonscan2.state}`, {
+                version: p.epsonscan2.version ?? '',
+                arch: p.epsonscan2.arch ?? '',
+              })}{' '}
+              <Link href="/settings/drivers">{t('settings.drivers.title')}</Link>
+              {p.epsonscan2.log_tail.length > 0 && <pre>{p.epsonscan2.log_tail.join('\n')}</pre>}
+            </dd>
           </dl>
           <h2>{t('platform.matrix')}</h2>
           <table>

@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 
-from immascan_api import sane
+from immascan_api import drivers, sane
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db
@@ -27,11 +27,11 @@ FEATURES = (  # id, support per platform in PLATFORMS order
     ("escl_url", ("yes", "yes", "yes", "yes")),
     ("escl_mdns", ("planned", "planned", "no", "no")),
     ("usb_sane", ("yes", "yes", "no", "no")),
-    ("epsonscan2", ("pending", "no", "no", "no")),
+    ("epsonscan2", ("yes", "pending", "no", "no")),
     ("model_runners", ("yes", "yes", "yes", "yes")),
 )
 # Notes from the Epson L3350 probe (reports/20261210_0112_l3350-probe/report.md)
-NOTES = ("escl_l3350", "usb_l3350", "epsonscan2_pending")
+NOTES = ("escl_l3350", "usb_l3350", "epsonscan2_l3350", "epsonscan2_arm64")
 
 
 def matrix() -> dict[str, Any]:
@@ -57,8 +57,10 @@ def mdns_possible() -> bool:
 
 
 def sane_backends() -> list[str]:
-    names = {
-        Path(p).name.removeprefix("libsane-").removesuffix(".so.1") for p in glob.glob(SANE_LIBS)
+    names = {  # exists() skips the Epson Scan 2 link while no driver is prepared
+        Path(p).name.removeprefix("libsane-").removesuffix(".so.1")
+        for p in glob.glob(SANE_LIBS)
+        if os.path.exists(p)
     }
     return sorted(names - sane.SKIP)  # the ones ImmaScan itself switches off are not "available"
 
@@ -75,5 +77,6 @@ def get_platform(db: Db) -> dict[str, Any]:
             "sane": len(sane.list_devices() or []),
             "escl": db.scalar(select(func.count()).where(Scanner.kind == "escl_manual")),
         },
+        "epsonscan2": drivers.status(),
         "matrix": matrix(),
     }

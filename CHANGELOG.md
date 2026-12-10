@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.2.0] - 2026-12-10
+
+### Added
+
+- Scanner drivers (m12): Settings > Scanner drivers takes the official Epson Scan 2 files you download from Epson (drag and drop). Only files on a sha256 allowlist (`drivers_allowlist.json`, the 6.7.94.0 amd64 bundle and the source tarball to start) are kept, in `/data/drivers/files/`; anything else is refused. The page links to Epson's download page per platform, asks you to accept Epson's licence before the non-free plugin is used, and tells you to restart with `docker compose up -d`. API: `GET /api/drivers`, `POST /api/drivers/files`, `DELETE /api/drivers/files/{sha256}`, `PUT /api/drivers/licence`.
+- Driver preparation image `immascan-drivers` (`docker/Dockerfile.drivers`, amd64 + arm64, no Epson files inside): a one-shot container that runs once the app is healthy, with no network and as uid 10001 whatever user the app runs as. It mounts only the uploads folder, read-only. amd64 unpacks the bundle's debs with `dpkg-deb -x` (no package scripts; the non-free plugin only after the licence is accepted), arm64 builds the SANE backend from Epson's source without the GUI (34 min under qemu; scanning on a real Pi is not verified yet). Files are hashed again against the allowlist; the result goes to the `drivers` named volume (`epsonscan2/{lib,share,libexec}` plus `manifest.json` and `prepare.log`), which the app mounts read-only at `/drivers`. Unchanged inputs, licence choice and image version mean no work, also after a failure: the page shows the end of the log and a "Retry preparation" button (`POST /api/drivers/retry`). The source build uses at most two compilers (Pi memory).
+- Epson Scan 2 scanning: the app image carries links from the driver's fixed paths into `/drivers/epsonscan2/` and the `dll.d` entry (psmisc added; no Epson files). A new driver is picked up without restarting the app. USB scanners appear on the Scan page by themselves; Wi-Fi scanners by their IP address (Settings > Scanner drivers, LAN IPv4 only, `PUT /api/drivers/network`). Scans are full-bed, uncompressed 8-bit TIFF with the driver's JPEG transfer switched off (`--transfer-format=no`); a USB scan that fails with the known stall ("Unable to send data" or an I/O error) resets the device and is tried once more. The release workflow and `docker buildx bake` build and publish `immascan-drivers` too.
+- Docs: Epson Scan 2 in the README support matrix (amd64 yes, verified on an L3350 over USB and Wi-Fi; arm64 pending), `deploy/README.md` (driver onboarding, USB passthrough) and the user guide.
+- Platform page: the Epson Scan 2 driver status (absent, prepared version, or failed with the end of the log). `GET /api/platform` has it as `epsonscan2`.
+
+### Fixed
+
+- SANE discovery listed no scanner with a real `scanimage`: `-L` together with `-f` ignores the format, so the output was never parsed. Grayscale and Monochrome (Epson Scan 2's mode names) are understood. The platform page no longer counts a SANE backend whose library is missing.
+
 ## [v1.1.2] - 2026-12-10
 
 ### Security

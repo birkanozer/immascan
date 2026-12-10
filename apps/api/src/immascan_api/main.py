@@ -15,6 +15,7 @@ from starlette.staticfiles import StaticFiles
 from immascan_api import (
     auth,
     cleanup,
+    drivers,
     exports,
     faces,
     geo,
@@ -68,6 +69,9 @@ class WebFiles(StaticFiles):
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = Settings.from_env()
     settings.data.mkdir(parents=True, exist_ok=True)
+    # the `drivers` service mounts this (it starts after the app is healthy); made here it belongs
+    # to the app's user, not to root
+    (settings.data / "drivers" / "files").mkdir(parents=True, exist_ok=True)
     # nothing is running yet, so every .part left in scans/ is debris of a killed process
     for part in (settings.data / "scans").glob("*.part"):
         part.unlink(missing_ok=True)
@@ -116,6 +120,7 @@ def create_app() -> FastAPI:
     app.include_router(places.router)
     app.include_router(geo.router)
     app.include_router(tiles.router)
+    app.include_router(drivers.router)
 
     @app.exception_handler(HTTPException)
     async def http_problem(_: Request, exc: HTTPException) -> JSONResponse:

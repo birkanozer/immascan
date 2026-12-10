@@ -78,6 +78,7 @@
     "mdns": "mDNS keşfi mümkün",
     "scanners": "Bulunan tarayıcılar",
     "scannersValue": "{sane} SANE ile, {escl} adresle eklenmiş",
+    "epsonscan2": "Epson Scan 2 sürücüsü",
     "yes": "Evet",
     "no": "Hayır",
     "matrix": "Platforma göre destek",
@@ -93,7 +94,7 @@
       "escl_url": "eSCL ağ taraması, adresle",
       "escl_mdns": "eSCL ağ taraması, mDNS keşfi",
       "usb_sane": "USB tarama (ücretsiz SANE sürücüleri)",
-      "epsonscan2": "epsonscan2 sürümü",
+      "epsonscan2": "Epson Scan 2 sürücüsü (Ayarlar > Tarayıcı sürücüleri)",
       "model_runners": "İsteğe bağlı model çalıştırıcılar"
     },
     "values": {
@@ -105,7 +106,8 @@
     "notes": {
       "escl_l3350": "Epson L3350 üzerinde doğrulandı: eSCL ağ taraması 1200 dpi'ye kadar, JPEG olarak çalışıyor.",
       "usb_l3350": "Ücretsiz SANE sürücüleri Epson L3350'yi USB üzerinden desteklemiyor (USB kimliği 04b8:1407).",
-      "epsonscan2_pending": "epsonscan2 varyantı henüz yok."
+      "epsonscan2_l3350": "Epson L3350 ve Epson Scan 2 6.7.94.0 ile doğrulandı: USB üzerinden ve Epson eklentisiyle Wi-Fi üzerinden (amd64) sıkıştırılmamış 8 bit TIFF.",
+      "epsonscan2_arm64": "arm64 sürücüyü Epson'un kaynak kodundan derler: yalnızca USB (Epson Wi-Fi eklentisini yalnızca amd64 için yayımlıyor), henüz bir cihazda doğrulanmadı."
     }
   },
   "setup": {
@@ -258,6 +260,7 @@
     "scanner_tls_untrusted": "Tarayıcının sertifikası doğrulanamıyor.",
     "invalid_scanner_url": "Bu, yerel ağınızda geçerli bir tarayıcı adresi değil.",
     "scanner_exists": "Bu tarayıcı zaten ekli.",
+    "driver_file_not_found": "Bu sürücü dosyası artık yok.",
     "scanner_not_found": "Tarayıcı artık yok.",
     "invalid_scan_options": "Tarayıcı bu ayarları desteklemiyor.",
     "scan_failed": "Tarama başarısız oldu.",
@@ -380,6 +383,45 @@
     "osmCredit": "Çevrimiçi sonuçlar © OpenStreetMap katkıcıları (Nominatim)."
   },
   "settings": {
+    "drivers": {
+      "title": "Tarayıcı sürücüleri",
+      "intro": "Bazı Epson tarayıcılar (örneğin USB ile EcoTank L3350) yalnızca Epson'un kendi sürücüsü Epson Scan 2 ile çalışır. ImmaScan bu sürücüyü dağıtamaz, ama Epson'dan indirdiğiniz resmî dosyaları kullanabilir. Yalnızca ImmaScan'in sağlama toplamından tanıdığı dosyalar kabul edilir.",
+      "download": "1. Epson'dan indirin",
+      "downloadHelp": "Platformunuza uygun dosyayı Epson'un Linux sayfasından indirin. Arşivi açmayın.",
+      "for": {
+        "amd64": "Linux amd64 (paketler, Wi-Fi eklentisi dahil)",
+        "arm64": "Linux arm64, ör. Raspberry Pi (kaynak kod, yalnızca USB)"
+      },
+      "epsonPage": "Epson'un indirme sayfası",
+      "files": "2. Dosyaları ekleyin",
+      "drop": "Epson Scan 2 dosyalarını buraya bırakın",
+      "choose": "Dosya seçin",
+      "uploading": "Yükleniyor…",
+      "result": {
+        "accepted": "kabul edildi",
+        "duplicate": "zaten eklenmiş",
+        "unknown": "ImmaScan'in tanıdığı resmî bir dosya değil, reddedildi"
+      },
+      "noFiles": "Henüz sürücü dosyası eklenmedi.",
+      "network": "Wi-Fi tarayıcılar",
+      "networkHelp": "Wi-Fi üzerinden tarama eklenti gerektirir (amd64). Tarayıcınızın yerel ağdaki IP adresini ekleyin; ardından Tara sayfasında görünür.",
+      "ip": "IP adresi",
+      "add": "Ekle",
+      "remove": "Kaldır",
+      "licence": "3. Epson eklenti lisansı",
+      "licenceText": "amd64 paketi, ağ (Wi-Fi) taraması için gereken, Epson'un özgür olmayan eklentisini içerir. Lisansı (paketteki COPYING.EPSON) tek bir konumda kişisel kullanıma izin verir; yeniden dağıtmayı, değiştirmeyi ve tersine mühendisliği yasaklar. ImmaScan eklentiyi yalnızca siz bu lisansı kabul ettikten sonra kurar.",
+      "accept": "Özgür olmayan eklenti için Epson'un lisansını kabul ediyorum",
+      "status": "4. Yeniden başlatma ve durum",
+      "state": {
+        "absent": "Hazırlanmış bir sürücü yok.",
+        "prepared": "Epson Scan 2 {version} ({arch}) hazır.",
+        "failed": "Sürücü hazırlanamadı. Günlüğün sonu:"
+      },
+      "retry": "Hazırlamayı yeniden dene",
+      "withPlugin": "Eklenti kurulu.",
+      "withoutPlugin": "Eklenti kurulu değil.",
+      "restart": "Dosyalar, lisans seçimi ya da yeniden deneme isteği değişti. Sürücüyü hazırlamak için compose dosyasının bulunduğu klasörde şunu çalıştırın (ImmaScan kendi konteynerlerini yeniden başlatamaz):"
+    },
     "title": "Ayarlar",
     "general": "Genel",
     "maps": {

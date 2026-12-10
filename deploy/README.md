@@ -73,5 +73,20 @@ services:
 
 Then in Settings > Models add the runner at `http://model-insightface:8471` (the compose service name resolves on the compose network; a runner elsewhere on your LAN is `http://HOST-IP:8471`).
 
+## Epson Scan 2 (scanners only Epson's driver supports)
+
+Some Epson scanners, for example the EcoTank L3350 over USB, work only with Epson's own driver. ImmaScan cannot ship it; you add the official files in Settings > Scanner drivers (Linux amd64: the `.deb` bundle, which also has the Wi-Fi plugin; arm64: the source tarball, USB only). Only files on the checksum allowlist are accepted. Then run `docker compose up -d`: the one-shot `drivers` service (image `immascan-drivers`, no network, no Epson files inside) unpacks the packages, or builds the driver from source on arm64 (once per version, tens of minutes on a Pi), into the `drivers` volume, which the app reads (read-only) at `/drivers`; the uploads stay in `./data/drivers/files/`, the only folder the `drivers` service sees (read-only). The non-free Wi-Fi plugin is installed only after you accept Epson's licence on that page. A failed preparation does not stop the app; the page shows the end of its log and a "Retry preparation" button (a failure is not retried on its own; a new image version or changed files also prepare again). The `drivers` service needs no `user:`: it runs as 10001, owns the volume, and the app only reads it. It starts once the app is healthy, so a new driver shows up in the running app without a restart. The `drivers` volume holds Epson's files: do not copy or share it.
+
+For USB, pass the bus through in `compose.override.yaml` (Linux only; Docker Desktop has no USB passthrough):
+
+```yaml
+services:
+  immascan:
+    devices: ["/dev/bus/usb:/dev/bus/usb"]   # never `privileged`
+    group_add: ["7"]                          # gid of the group that owns /dev/bus/usb/*/* (lp here)
+```
+
+Over Wi-Fi, add the scanner's IP address on the same page.
+
 To change the port, set `ports: !override ["9000:8470"]` (and keep the container side 8470).
 

@@ -18,7 +18,30 @@ export type Platform = {
   usb_bus: boolean;
   mdns: boolean;
   scanners: {sane: number; escl: number};
+  epsonscan2: DriverStatus;
   matrix: {platforms: string[]; features: {id: string; support: Record<string, string>}[]; notes: string[]};
+};
+
+export type DriverStatus = {
+  state: 'absent' | 'prepared' | 'failed';
+  version: string | null;
+  arch: string | null;
+  plugin: boolean;
+  prepared_at: string | null;
+  log_tail: string[];
+  restart_needed: boolean;
+};
+
+export type Drivers = {
+  allowlist: {name: string; version: string; arch: string; kind: string; sha256: string; page: string}[];
+  files: {sha256: string; name: string; version: string; arch: string; kind: string}[];
+  licence_accepted: boolean;
+  status: DriverStatus;
+  network: string[];
+};
+
+export type DriverUpload = {
+  items: {name: string | null; result: 'accepted' | 'duplicate' | 'unknown' | null; error: string | null}[];
 };
 
 export const jobActive = (s: JobStatus) => s === 'queued' || s === 'running';

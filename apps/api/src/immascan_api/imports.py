@@ -24,6 +24,7 @@ from immascan_api.models import Job
 from immascan_api.scans import ingest
 
 router = APIRouter(prefix="/api/imports", tags=["imports"], dependencies=[Depends(require_session)])
+IMAGE_MAGIC = tuple(m for m, _ in MAGIC)
 PIXEL_LIMIT = 200_000_000  # imports only: a scan the user asked for is kept at any size
 
 
@@ -43,9 +44,12 @@ def clean_name(raw: str) -> str | None:
     return name[:255] or None
 
 
-async def receive(request: Request, folder: Path, limit: int) -> list[Upload]:
+async def receive(
+    request: Request, folder: Path, limit: int, magic: tuple[bytes, ...] = IMAGE_MAGIC
+) -> list[Upload]:
     """Stream the multipart body into `folder/<id>.part` files. Parts without a file name are
-    ignored; a file over `limit` bytes or with the wrong magic gets `error` and is deleted.
+    ignored; a file over `limit` bytes or not starting with one of `magic` gets `error` and is
+    deleted.
     shortcut: an oversized file is still read to the end (discarded), upgrade to dropping the
     connection if that matters; disk writes are 64 KiB blocking calls on the event loop."""
     ctype, params = parse_options_header(request.headers.get("content-type"))
@@ -101,7 +105,7 @@ async def receive(request: Request, folder: Path, limit: int) -> list[Upload]:
         if out:
             out.close()
             out = None
-        if not any(current.head.startswith(m) for m, _ in MAGIC):
+        if not current.head.startswith(magic):
             drop(current, "unsupported_file_type")
 
     def field(chunk: bytes, start: int, end: int) -> None:

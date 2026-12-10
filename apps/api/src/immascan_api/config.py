@@ -12,6 +12,7 @@ class Settings:
     web_dir: Path
     geonames_url: str
     export_root: Path
+    drivers: Path  # prepared scanner drivers, read-only (the `drivers` volume)
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -30,6 +31,7 @@ class Settings:
             max_upload_mb=num("IMMASCAN_MAX_UPLOAD_MB", 500),
             web_dir=Path(env("IMMASCAN_WEB_DIR", "/app/web")),
             export_root=Path(env("IMMASCAN_EXPORT_ROOT", "/export")),
+            drivers=Path(env("IMMASCAN_DRIVERS", "/drivers")),
             version=env("IMMASCAN_VERSION", "dev"),
             geonames_url=env("IMMASCAN_GEONAMES_URL", "https://download.geonames.org/export/dump"),
         )

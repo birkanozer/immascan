@@ -1,10 +1,12 @@
 """SANE through the `scanimage` program (GPL: subprocess only, argument lists only)."""
 
+import fcntl
 import functools
 import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,19 @@ from immascan_api.jobs import JobError
 
 STOCK = Path("/etc/sane.d")
 MODES = {"color": "Color", "gray": "Gray", "lineart": "Lineart"}
+ALIASES = {"grayscale": "gray", "monochrome": "lineart"}  # Epson Scan 2's names
+SYS_USB = Path("/sys/bus/usb/devices")
+RESET_SECONDS = 3
+USBDEVFS_RESET = 0x5514
+# shortcut: Epson Scan 2's USB stall, as the native tool and SANE's I/O status word it; the exact
+# SANE text of a real stall was not captured, widen this if one slips through
+STALL = (b"Unable to send data", b"Error during device I/O")
+
+
+class Stall(JobError):
+    """A failed scan whose error output names the known Epson USB stall."""
+
+
 LIST_SECONDS = 30
 EXT = ".tif"
 SKIP = {"airscan", "escl"}  # eSCL goes through escl.py
@@ -40,10 +55,14 @@ def _conf(conf: Path, stock: Path) -> None:
 
 
 def _env() -> dict[str, str]:
-    """The trailing colon keeps the stock dir on the search path for the backends' own .conf."""
-    conf = Settings.from_env().data / "sane"
+    """The trailing colon keeps the stock dir on the search path for the backends' own .conf.
+    HOME is writable for Epson Scan 2, which reads its network scanner list from there."""
+    data = Settings.from_env().data
+    conf = data / "sane"
     _conf(conf, STOCK)
-    return os.environ | {"SANE_CONFIG_DIR": f"{conf}:", "LC_ALL": "C"}
+    home = data / "drivers" / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    return os.environ | {"SANE_CONFIG_DIR": f"{conf}:", "LC_ALL": "C", "HOME": str(home)}
 
 
 def _run(args: list[str], timeout: float, **kw: Any) -> subprocess.CompletedProcess[Any]:
@@ -57,7 +76,10 @@ def list_devices() -> list[tuple[str, str]] | None:
     """(device name, display name) of every scanner SANE sees; None when the listing failed
     (no scanimage, timeout, error), which is not the same as "nothing plugged in"."""
     try:
-        r = _run(["-L", "-f", "%d|%v %m%n"], LIST_SECONDS, capture_output=True, text=True)
+        # -f alone: with -L, scanimage ignores the format
+        r = _run(["-f", "%d|%v %m%n"], LIST_SECONDS, capture_output=True, text=True)
+        # Epson Scan 2 lists a configured network scanner even without the plugin that scans it
+        netif = Settings.from_env().drivers / "epsonscan2/lib/non-free-exec/es2netif"
     except JobError:
         return None
     if r.returncode != 0:
@@ -66,6 +88,10 @@ def list_devices() -> list[tuple[str, str]] | None:
     for line in r.stdout.splitlines():
         dev, sep, name = line.partition("|")
         if sep and dev.strip():  # "No scanners were identified" has no |
+            if dev.startswith("epsonscan2:"):  # its model name ends in ":<serial>"
+                name = name.split(":")[0]
+                if ":network:" in dev and not netif.exists():
+                    continue
             out.append((dev.strip(), name.strip() or dev.strip()))
     return out
 
@@ -79,52 +105,101 @@ def _dpi(spec: str) -> list[int]:
     return []
 
 
-def options(device: str) -> dict[str, Any]:
-    """Normalised options from `scanimage -A`: resolutions, modes and the maximum area in mm."""
+def _parse(device: str) -> tuple[dict[str, Any], dict[str, str], list[str]]:
+    """`scanimage -A` as (normalised options, our mode -> the device's mode name, extra scan
+    arguments the device needs for a lossless page)."""
     r = _run([f"--device-name={device}", "-A"], LIST_SECONDS, capture_output=True, text=True)
     if r.returncode != 0:
         raise JobError("scanner_unreachable")
     res: list[int] = []
-    modes: list[str] = []
+    names: dict[str, str] = {}
     area: dict[str, float] = {}
+    extra: list[str] = []
     for line in r.stdout.splitlines():
         if m := re.match(
             r"\s+--resolution (\S+?)(?:dpi)?(?: \(in steps of \d+\))?(?: \[.*\])?$", line
         ):
             res = _dpi(m[1])
         elif m := re.match(r"\s+--mode (\S+)", line):
-            names = {v.lower(): k for k, v in MODES.items()}
-            modes = [names[x.lower()] for x in m[1].split("|") if x.lower() in names]
+            ours = {v.lower(): k for k, v in MODES.items()} | ALIASES
+            names = {ours[x.lower()]: x for x in m[1].split("|") if x.lower() in ours}
         elif m := re.match(r"\s+-([xy]) [\d.]+\.\.([\d.]+)mm", line):
             area["width" if m[1] == "x" else "height"] = float(m[2])
-    if not (res and modes and len(area) == 2):
+        elif line.lstrip().startswith("--transfer-format"):  # Epson Scan 2: yes means JPEG
+            extra.append("--transfer-format=no")
+    if not (res and names and len(area) == 2):
         raise JobError("scanner_unsupported")
-    return {
+    opts = {
         "resolutions": res,
-        "modes": modes,
+        "modes": list(names),
         "max_area_mm": area,
         "formats": ["image/tiff"],
     }
+    return opts, names, extra
+
+
+def options(device: str) -> dict[str, Any]:
+    """Normalised options from `scanimage -A`: resolutions, modes and the maximum area in mm."""
+    return _parse(device)[0]
+
+
+def usb_reset(device: str) -> bool:
+    """Reset the USB device behind an Epson Scan 2 device name (it ends in the decimal USB
+    product id), the cure for its known stall ("Unable to send data"). Needs only write access
+    to the device node, which the USB group gives."""
+    product = device.rpartition(":")[2]
+    if ":usb:" not in device or not product.isdigit():
+        return False
+    for d in SYS_USB.glob("*"):
+        try:
+            ids = ((d / "idVendor").read_text().strip(), (d / "idProduct").read_text().strip())
+            if ids != ("04b8", f"{int(product):04x}"):
+                continue
+            bus, num = int((d / "busnum").read_text()), int((d / "devnum").read_text())
+            fd = os.open(f"/dev/bus/usb/{bus:03d}/{num:03d}", os.O_WRONLY)
+        except OSError:
+            continue
+        try:
+            fcntl.ioctl(fd, USBDEVFS_RESET, 0)
+            return True
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
+    return False
 
 
 def scan(device: str, dpi: int, mode: str, out_path: Path) -> Path:
-    """Scan the full geometry to TIFF. `out_path` is the target without extension."""
-    area = options(device)["max_area_mm"]
+    """Scan the full geometry to TIFF. `out_path` is the target without extension. An Epson
+    Scan 2 USB device that stalls is reset and tried once more."""
+    try:
+        return _scan(device, dpi, mode, out_path)
+    except Stall:
+        if not (device.startswith("epsonscan2:") and usb_reset(device)):
+            raise
+        time.sleep(RESET_SECONDS)  # the device comes back on the bus
+        return _scan(device, dpi, mode, out_path)
+
+
+def _scan(device: str, dpi: int, mode: str, out_path: Path) -> Path:
+    opts, names, extra = _parse(device)
+    area = opts["max_area_mm"]
     path = out_path.with_suffix(EXT)
     tmp = out_path.with_suffix(".part")  # a killed worker must not leave a file with the final name
     args = [
         f"--device-name={device}",
         f"--resolution={dpi}",
-        f"--mode={MODES[mode]}",
+        f"--mode={names.get(mode, MODES[mode])}",
         "-l", "0", "-t", "0",
         "-x", str(area["width"]), "-y", str(area["height"]),
         "--format=tiff",
+        *extra,
     ]  # fmt: skip
     try:
         with tmp.open("wb") as f:
-            r = _run(args, 300 + dpi, stdout=f, stderr=subprocess.DEVNULL)
+            r = _run(args, 300 + dpi, stdout=f, stderr=subprocess.PIPE)
         if r.returncode != 0 or tmp.stat().st_size == 0:
-            raise JobError("scan_failed")
+            raise (Stall if any(s in r.stderr for s in STALL) else JobError)("scan_failed")
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)

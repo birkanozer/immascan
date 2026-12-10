@@ -1,0 +1,20 @@
+[
+  {
+    "name": "epsonscan2-bundle-6.7.94.0.x86_64.deb.tar.gz",
+    "version": "6.7.94.0",
+    "arch": "amd64",
+    "kind": "bundle",
+    "sha256": "c576ddf6f2478f3598791cdb52f9ae6e37476e653bb7ec6c7b568bcc090d9311",
+    "size": 30522522,
+    "page": "https://support.epson.net/linux/en/epsonscan2.php"
+  },
+  {
+    "name": "epsonscan2-6.7.94.0-1.src.tar.gz",
+    "version": "6.7.94.0",
+    "arch": "arm64",
+    "kind": "source",
+    "sha256": "4fbf42d00b6d2078719a655158c677c9cccce6b53e56bc1ca89c97bab26f0350",
+    "size": 2962991,
+    "page": "https://support.epson.net/linux/en/epsonscan2.php"
+  }
+]

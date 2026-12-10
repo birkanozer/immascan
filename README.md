@@ -67,13 +67,14 @@ Everything stays on your hardware and there is no telemetry. What does leave it:
 | eSCL network scan, by address | yes | yes | yes | yes |
 | eSCL network scan, mDNS discovery | planned (host network) | planned (host network) | no | no |
 | USB scan (free SANE backends) | yes (`/dev/bus/usb`) | yes | no | no |
-| epsonscan2 variant | not available yet | no | no | no |
+| Epson Scan 2 driver, from Epson's files (Settings, Scanner drivers) | yes (USB, Wi-Fi) | pending (built from Epson's source, USB only) | no | no |
 | Optional model runners | yes | yes (RAM permitting) | yes | yes |
 
 - Both images (amd64 and arm64) build with the weights stage and pass `scripts/smoke.py` (import, split, ready, folder export); the arm64 run was under qemu on an amd64 host, not on a Pi.
 - Verified on an Epson L3350: eSCL network scanning works up to 1200 dpi, as JPEG.
-- The free SANE backends do not support the Epson L3350 over USB (USB id 04b8:1407); an epsonscan2 variant is not available yet.
-- USB scanning is built but has not been verified with a real device; the container user also needs `group_add` for the USB device group (see `compose.yaml`).
+- The free SANE backends do not support the Epson L3350 over USB (USB id 04b8:1407). Epson's own driver does: add the official Epson Scan 2 files under Settings, Scanner drivers and run `docker compose up -d` (details in `deploy/README.md`). Verified on an L3350 with 6.7.94.0 on amd64: 600 dpi full bed, uncompressed 8-bit TIFF (5100 × 7020) with the driver's JPEG transfer switched off, about 100 s over USB and 110 s over Wi-Fi. ImmaScan never ships Epson's files; only files on a checksum allowlist are accepted.
+- arm64 builds the driver from Epson's source in the `drivers` container (34 min under qemu on an amd64 host; no missing libraries, and it lists the L3350 over USB). A scan under qemu crashed inside the emulated USB transfer, so arm64 scanning still needs a check on a real Pi.
+- USB scanning is verified with that driver; the container needs `devices: ["/dev/bus/usb:/dev/bus/usb"]` and `group_add` for the USB device group (see `compose.yaml`).
 - The same matrix, plus what this install detects (architecture, SANE backends, USB bus, mDNS, scanners), is in the app under Settings, Platform support.
 
 ## Known limits in 1.0

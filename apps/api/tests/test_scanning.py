@@ -453,7 +453,7 @@ def fake_scanimage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     exe = d / "scanimage"
     exe.write_text(
         f'#!/bin/sh\necho "$@" >> {d}/log\ncase "$*" in\n'
-        f"*-L*) printf 'fake:usb:1|Acme Flatbed 1\\n';;\n"
+        f"-f*) printf 'fake:usb:1|Acme Flatbed 1\\n';;\n"
         f"*-A*) cat {d}/options.txt;;\n*) cat {d}/scan.tif;;\nesac\n"
     )
     exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
@@ -490,6 +490,108 @@ def test_sane_lists_options_and_scans_with_argument_lists(
         "--device-name=fake:usb:1 --resolution=600 --mode=Gray -l 0 -t 0 -x 215.9 -y 297.18"
         " --format=tiff"
     )
+
+
+# `scanimage -A` of an Epson L3350 through Epson Scan 2 (shortened; device name made up)
+EPSON_OPTIONS = """All options specific to device `epsonscan2:L3350 Series:X:esci2:usb:ES02AC:5127':
+    --mode Color|Grayscale|Monochrome [Monochrome]
+    --source Flatbed|Flatbed [Flatbed]
+    --resolution 50..1200dpi (in steps of 1) [200]
+    -l 0..215.9mm [0]
+    -t 0..297.18mm [0]
+    -x 0..215.9mm [215.9]
+    -y 0..297.18mm [297.18]
+    --transfer-format[=(yes|no)] [yes]
+        Selecting a compressed format such as JPEG(=yes) normally results in
+"""
+EPSON = "epsonscan2:L3350 Series:X:esci2:usb:ES02AC:5127"
+
+
+def test_epsonscan2_modes_names_and_lossless_transfer(
+    fake_scanimage: Path, data_dir: Path, tmp_path: Path
+) -> None:
+    (fake_scanimage / "options.txt").write_text(EPSON_OPTIONS)
+    (fake_scanimage / "scanimage").write_text(
+        (fake_scanimage / "scanimage")
+        .read_text()
+        .replace("fake:usb:1|Acme Flatbed 1", f"{EPSON}|EPSON L3350 Series:123456")
+    )
+    assert sane.list_devices() == [(EPSON, "EPSON L3350 Series")]  # no serial in the name
+    net = "epsonscan2:networkscanner:esci2:network:192.168.1.70"  # leak-scan: allow
+    (fake_scanimage / "scanimage").write_text(
+        (fake_scanimage / "scanimage")
+        .read_text()
+        .replace("123456\\n", f"123456\\n{net}|EPSON network scanner\\n")
+    )
+    assert [d for d, _ in sane.list_devices()] == [EPSON]  # no plugin: Wi-Fi cannot scan
+    netif = tmp_path / "volume/epsonscan2/lib/non-free-exec/es2netif"
+    netif.parent.mkdir(parents=True)
+    netif.touch()
+    with pytest.MonkeyPatch.context() as m:
+        m.setenv("IMMASCAN_DRIVERS", str(tmp_path / "volume"))
+        assert [d for d, _ in sane.list_devices()] == [EPSON, net]
+    assert sane.options(EPSON)["modes"] == ["color", "gray", "lineart"]
+    sane.scan(EPSON, 600, "gray", tmp_path / "out")
+    last = (fake_scanimage / "log").read_text().splitlines()[-1]
+    assert "--mode=Grayscale" in last and last.endswith("--format=tiff --transfer-format=no")
+    assert sane._env()["HOME"] == str(data_dir / "drivers" / "home")
+    assert (data_dir / "drivers" / "home").is_dir()  # also for USB-only installs
+
+
+@pytest.mark.parametrize(
+    ("stderr", "device", "scans"),
+    [
+        ("scanimage: sane_start: Error during device I/O", EPSON, 2),
+        ("Unable to send data", EPSON, 2),
+        ("scanimage: sane_start: Document feeder jammed", EPSON, 1),  # not the stall
+        ("scanimage: sane_start: Error during device I/O", "fake:usb:1", 1),  # not Epson Scan 2
+    ],
+)
+def test_only_the_epson_usb_stall_is_reset_and_retried_once(
+    fake_scanimage: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stderr: str,
+    device: str,
+    scans: int,
+) -> None:
+    (fake_scanimage / "options.txt").write_text(EPSON_OPTIONS)
+    exe = fake_scanimage / "scanimage"
+    exe.write_text(
+        exe.read_text().replace(
+            f"*) cat {fake_scanimage}/scan.tif;;", f"*) echo '{stderr}' >&2; exit 1;;"
+        )
+    )
+    resets: list[str] = []
+    monkeypatch.setattr(sane, "RESET_SECONDS", 0)
+    monkeypatch.setattr(sane, "usb_reset", lambda d: resets.append(d) or True)
+    with pytest.raises(JobError, match="scan_failed"):
+        sane.scan(device, 600, "color", tmp_path / "out")
+    log = (fake_scanimage / "log").read_text().splitlines()
+    assert sum("--format=tiff" in line for line in log) == scans
+    assert len(resets) == scans - 1
+
+
+def test_usb_reset_finds_the_epson_device_by_product_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for name, vendor, product in (("1-1", "1d6b", "0002"), ("1-2", "04b8", "1407")):
+        d = tmp_path / name
+        d.mkdir()
+        for f, v in (("idVendor", vendor), ("idProduct", product), ("busnum", "1"),
+                     ("devnum", "20")):  # fmt: skip
+            (d / f).write_text(v + "\n")
+    monkeypatch.setattr(sane, "SYS_USB", tmp_path)
+    opened: list[str] = []
+
+    def fake_open(path: str, flags: int) -> int:
+        opened.append(path)
+        raise PermissionError(path)  # no USB group: the reset is skipped, not fatal
+
+    monkeypatch.setattr(sane.os, "open", fake_open)
+    assert sane.usb_reset(EPSON) is False
+    assert opened == ["/dev/bus/usb/001/020"]
+    assert sane.usb_reset("epsonscan2:networkscanner:esci2:network:x") is False
 
 
 def test_sane_missing_program_means_the_listing_failed(

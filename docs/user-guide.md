@@ -9,7 +9,7 @@ From a shoebox of prints to tagged files in your archive. Install first: [README
 - **Resolution.** 600 dpi for prints up to about 10 × 15 cm, 300 dpi for larger ones or when the scanner or the Pi is slow. Higher is rarely worth it: old prints hold little detail beyond 600 dpi, and a full A4 page at 1200 dpi needs a lot of memory.
 - **Colour, not grayscale**, even for black-and-white prints: paper tone and fading are information the restoration uses.
 - **Clean the glass** and the prints (a blower, then a soft brush). Dust you remove now is dust you do not have to repair later.
-- Scanner support: network scanners that speak eSCL work from every platform; USB needs Linux and a free SANE driver. The support matrix and what your install detects is under Settings, Platform support.
+- Scanner support: network scanners that speak eSCL work from every platform; USB needs Linux and a free SANE driver. Some Epson scanners (for example the EcoTank L3350 over USB) need Epson's own driver: download Epson Scan 2 from Epson, add the file under Settings, Scanner drivers, accept Epson's licence if you want Wi-Fi scanning, and run `docker compose up -d`; the scanner then appears on the Scan page, and a Wi-Fi one after you add its IP address on that page. The support matrix and what your install detects is under Settings, Platform support.
 - No scanner at hand? Import JPEG, PNG or TIFF files on the Scan page (drop them in the box). A scan from any other tool goes through the same steps.
 
 ## The workflow
@@ -51,4 +51,4 @@ Passwords and keys are stored encrypted and are never shown again. "Test connect
 - *Photo upside down*: rotate it in Review; the guess is only a vote of the faces found.
 - *Export failed*: Jobs and the Export progress list show a translated reason (target unreachable, wrong password, folder not writable, ...). Fix it and press "Retry failed".
 - *"Cannot write to the target folder."*: the `./export` folder must be writable by the container user (uid 10001, or the user you set in `compose.override.yaml`).
-- *No scanner found*: add a network scanner by its address on the Scan page, or see Settings, Platform support for what this install can reach.
+- *No scanner found*: add a network scanner by its address on the Scan page, or see Settings, Platform support for what this install can reach. For an Epson scanner that needs Epson Scan 2, Settings, Scanner drivers shows whether the driver is prepared and, if preparing it failed, the end of its log.

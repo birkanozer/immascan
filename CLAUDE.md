@@ -17,7 +17,7 @@ Self-hosted, container-only web app for digitizing old printed photos: scan seve
 
 - Python (uv workspace: `apps/api`, `apps/model-runner`), FastAPI, SQLAlchemy 2, Alembic, SQLite WAL, pyvips, OpenCV headless, onnxruntime CPU; Next.js static export on Bun with next-intl EN/TR, PrimeReact, TanStack Query, MapLibre. Versions pinned at m0 (`.python-version`, `.bun-version`).
 - Tests: SQLite in pytest tmp dirs (no shared DB); frontend logic via `bun test`; Playwright e2e and export integration tests outside the gate. No Makefile.
-- Images: core multi-arch (amd64/arm64, Debian slim), model runner, an epsonscan2 variant is planned (amd64 only, never published; no recipe yet).
+- Images: core multi-arch (amd64/arm64, Debian slim), model runner, and `immascan-drivers` (one-shot preparation of Epson Scan 2 from the user's own uploaded files; holds no Epson files, so it is published like the others).
 
 - Dev server = `docker compose -f compose.dev.yaml up -d --build` (project `immascan-dev`, port 8480, data under `${IMMASCAN_DEV_DIR:-/data/immascan-dev}`, includes the model runner; production is `deploy/compose.yaml`, never edited for dev).
 

@@ -78,6 +78,7 @@
     "mdns": "mDNS discovery possible",
     "scanners": "Scanners found",
     "scannersValue": "{sane} via SANE, {escl} added by address",
+    "epsonscan2": "Epson Scan 2 driver",
     "yes": "Yes",
     "no": "No",
     "matrix": "Support by platform",
@@ -93,7 +94,7 @@
       "escl_url": "eSCL network scan, by address",
       "escl_mdns": "eSCL network scan, mDNS discovery",
       "usb_sane": "USB scan (free SANE backends)",
-      "epsonscan2": "epsonscan2 variant",
+      "epsonscan2": "Epson Scan 2 driver (Settings > Scanner drivers)",
       "model_runners": "Optional model runners"
     },
     "values": {
@@ -105,7 +106,8 @@
     "notes": {
       "escl_l3350": "Verified on an Epson L3350: eSCL network scanning works up to 1200 dpi, as JPEG.",
       "usb_l3350": "The free SANE backends do not support the Epson L3350 over USB (USB id 04b8:1407).",
-      "epsonscan2_pending": "an epsonscan2 variant is not available yet."
+      "epsonscan2_l3350": "Verified on an Epson L3350 with Epson Scan 2 6.7.94.0: uncompressed 8-bit TIFF over USB and, with Epson's plugin, over Wi-Fi (amd64).",
+      "epsonscan2_arm64": "arm64 builds the driver from Epson's source code: USB only (Epson ships the Wi-Fi plugin for amd64 only), not yet verified on a device."
     }
   },
   "setup": {
@@ -258,6 +260,7 @@
     "scanner_tls_untrusted": "The scanner's certificate cannot be verified.",
     "invalid_scanner_url": "That is not a valid scanner address on your local network.",
     "scanner_exists": "This scanner is already added.",
+    "driver_file_not_found": "That driver file is no longer there.",
     "scanner_not_found": "The scanner no longer exists.",
     "invalid_scan_options": "The scanner does not support these settings.",
     "scan_failed": "The scan failed.",
@@ -380,6 +383,45 @@
     "osmCredit": "Online results © OpenStreetMap contributors (Nominatim)."
   },
   "settings": {
+    "drivers": {
+      "title": "Scanner drivers",
+      "intro": "Some Epson scanners (for example the EcoTank L3350 over USB) work only with Epson's own driver, Epson Scan 2. ImmaScan cannot ship it, but it can use the official files you download from Epson. Only files ImmaScan knows by their checksum are accepted.",
+      "download": "1. Download from Epson",
+      "downloadHelp": "Download the file for your platform from Epson's Linux page. Do not unpack it.",
+      "for": {
+        "amd64": "Linux amd64 (packages, incl. Wi-Fi plugin)",
+        "arm64": "Linux arm64, e.g. Raspberry Pi (source code, USB only)"
+      },
+      "epsonPage": "Epson's download page",
+      "files": "2. Add the files",
+      "drop": "Drop the Epson Scan 2 files here",
+      "choose": "Choose files",
+      "uploading": "Uploading…",
+      "result": {
+        "accepted": "accepted",
+        "duplicate": "already added",
+        "unknown": "not an official file ImmaScan knows, refused"
+      },
+      "noFiles": "No driver files added yet.",
+      "network": "Wi-Fi scanners",
+      "networkHelp": "Scanning over Wi-Fi needs the plugin (amd64). Add your scanner's IP address on your local network; it then shows up on the Scan page.",
+      "ip": "IP address",
+      "add": "Add",
+      "remove": "Remove",
+      "licence": "3. Epson's plugin licence",
+      "licenceText": "The amd64 package contains Epson's non-free plugin, which network (Wi-Fi) scanning needs. Its licence (COPYING.EPSON in the package) allows personal use at one location and forbids redistributing, modifying or reverse-engineering it. ImmaScan installs the plugin only after you accept that licence.",
+      "accept": "I accept Epson's licence for the non-free plugin",
+      "status": "4. Restart and status",
+      "state": {
+        "absent": "No driver is prepared.",
+        "prepared": "Epson Scan 2 {version} ({arch}) is prepared.",
+        "failed": "Preparing the driver failed. The end of the log:"
+      },
+      "retry": "Retry preparation",
+      "withPlugin": "The plugin is installed.",
+      "withoutPlugin": "The plugin is not installed.",
+      "restart": "The files, the licence choice or a retry request changed. To prepare the driver, run this in the folder with the compose file (ImmaScan cannot restart its own containers):"
+    },
     "title": "Settings",
     "general": "General",
     "maps": {

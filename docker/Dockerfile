@@ -60,11 +60,22 @@ for url, name, sha in files:
 EOF
 
 FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58
+# psmisc (killall) is for Epson Scan 2 (m12); libusb and libjbig come with sane-utils. Its files
+# are never in the image: the links below point where the driver expects its files to /drivers,
+# the volume the `drivers` service prepares from the user's uploads (read-only here). Without a
+# prepared driver the links dangle and the backend is simply not loaded.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends sane-utils sane-airscan libimage-exiftool-perl \
+        psmisc \
     && rm -rf /var/lib/apt/lists/* \
+    && case "$(dpkg --print-architecture)" in amd64) ma=x86_64-linux-gnu;; arm64) ma=aarch64-linux-gnu;; esac \
+    && ln -s /drivers/epsonscan2/lib "/usr/lib/$ma/epsonscan2" \
+    && ln -s /drivers/epsonscan2/share /usr/share/epsonscan2 \
+    && ln -s /drivers/epsonscan2/libexec /usr/libexec/epsonscan2-ocr \
+    && ln -s ../epsonscan2/libsane-epsonscan2.so "/usr/lib/$ma/sane/libsane-epsonscan2.so.1" \
+    && echo epsonscan2 > /etc/sane.d/dll.d/epsonscan2 \
     && useradd --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin immascan \
-    && mkdir /data && chown immascan:immascan /data
+    && mkdir /data /drivers && chown immascan:immascan /data /drivers
 COPY --from=venv /app/.venv /app/.venv
 COPY --from=web /web/out /app/web
 COPY --from=weights /weights /app/weights

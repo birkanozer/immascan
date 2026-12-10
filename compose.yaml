@@ -5,7 +5,10 @@ services:
     image: immascan:dev # built locally: docker buildx bake core --load --set '*.platform=linux/amd64'  (linux/arm64 on a Pi)
     restart: unless-stopped
     ports: ["8470:8470"]
-    volumes: ["./data:/data", "./export:/export"]  # /export: where "Folder" export targets write
+    volumes:
+      - ./data:/data
+      - ./export:/export  # where "Folder" export targets write
+      - drivers:/drivers:ro  # Epson Scan 2 as the `drivers` service prepared it
     environment:
       IMMASCAN_LOG_LEVEL: info  # debug | info | warning | error
       # IMMASCAN_PORT: "8470"  # also change the right side of `ports`
@@ -13,7 +16,7 @@ services:
     # Linux, host network (for mDNS scanner discovery once it ships) and optional USB: drop `ports`, then
     # network_mode: host
     # devices: ["/dev/bus/usb:/dev/bus/usb"]  # only if you scan over USB; never `privileged`
-    # group_add: ["<gid of the group that owns /dev/bus/usb/*/*, e.g. lp or scanner>"]  # the container user needs it to open the device; USB is built but not yet verified with a real device
+    # group_add: ["<gid of the group that owns /dev/bus/usb/*/*, e.g. lp or scanner>"]  # the container user needs it to open the device
     read_only: true
     tmpfs: ["/tmp"]
     cap_drop: [ALL]
@@ -23,6 +26,23 @@ services:
       options: {max-size: "10m", max-file: "3"}
     # the healthcheck comes from the image
     # mem_limit: 1g  # Raspberry Pi 4/5 with 4 GB: keep ~1 GB for the core, more once models arrive
+
+  # One-shot, once the app is up: prepares Epson Scan 2 from the official files you added in
+  # Settings > Scanner drivers (nothing to do otherwise) into the `drivers` volume, then exits.
+  # No network; reads only the uploads; holds no Epson files itself. Runs as 10001 whatever user
+  # the app runs as: the app only reads the volume.
+  drivers:
+    image: immascan-drivers:dev
+    build: {context: ., dockerfile: docker/Dockerfile.drivers}
+    restart: "no"
+    network_mode: none
+    volumes: ["./data/drivers/files:/in:ro", "drivers:/drivers"]
+    depends_on:
+      immascan: {condition: service_healthy}  # the app creates the uploads folder
+    read_only: true
+    tmpfs: ["/tmp:exec"]  # the arm64 source build works in /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
   # Optional model runner (non-commercial weights are downloaded by the user, never shipped):
   # model-insightface:
@@ -36,3 +56,6 @@ services:
   #   tmpfs: ["/tmp"]
   #   cap_drop: [ALL]
   #   security_opt: ["no-new-privileges:true"]
+
+volumes:
+  drivers:  # the prepared scanner driver; holds Epson files: never copy or share it

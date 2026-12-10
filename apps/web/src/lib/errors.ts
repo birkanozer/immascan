@@ -79,6 +79,7 @@ export const knownErrors = [
   'job_not_retryable',
   'worker_crashed',
   'unknown_kind',
+  'driver_file_not_found',
 ] as const;
 
 /** Message key for an error code; unknown codes get the generic message, never raw server text. */

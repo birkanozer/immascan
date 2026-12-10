@@ -7,7 +7,10 @@ services:
     image: ghcr.io/birkanozer/immascan:${IMMASCAN_TAG:-latest}
     restart: unless-stopped
     ports: ["8470:8470"]
-    volumes: ["./data:/data", "./export:/export"]  # both must be writable by the container user (10001 by default); /export is where "Folder" export targets write
+    volumes:  # both must be writable by the container user (10001 by default); /export is where "Folder" export targets write
+      - ./data:/data
+      - ./export:/export
+      - drivers:/drivers:ro  # Epson Scan 2 as the `drivers` service prepared it
     environment:
       IMMASCAN_LOG_LEVEL: info
     read_only: true
@@ -19,7 +22,26 @@ services:
       options: {max-size: "10m", max-file: "3"}
     # the healthcheck comes from the image
 
+  # One-shot, once the app is up: prepares Epson Scan 2 from the official files you added in
+  # Settings > Scanner drivers (nothing to do otherwise) into the `drivers` volume, then exits.
+  # No network; reads only the uploads; holds no Epson files itself. Runs as 10001 whatever user
+  # the app runs as: the app only reads the volume.
+  drivers:
+    image: ghcr.io/birkanozer/immascan-drivers:${IMMASCAN_TAG:-latest}
+    restart: "no"
+    network_mode: none
+    volumes: ["./data/drivers/files:/in:ro", "drivers:/drivers"]
+    depends_on:
+      immascan: {condition: service_healthy}  # the app creates the uploads folder
+    read_only: true
+    tmpfs: ["/tmp:exec"]  # the arm64 source build works in /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
   # Optional model runner, enable it in compose.override.yaml (see deploy/README.md):
   # model-insightface:
   #   image: ghcr.io/birkanozer/immascan-model:${IMMASCAN_TAG:-latest}
   #   ...
+
+volumes:
+  drivers:  # the prepared scanner driver; holds Epson files: never copy or share it
