@@ -15,6 +15,9 @@
 
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
+- [ ] Mobile: the before/after slider jumps to wherever the finger touches instead of following a drag of its handle (touch drag should move from the current position).
+- [ ] Mobile: the loupe jumps to the touched point and does not follow the finger while it moves.
+- [ ] Faces: undo for a face box moved or resized by mistake (at least one step back; keyboard and a visible button).
 - [ ] faces: a box the user deleted comes back on the next detection (rotation, re-detect, person deletion) because rejected boxes are not remembered; store them or compare against deleted boxes
 
 ## Later
