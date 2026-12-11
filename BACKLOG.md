@@ -9,12 +9,19 @@
 
 
 
+### m16-editor-layout — Instagram-style photo editor layout · status: planned
+User request: on mobile the photo settings sit far below the photo; an Instagram-like editor would be better, and the desktop version could work the same way.
+- [ ] t01 mockups first (mobile and desktop, EN/TR) for the user to pick from: photo stays in view at the top (sticky), a horizontal strip of tool tabs under it (Crop/Rotate, Colour, Dust, Details: date/place/album, Faces), the active tool's controls (sliders, toggles) in a short panel below; before/after and zoom/loupe work by touch on the photo
+- [ ] t02 Review screen rebuilt on the chosen layout (mobile first; desktop the same model or a side-panel variant, decided at t01), keyboard and screen-reader access kept
+- [ ] t03 visual pass at 390 px and 1440 px, axe clean, light and dark
+
 ### m15-orientation-v2 — orientation model v2 on DINOv2 · status: planned (start after the weekly token reset)
 - [ ] t01 compare DINOv2 ViT-S/14 and ViT-B/14 (registers, Apache-2.0) on the orientation held-out set (clean + old-print look) and Pi-relevant timings; pick one or ship S with B optional
 - [ ] t02 frozen backbone + small head trained on the CC BY 2.0 set, four-turn averaging; target ≥ 95 % clean / ≥ 90 % degraded; orientation-v1 stays as the fallback
 
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
+- [ ] Mobile: pages scroll sideways and content is cut off on the left (seen on Albums, iPhone/Brave): the top nav (Review, Gallery, Albums, People, Export, Jobs…) is wider than the screen and pushes the layout; nav should scroll or collapse inside its own row, page width must never exceed the viewport (check every screen at 390 px).
 - [ ] Mobile: the before/after slider jumps to wherever the finger touches instead of following a drag of its handle (touch drag should move from the current position).
 - [ ] Mobile: the loupe jumps to the touched point and does not follow the finger while it moves.
 - [ ] Faces: undo for a face box moved or resized by mistake (at least one step back; keyboard and a visible button).
