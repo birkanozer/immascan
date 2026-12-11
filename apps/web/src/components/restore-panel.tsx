@@ -9,8 +9,19 @@ import {ColourAdvanced} from './colour-advanced';
 export type Colour = {enabled: boolean; strength: number; clahe: boolean; advanced: Advanced};
 
 /** Colour restoration controls for one photo. The strength slider saves after a pause, so a
- * drag queues one render, not one per step. */
-export function ColourControls({photoId, colour, onChange}: {photoId: string; colour: Colour; onChange: (c: Colour) => void}) {
+ * drag queues one render, not one per step; `onLive` gets every unsaved value at once, for the
+ * in-browser preview. */
+export function ColourControls({
+  photoId,
+  colour,
+  onChange,
+  onLive,
+}: {
+  photoId: string;
+  colour: Colour;
+  onChange: (c: Colour) => void;
+  onLive?: (c: Colour) => void;
+}) {
   const t = useTranslations('restore');
   const [draft, setDraft] = useState<number | null>(null); // mount with key={photo.id}
   const strength = draft ?? colour.strength;
@@ -39,7 +50,10 @@ export function ColourControls({photoId, colour, onChange}: {photoId: string; co
           step={5}
           value={strength}
           disabled={!colour.enabled}
-          onChange={(e) => setDraft(Number(e.target.value))}
+          onChange={(e) => {
+            setDraft(Number(e.target.value));
+            onLive?.({...colour, strength: Number(e.target.value)});
+          }}
         />
       </label>
       <label className="check">
@@ -51,7 +65,7 @@ export function ColourControls({photoId, colour, onChange}: {photoId: string; co
         />
         {t('clahe')}
       </label>
-      <ColourAdvanced photoId={photoId} colour={colour} onChange={onChange} />
+      <ColourAdvanced photoId={photoId} colour={colour} onChange={onChange} onLive={onLive} />
     </fieldset>
   );
 }

@@ -1,7 +1,9 @@
-export type Scanner = {id: string; kind: 'sane' | 'escl_manual'; name: string};
+export type Presets = {dpi: number | null; mode: string | null; auto_colour: boolean | null};
+export type Scanner = {id: string; kind: 'sane' | 'escl_manual'; name: string; model: string; device: string; presets: Presets};
+export type Detected = {device: string; model: string};
 export type Options = {resolutions: number[]; modes: string[]; formats: string[]};
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed';
-export type Job = {id: string; status: JobStatus; progress: number; error: string | null};
+export type Job = {id: string; status: JobStatus; progress: number; error: string | null; payload?: Record<string, unknown>};
 export type ScanRow = {
   id: string;
   source: 'scan' | 'import';
@@ -60,6 +62,23 @@ export function pickDpi(resolutions: number[]): number | undefined {
   return below.length ? Math.max(...below) : resolutions.length ? Math.min(...resolutions) : undefined;
 }
 
+/** The dpi a scan starts with: the scanner's preset when the device offers it, else `pickDpi`. */
+export const startDpi = (resolutions: number[], preset: number | null) =>
+  preset !== null && resolutions.includes(preset) ? preset : pickDpi(resolutions);
+
+/** The colour mode a scan starts with: the preset when offered, else colour, else the first. */
+export const startMode = (modes: string[], preset: string | null) =>
+  preset !== null && modes.includes(preset) ? preset : modes.includes('color') ? 'color' : modes[0];
+
+/** The Scan page remembers the scanner used last (this browser only). */
+export const LAST_SCANNER = 'immascan.scanner';
+
+/** The scanner the Scan page starts with: the one picked, else the last one used, else the first. */
+export function startScanner(ids: string[], picked: string, last: string | null): string {
+  if (ids.includes(picked)) return picked;
+  return last !== null && ids.includes(last) ? last : (ids[0] ?? '');
+}
+
 /** True when the only image format the scanner delivers is JPEG (lossy); PDF does not count. */
 export function lossyOnly(formats: string[]): boolean {
   const images = formats.filter((f) => f.startsWith('image/'));
@@ -75,3 +94,4 @@ export const importable = (name: string) => /\.(jpe?g|png|tiff?)$/i.test(name);
 /** The Scan page's choice about automatic colour correction: follow the setting, or force on/off. */
 export type ColourChoice = '' | 'true' | 'false';
 export const colourValue = (c: ColourChoice): boolean | null => (c === '' ? null : c === 'true');
+export const colourChoice = (v: boolean | null): ColourChoice => (v === null ? '' : v ? 'true' : 'false');

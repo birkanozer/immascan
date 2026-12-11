@@ -6,6 +6,7 @@ import {FaceDataSettings} from '@/components/face-data-settings';
 import {ModelsSettings} from '@/components/models-settings';
 import {SettingsNav} from '@/components/settings-nav';
 import {StageSettings} from '@/components/stage-settings';
+import {WorkflowSettings} from '@/components/workflow-settings';
 
 export default function Page() {
   const t = useTranslations();
@@ -13,6 +14,7 @@ export default function Page() {
     <>
       <SettingsNav />
       <h1>{t('nav.settings')}</h1>
+      <WorkflowSettings />
       <AutoColourSettings />
       <CleanupSettings />
       <StageSettings />

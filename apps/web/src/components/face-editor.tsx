@@ -11,7 +11,21 @@ import {type Box, boxBetween, type Face, MIN, move, type Person, resize, START, 
 type Drag = {id: string; start: [number, number]; box: Box};
 
 /** Review: face boxes over the photo (before/after view) and the naming panel beside it. */
-export function FaceEditor({photoId, before, after, beforeLabel}: {photoId: string; before: string; after: string; beforeLabel?: string}) {
+export function FaceEditor({
+  photoId,
+  before,
+  after,
+  beforeLabel,
+  loupe,
+  live,
+}: {
+  photoId: string;
+  before: string;
+  after: string;
+  beforeLabel?: string;
+  loupe?: string;
+  live?: React.ComponentProps<typeof Compare>['live'];
+}) {
   const t = useTranslations('faces');
   const qc = useQueryClient();
   const faces = useQuery({
@@ -114,7 +128,7 @@ export function FaceEditor({photoId, before, after, beforeLabel}: {photoId: stri
   return (
     <div className="faces-layout">
       <div>
-        <Compare before={before} after={after} beforeLabel={beforeLabel}>
+        <Compare before={before} after={after} beforeLabel={beforeLabel} loupe={loupe} live={live}>
           <div className="face-layer">
             <svg
               ref={svg}
@@ -123,6 +137,7 @@ export function FaceEditor({photoId, before, after, beforeLabel}: {photoId: stri
               className={draw ? 'drawing' : undefined}
               onPointerDown={(e) => {
                 if (!draw) return;
+                e.stopPropagation(); // drawing a box, not panning the zoomed photo
                 (e.target as Element).setPointerCapture(e.pointerId);
                 origin.current = point(e);
               }}

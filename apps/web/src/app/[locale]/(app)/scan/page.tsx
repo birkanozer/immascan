@@ -1,16 +1,19 @@
 'use client';
+import {useQuery} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useEffect, useState} from 'react';
 import {ImportPanel} from '@/components/import-panel';
 import {JobLine} from '@/components/job-line';
 import {RecentScans} from '@/components/recent-scans';
 import {ScannerPanel} from '@/components/scanner-panel';
+import {useRouter} from '@/i18n/navigation';
+import {api} from '@/lib/api';
 import {useJobList} from '@/lib/jobs';
-import {type ColourChoice, jobActive} from '@/lib/scan';
+import {type Job, jobActive} from '@/lib/scan';
 
 /** Scans and imports that were already running when the page opened (you left and came back):
  * their progress shows again, and a finished one refreshes the list below. */
-function Resumed() {
+function Resumed({onScanned}: {onScanned: (job: Job) => void}) {
   const t = useTranslations();
   const list = useJobList();
   const [resumed, setResumed] = useState<{id: string; scan: boolean}[] | null>(null);
@@ -23,7 +26,7 @@ function Resumed() {
   return (
     <ul className="jobs">
       {(resumed ?? []).map((j) => (
-        <JobLine key={j.id} id={j.id} label={t(j.scan ? 'scan.job' : 'import.title')} />
+        <JobLine key={j.id} id={j.id} label={t(j.scan ? 'scan.job' : 'import.title')} onDone={j.scan ? onScanned : undefined} />
       ))}
     </ul>
   );
@@ -31,26 +34,25 @@ function Resumed() {
 
 export default function Page() {
   const t = useTranslations();
-  const [colour, setColour] = useState<ColourChoice>('');
+  const router = useRouter();
+  const autoSplit = useQuery({queryKey: ['auto-split'], queryFn: () => api<{enabled: boolean}>('/settings/auto_split')});
+  // a scan seen finishing while this page is open goes on to Split (setting, default on);
+  // one that finishes after you left keeps you where you are
+  const onScanned = (job: Job) => {
+    const scan = job.payload?.scan_id;
+    if (autoSplit.data?.enabled !== false && typeof scan === 'string') router.push({pathname: '/split', query: {scan}});
+  };
   return (
     <>
       <h1>{t('nav.scan')}</h1>
       <p>{t('scan.tip')}</p>
-      <label>
-        {t('scan.colour')}
-        <select value={colour} onChange={(e) => setColour(e.target.value as ColourChoice)}>
-          <option value="">{t('scan.colourFollow')}</option>
-          <option value="true">{t('scan.colourOn')}</option>
-          <option value="false">{t('scan.colourOff')}</option>
-        </select>
-      </label>
       <p>
         <small>{t('scan.colourHelp')}</small>
       </p>
-      <Resumed />
+      <Resumed onScanned={onScanned} />
       <div className="cols">
-        <ScannerPanel colour={colour} />
-        <ImportPanel colour={colour} />
+        <ScannerPanel onScanned={onScanned} />
+        <ImportPanel />
       </div>
       <RecentScans />
     </>

@@ -7,12 +7,7 @@
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
 
 
-### m13-review-workflow — scanners in Settings, auto split, zoom and loupe, render versions · status: planned
-- [ ] t01 scanners managed in Settings: user-given names, several scanners, per-scanner presets (dpi, mode, auto colour); the Scan page only picks one
-- [ ] t02 after a scan, go to Split automatically (setting, default on)
-- [ ] t03 Review: zoom (wheel, pinch, pan) and a loupe reading the full-resolution image
-- [ ] t04 render versions: server cache keyed by a hash of source + settings, so toggling a step back is instant; kept N days after save (Settings, default 5), removed with the photo by cleanup
-- [ ] t05 instant preview: the API sends the global colour steps (levels, balance, gamma, lightness) as curves/LUT, the browser applies them to the preview; local steps (CLAHE, dust, deskew) stay server-side and use the cache
+
 ### m14-albums-gallery — albums with presets, gallery, face auto-tagging · status: planned
 - [ ] t01 albums: optional album before scanning; a built-in Default album always uses the global settings; other albums can override presets (scanner, dpi, auto colour, auto split)
 - [ ] t02 album bulk date and place: fill empty photo fields; photo-level values win; moving swaps values that came from the old album's defaults

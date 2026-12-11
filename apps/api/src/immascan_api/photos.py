@@ -32,7 +32,7 @@ class PhotoOut(MetaOut):
     updated_at: str
     colour: restore.ColourIn
     dust: restore.DustOut
-    rendered: bool  # render.jpg matches the settings; until then `preview` is the master
+    rendered: bool  # a render matches the settings; until then `preview` is the master
     duplicate_of: str | None
     duplicate_level: str | None
     duplicate_reason: str | None  # hash, embedding or both
@@ -186,3 +186,36 @@ def get_image(
         img = img.rot(f"d{photo.rotation}") if photo.rotation else img
     body = img.colourspace("srgb").jpegsave_buffer(Q=90)
     return Response(body, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
+
+LOUPE_SIZE = (64, 512)  # px a side: the loupe never asks for more than this at 100 %
+
+
+@router.get("/{photo_id}/loupe")
+def loupe(
+    photo_id: str,
+    db: Db,
+    x: Annotated[float, Query(ge=0, le=1)],
+    y: Annotated[float, Query(ge=0, le=1)],
+    size: Annotated[int, Query(ge=LOUPE_SIZE[0], le=LOUPE_SIZE[1])] = 256,
+) -> Response:
+    """JPEG of `size` x `size` px of the full-resolution render at 100 %, centred on the point
+    (x, y) of the photo as shown (0..1), moved inside at the edges. Read from the render file
+    (a sequential crop, never the whole photo as an array); 409 `render_pending` until a render
+    for the current settings exists."""
+    photo = _get(db, photo_id)
+    path = Settings.from_env().data / (photo.render_path or "")
+    if not photo.render_path or not path.is_file():
+        raise HTTPException(409, "render_pending")
+    try:
+        img = pyvips.Image.new_from_file(str(path), access="sequential")
+        w, h = min(size, img.width), min(size, img.height)
+        left = min(max(0, round(x * img.width - w / 2)), img.width - w)
+        top = min(max(0, round(y * img.height - h / 2)), img.height - h)
+        body = img.crop(left, top, w, h).jpegsave_buffer(Q=90)
+    except pyvips.Error as e:  # replaced or pruned while being read
+        raise HTTPException(409, "render_pending") from e
+    # the client's URL names the render (photo version), so a short private cache is safe
+    return Response(
+        body, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"}
+    )

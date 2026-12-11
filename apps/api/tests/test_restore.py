@@ -1,5 +1,7 @@
 import hashlib
+import os
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -8,7 +10,7 @@ import numpy as np
 import pytest
 import pyvips
 from fastapi.testclient import TestClient
-from immascan_api import embeddings, imaging, restore
+from immascan_api import cleanup, embeddings, imaging, restore
 from immascan_api.models import ExportHash, Job, Photo, Scan
 from numpy.typing import NDArray
 from sqlalchemy import select, update
@@ -51,7 +53,8 @@ def test_cut_photos_get_rendered(app_client: TestClient, data_dir: Path) -> None
         assert body["dust"] == {"enabled": False, "approved": False, "method": "auto"} | {
             "mask": False
         }
-        assert (data_dir / "photos" / p.id / "render.jpg").is_file()
+        path = row(app_client, p.id).render_path
+        assert path and path.startswith(f"photos/{p.id}/versions/") and (data_dir / path).is_file()
 
 
 def test_render_is_deterministic(app_client: TestClient, data_dir: Path) -> None:
@@ -110,8 +113,158 @@ def test_recut_drops_render_and_dust(app_client: TestClient, data_dir: Path) -> 
     idle(app_client)
     body = app_client.get(url).json()
     assert body["rendered"] and not body["dust"]["enabled"]
-    render = pyvips.Image.new_from_file(str(data_dir / "photos" / photo.id / "render.jpg"))
+    render = pyvips.Image.new_from_file(str(data_dir / str(row(app_client, photo.id).render_path)))
     assert abs(render.width - rect["w"]) <= 1
+    # the versions of the old master went with it
+    assert len(list(restore.versions_dir(data_dir, photo.id).iterdir())) == 1
+
+
+def test_toggling_a_step_back_is_instant(
+    app_client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    photo = split_page(app_client, data_dir)[0]
+    idle(app_client)
+    url = f"/api/photos/{photo.id}"
+    first = row(app_client, photo.id).render_path
+    colour = app_client.get(url).json()["colour"]
+    app_client.patch(url, json={"colour": colour | {"enabled": True, "strength": 40}})
+    idle(app_client)
+    assert row(app_client, photo.id).render_path != first
+    back = app_client.patch(url, json={"colour": colour})
+    assert back.json()["rendered"]  # served from the cache in the same answer
+    assert row(app_client, photo.id).render_path == first
+    idle(app_client)  # the queued job only refreshed hashes and the vector
+    assert row(app_client, photo.id).render_path == first
+
+    def no_render(*a: object) -> None:
+        raise AssertionError("a cached version is not rendered again")
+
+    monkeypatch.setattr(restore, "process", no_render)
+    restore.photo_render({"photo_id": photo.id})
+    assert row(app_client, photo.id).phash
+
+
+def test_version_key_counts_only_what_changes_pixels(data_dir: Path) -> None:
+    folder = data_dir / "photos" / "p"
+    folder.mkdir(parents=True)
+    cv2.imwrite(str(folder / "master.tif"), (scene() * 255).astype(np.uint8))
+    photo = Photo(id="p", master_path="photos/p/master.tif", rotation=0)
+
+    def key(rotation: int = 0, dust: dict[str, Any] | None = None, **colour: Any) -> str:
+        photo.rotation, photo.colour, photo.dust = rotation, colour, dust
+        return restore.version_key(data_dir, photo)
+
+    assert key(enabled=False, strength=40) == key(enabled=False) == key(strength=0)
+    assert key(advanced={"clahe_clip": 3}) == key()  # the limit counts only with CLAHE on
+    assert key(clahe=True, advanced={"clahe_clip": 3}) != key(clahe=True)
+    assert key(strength=40) != key() != key(rotation=90)
+    assert key(dust={"enabled": True, "mask": True}) == key()  # no approved mask applied
+    (folder / "dustmask.png").write_bytes(b"\x89PNG mask")
+    approved = {"enabled": True, "approved": True, "mask": True}
+    assert key(dust=approved) != key()
+    assert key(dust=approved | {"method": "telea"}) != key(dust=approved)
+    before = key()
+    cv2.imwrite(str(folder / "master.tif"), (scene(500, 900) * 255).astype(np.uint8))  # re-cut
+    assert key() != before
+
+
+def test_versions_are_capped_and_the_current_one_is_kept(data_dir: Path) -> None:
+    folder = restore.versions_dir(data_dir, "p")
+    folder.mkdir(parents=True)
+    files = [folder / f"{n:032x}.jpg" for n in range(9)]
+    for n, f in enumerate(files):
+        f.write_bytes(b"x")
+        os.utime(f, (1000 + n, 1000 + n))
+    stale, fresh = folder / "a.1.part", folder / "b.2.part"
+    stale.write_bytes(b"x")
+    os.utime(stale, (1000, 1000))
+    fresh.write_bytes(b"x")
+    legacy = data_dir / "photos" / "p" / "render.jpg"
+    legacy.write_bytes(b"x")
+    current = str(files[0].relative_to(data_dir))  # the oldest
+    restore.prune_folder(data_dir, "p", current, 6)
+    left = set(folder.iterdir())
+    assert left == {files[0], *files[3:], fresh}  # the 6 newest + the current one + a live run
+    assert not legacy.exists()
+    restore.prune_folder(data_dir, "p", current, 0)
+    assert set(folder.iterdir()) == {files[0], fresh}
+
+
+def test_finished_photos_drop_old_versions_after_the_set_days(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    assert app_client.get("/api/settings/render_versions").json() == {"days": 5}
+    assert app_client.put("/api/settings/render_versions", json={"days": 400}).status_code == 422
+    assert app_client.put("/api/settings/render_versions", json={"days": 2}).json() == {"days": 2}
+    rows = split_page(app_client, data_dir)
+    idle(app_client)
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    with Session(engine) as s, s.begin():
+        s.get_one(Photo, rows[0].id).status = "ready"
+    for p in rows[:2]:
+        (restore.versions_dir(data_dir, p.id) / f"{'0' * 32}.jpg").write_bytes(b"x")
+    now = datetime.now(UTC)
+    restore.prune_versions(data_dir, 2, now)  # just finished: kept
+    assert len(list(restore.versions_dir(data_dir, rows[0].id).iterdir())) == 2
+    restore.prune_versions(data_dir, 2, now + timedelta(days=3))
+    ready = row(app_client, rows[0].id)
+    assert [f.name for f in restore.versions_dir(data_dir, ready.id).iterdir()] == [
+        Path(str(ready.render_path)).name
+    ]
+    assert len(list(restore.versions_dir(data_dir, rows[1].id).iterdir())) == 2  # in review
+
+
+def test_pruning_keeps_what_the_row_points_at_now_and_goes_on_after_a_failure(
+    app_client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = split_page(app_client, data_dir)
+    idle(app_client)
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    newer = restore.versions_dir(data_dir, rows[0].id) / f"{'1' * 32}.jpg"
+    newer.write_bytes(b"x")
+    with Session(engine) as s:
+        stale = s.get_one(Photo, rows[0].id)  # loaded before a render job moves the pointer
+        with Session(engine) as other, other.begin():
+            other.get_one(Photo, rows[0].id).render_path = str(newer.relative_to(data_dir))
+        restore.prune(s, data_dir, stale.id, 0)
+    assert [f.name for f in restore.versions_dir(data_dir, rows[0].id).iterdir()] == [newer.name]
+    with Session(engine) as s, s.begin():
+        for p in rows[:2]:
+            s.get_one(Photo, p.id).status = "ready"
+    for p in rows[:2]:
+        (restore.versions_dir(data_dir, p.id) / f"{'0' * 32}.jpg").write_bytes(b"x")
+    real = restore.prune_folder
+
+    def flaky(data: Path, photo_id: str, current: str | None, keep: int) -> None:
+        if photo_id == rows[0].id:
+            raise OSError("disk")
+        real(data, photo_id, current, keep)
+
+    monkeypatch.setattr(restore, "prune_folder", flaky)
+    restore.prune_versions(data_dir, 0, datetime.now(UTC) + timedelta(days=1))
+    assert len(list(restore.versions_dir(data_dir, rows[1].id).iterdir())) == 1  # went on
+    assert restore._mtime(data_dir / "gone.jpg") is None  # a vanished file is skipped
+
+
+def test_a_render_of_a_photo_cleaned_up_meanwhile_leaves_nothing(
+    app_client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    photo = split_page(app_client, data_dir)[0]
+    idle(app_client)
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    with Session(engine) as s, s.begin():
+        s.get_one(Photo, photo.id).colour = {"strength": 30}  # a version not cached yet
+
+    def cleaned_up(*a: object) -> None:  # the row goes while the render runs
+        with Session(engine) as s, s.begin():
+            s.execute(update(Photo).where(Photo.id == photo.id).values(status="exported"))
+        with Session(engine) as s:
+            cleanup.clear_photos(s, data_dir, [photo.id])
+        return None
+
+    monkeypatch.setattr(embeddings, "embed", cleaned_up)
+    restore.photo_render({"photo_id": photo.id})
+    assert not (data_dir / "photos" / photo.id).exists()
 
 
 def scene(h: int = 600, w: int = 900) -> NDArray[np.float32]:
@@ -751,3 +904,109 @@ def test_advanced_is_stored_rendered_and_auto_is_shown(
     ).json()  # sent whole: back to automatic
     assert reset["colour"]["advanced"]["gamma_g"] is None
     assert app_client.get("/api/photos/nope/colour/auto").status_code == 404
+
+
+def test_loupe_reads_the_full_resolution_render(app_client: TestClient, data_dir: Path) -> None:
+    photo = split_page(app_client, data_dir)[0]
+    idle(app_client)
+    quads = np.zeros((600, 1000, 3), np.uint8)
+    quads[:300, :500] = (255, 0, 0)
+    quads[:300, 500:] = (0, 255, 0)
+    quads[300:, :500] = (0, 0, 255)
+    quads[300:, 500:] = (255, 255, 255)
+    path = data_dir / str(row(app_client, photo.id).render_path)
+    pyvips.Image.new_from_array(quads, interpretation="srgb").jpegsave(str(path), Q=95)
+    url = f"/api/photos/{photo.id}/loupe"
+
+    def get(**q: object) -> NDArray[np.uint8]:
+        res = app_client.get(url, params=q)
+        assert res.status_code == 200 and res.headers["content-type"] == "image/jpeg"
+        assert res.headers["cache-control"] == "private, max-age=300"
+        return np.asarray(pyvips.Image.new_from_buffer(res.content, "").numpy(), np.uint8)
+
+    corner = get(x=0, y=0, size=64)  # moved inside at the edge
+    assert corner.shape == (64, 64, 3) and corner[..., 0].min() > 200 and corner[..., 2].max() < 60
+    assert get(x=1, y=1, size=128).min() > 200  # bottom right: white, at 100 %
+    middle = get(x=0.5, y=0.5, size=100)  # centred: all four colours meet at its middle
+    assert middle[10, 10, 0] > 200 and middle[90, 90].min() > 200 and middle[10, 90, 1] > 200
+    for bad in ({"x": 2, "y": 0}, {"x": 0, "y": -1}, {"x": 0, "y": 0, "size": 4096}, {"x": 0}):
+        assert app_client.get(url, params=bad).status_code == 422, bad
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    with Session(engine) as s, s.begin():
+        s.get_one(Photo, photo.id).render_path = None
+    res = app_client.get(url, params={"x": 0.5, "y": 0.5})
+    assert (res.status_code, res.json()["detail"]) == (409, "render_pending")
+    with Session(engine) as s, s.begin():
+        s.get_one(Photo, photo.id).render_path = f"photos/{photo.id}/versions/gone.jpg"
+    res = app_client.get(url, params={"x": 0.5, "y": 0.5})  # the file went: 409, not 500
+    assert (res.status_code, res.json()["detail"]) == (409, "render_pending")
+    assert app_client.get("/api/photos/nope/loupe?x=0&y=0").json()["detail"] == "photo_not_found"
+
+
+def trilinear(table: NDArray[np.uint8], img: NDArray[np.uint8]) -> NDArray[np.float32]:
+    """What the browser does with the table (lib/lut.ts): trilinear lookup of 8-bit colours."""
+    n = table.shape[0]
+    x = img.astype(np.float32) * (n - 1) / 255
+    i0 = np.minimum(np.floor(x).astype(int), n - 2)
+    f = x - i0
+    out = np.zeros(img.shape, np.float32)
+    for corner in np.ndindex(2, 2, 2):
+        w = np.prod([f[..., c] if d else 1 - f[..., c] for c, d in enumerate(corner)], axis=0)
+        idx = tuple(i0[..., c] + d for c, d in enumerate(corner))
+        out += w[..., None] * table[idx]
+    return out
+
+
+@pytest.mark.parametrize(
+    ("colour", "paper"),
+    [
+        ({}, False),
+        ({"strength": 60}, False),
+        ({"advanced": {"black_pct": 3, "gamma_r": 1.3, "l_white": 80}}, False),
+        ({}, True),  # a yellowed border: the neutral balance gain is in the table too
+        ({"advanced": {"balance": 50}}, True),
+    ],
+)
+def test_preview_table_matches_the_render(
+    data_dir: Path, colour: dict[str, Any], paper: bool
+) -> None:
+    """The browser's live preview (the server's table at full strength, looked up trilinearly,
+    blended by the strength) equals the saved render within a few levels at the clamp knees."""
+    folder = data_dir / "photos" / "p"
+    folder.mkdir(parents=True)
+    rgb = scene() * [0.78, 0.72, 0.52] + [0.14, 0.12, 0.06]
+    if paper:
+        rgb = np.full((640, 940, 3), (0.93, 0.9, 0.72), np.float32)
+        rgb[20:-20, 20:-20] = scene()
+    master = (rgb * 255).astype(np.uint8)
+    cv2.imwrite(str(folder / "master.tif"), master[..., ::-1])
+    photo = Photo(id="p", master_path="photos/p/master.tif", rotation=0, colour=colour)
+    render = restore.process(data_dir, photo).numpy().astype(np.float32)
+    c = restore.ColourIn.model_validate(colour)
+    table = restore.colour_lut(
+        c.model_copy(update={"strength": 100}), restore.stats(data_dir, photo, c.advanced)
+    )
+    assert table.shape == (restore.LUT_SIZE,) * 3 + (3,)
+    if paper:
+        assert max(restore.stats(data_dir, photo)["gain"]) > 1  # the balance step is exercised
+    s = c.strength / 100
+    preview = np.clip(np.round(master * (1 - s) + trilinear(table, master) * s), 0, 255)
+    diff = np.abs(render - preview)
+    assert diff.mean() < 0.5 and np.percentile(diff, 99) <= 2 and diff.max() <= 4
+
+
+def test_preview_table_endpoint(app_client: TestClient, data_dir: Path) -> None:
+    photo = split_page(app_client, data_dir)[0]
+    url = f"/api/photos/{photo.id}/colour/lut"
+    res = app_client.post(url, json={"enabled": True, "clahe": True})
+    n = restore.LUT_SIZE
+    assert res.status_code == 200 and res.headers["x-lut-size"] == str(n)
+    assert len(res.content) == n**3 * 3
+    off = np.frombuffer(app_client.post(url, json={"enabled": False}).content, np.uint8)
+    axis = np.floor(np.linspace(0, 255, n) + 0.5).astype(np.uint8)  # rounded like the render
+    assert np.array_equal(off.reshape(n, n, n, 3)[:, 0, 0, 0], axis)  # off: the identity
+    assert app_client.post(url, json={"strength": 101}).status_code == 422
+    assert app_client.post("/api/photos/nope/colour/lut", json={}).status_code == 404
+    before = app_client.get(f"/api/photos/{photo.id}").json()["colour"]
+    app_client.post(url, json={"enabled": True, "strength": 30})
+    assert app_client.get(f"/api/photos/{photo.id}").json()["colour"] == before  # nothing saved

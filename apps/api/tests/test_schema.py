@@ -1,6 +1,8 @@
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
+import immascan_api.db
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
@@ -155,3 +157,31 @@ def test_deleted_rows_are_overwritten_on_disk(tmp_path: Path) -> None:
     engine.dispose()
     assert marker not in path.read_bytes()
     assert not any(marker in f.read_bytes() for f in tmp_path.glob("x.db-*"))
+
+
+def test_0006_keeps_sane_scanners_and_their_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scanners the old auto-listing added stay; their SANE name becomes the device model."""
+    real = Path(immascan_api.db.__file__)
+    shutil.copytree(
+        real.parent / "migrations",
+        tmp_path / "migrations",
+        ignore=shutil.ignore_patterns("__pycache__", "0006_*"),
+    )
+    engine = make_engine(tmp_path / "old.db")
+    monkeypatch.setattr(immascan_api.db, "__file__", str(tmp_path / "db.py"))
+    migrate(engine)  # up to 0005
+    with engine.begin() as c:
+        c.execute(
+            text(
+                "INSERT INTO scanners (id, name, kind, sane_device, tls_verify, created_at) "
+                "VALUES ('s1', 'Acme Flatbed 1', 'sane', 'fake:usb:1', 1, 'now')"
+            )
+        )
+    monkeypatch.setattr(immascan_api.db, "__file__", str(real))
+    migrate(engine)
+    with engine.connect() as c:
+        row = c.execute(text("SELECT name, capabilities, presets FROM scanners")).one()
+    assert row == ("Acme Flatbed 1", '{"make_model":"Acme Flatbed 1"}', None)
+    engine.dispose()

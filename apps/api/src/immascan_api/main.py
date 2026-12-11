@@ -117,6 +117,7 @@ def create_app() -> FastAPI:
     app.include_router(photos.router)
     app.include_router(restore.router)
     app.include_router(restore.settings_router)
+    app.include_router(scans.settings_router)
     app.include_router(faces.router)
     app.include_router(people.router)
     app.include_router(models_api.router)

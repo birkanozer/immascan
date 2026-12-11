@@ -1,10 +1,15 @@
 """Restoration: the photo as shown (master + rotation + colour + dust), built from the master
-and the settings on the photo row, and the job that caches it as render.jpg."""
+and the settings on the photo row, and the job that caches it as a render version."""
 
 import hashlib
+import json
 import logging
 import os
-from functools import cache
+import shutil
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+from functools import cache, lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -16,13 +21,14 @@ from fastapi.responses import Response
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Engine, or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
 from immascan_api import embeddings, imaging, jobs
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
-from immascan_api.db import Db, make_engine
+from immascan_api.db import Db, make_engine, new_id
 from immascan_api.models import ExportHash, Job, JobStatus, Photo, Scan, Setting
 
 log = logging.getLogger(__name__)
@@ -30,6 +36,10 @@ GAMMA = (0.6, 1.6)  # per-channel midtone correction limits
 PCT = (0.5, 99.5)  # stretch end points: percentiles of the picture
 CLAHE_CLIP = 1.5
 RENDER_Q = 95  # an export at another quality re-encodes the render: keep the loss small
+# Render versions (m13): photos/<id>/versions/<key>.jpg, key = hash of what makes the pixels.
+PIPELINE = 1  # bump when the same settings give other pixels: old versions are then never reused
+VERSIONS_PER_PHOTO = 6  # disk bound: the newest this many files per photo (~3-10 MB each)
+VERSION_DAYS = 5  # default: versions other than the current one go this long after a photo is done
 
 
 class AdvancedIn(BaseModel):
@@ -431,12 +441,56 @@ def _closest_vector(
     return ids[k], "duplicate" if cos[k] >= embeddings.DUPLICATE else "possible"
 
 
+_STATS_LOCKS: dict[Path, threading.Lock] = {}  # one per master path (a few bytes each)
+_STATS_LOCKS_GUARD = threading.Lock()
+
+
+@lru_cache(maxsize=2)  # ~12 MB each: the photo being edited, and the one before it
+def _stats_copy(path: Path, size: int, mtime_ns: int) -> NDArray[np.float32]:
+    master = imaging.open_image(path)
+    k = max(1, int((master.width * master.height / STATS_PIXELS) ** 0.5))
+    rgb = np.asarray(to_unit(master.shrink(k, k)).numpy(), np.float32)
+    rgb.flags.writeable = False  # shared between calls
+    return rgb
+
+
 def stats(data: Path, photo: Photo, adv: AdvancedIn | None = None) -> dict[str, Any]:
     """`colour_params` of the master, from a block-average shrink on a sequential read of its
-    own (the cheapest in memory)."""
-    master = imaging.open_image(data / photo.master_path)
-    k = max(1, int((master.width * master.height / STATS_PIXELS) ** 0.5))
-    return colour_params(to_unit(master.shrink(k, k)).numpy(), adv)
+    own (the cheapest in memory), kept per master file while it is unchanged (every Advanced
+    slider move recomputes the parameters from it)."""
+    path = data / photo.master_path
+    st = path.stat()
+    with _STATS_LOCKS_GUARD:
+        lock = _STATS_LOCKS.setdefault(path, threading.Lock())
+    with lock:  # single flight: a burst of slider requests shrinks the master once
+        rgb = _stats_copy(path, st.st_size, st.st_mtime_ns)
+    return colour_params(rgb, adv)
+
+
+def global_colour(x: pyvips.Image, colour: ColourIn, params: dict[str, Any]) -> pyvips.Image:
+    """The colour settings on float 0..1 RGB, 8-bit sRGB out: `apply_colour` blended with the
+    original by the strength. The render and the browser's preview table both come from here."""
+    if colour.enabled and colour.strength:
+        out = apply_colour(x, params, colour.clahe, colour.advanced.clahe_clip or CLAHE_CLIP)
+        s = colour.strength / 100
+        img = (x * 255 * (1 - s) + out * s) if s < 1 else out
+    else:
+        img = x * 255
+    return (img + 0.5).cast("uchar").copy(interpretation="srgb")
+
+
+LUT_SIZE = 49  # entries a channel (353 KB): 33 misses the clamp knees by up to 5 levels, 49 by 3
+
+
+def colour_lut(colour: ColourIn, params: dict[str, Any], n: int = LUT_SIZE) -> NDArray[np.uint8]:
+    """The global colour steps (levels, neutral balance, gamma, lightness and the a/b shift) as
+    an n x n x n x 3 table: entry [r, g, b] is what the render makes of the input colour
+    (r, g, b) / (n - 1). CLAHE is local, so it is left out (the render adds it)."""
+    axis = np.linspace(0, 1, n, dtype=np.float32)
+    grid = np.stack(np.meshgrid(axis, axis, axis, indexing="ij"), axis=-1).reshape(n * n, n, 3)
+    flat = colour.model_copy(update={"clahe": False})
+    img = global_colour(pyvips.Image.new_from_array(grid), flat, params)
+    return np.asarray(img.numpy(), np.uint8).reshape(n, n, n, 3)
 
 
 def auto_colour(params: dict[str, Any]) -> dict[str, Any]:
@@ -470,18 +524,9 @@ def process(data: Path, photo: Photo) -> pyvips.Image:
     else:  # not decided yet (first render pending): the same rule the render job applies
         params = stats(data, photo)
         colour = ColourIn.model_validate(auto_colour(params))
-    if colour.enabled and colour.strength:
-        out = apply_colour(
-            x,
-            params or stats(data, photo, colour.advanced),
-            colour.clahe,
-            colour.advanced.clahe_clip or CLAHE_CLIP,
-        )
-        s = colour.strength / 100
-        img = (x * 255 * (1 - s) + out * s) if s < 1 else out
-    else:
-        img = x * 255
-    img = (img + 0.5).cast("uchar").copy(interpretation="srgb")
+    if colour.enabled and colour.strength and params is None:
+        params = stats(data, photo, colour.advanced)
+    img = global_colour(x, colour, params or {})
     dust = DustOut.model_validate(photo.dust or {})
     if dust.enabled and dust.approved and (path := mask_path(data, photo)).is_file():
         mask = pyvips.Image.new_from_file(str(path)).extract_band(0).numpy()
@@ -501,14 +546,113 @@ def _inputs(data: Path, photo: Photo) -> tuple[Any, ...]:
     return photo.master_path, photo.rect, photo.rotation, photo.colour, photo.dust, edited
 
 
+def version_key(data: Path, photo: Photo) -> str:
+    """Hash of everything that decides the render's pixels, reduced to what has an effect (colour
+    off at any strength is one key; the CLAHE limit only counts with CLAHE on; dust only when an
+    approved mask is applied). The master's size and mtime stand for its pixels: a re-cut
+    rewrites it under the same path. Raises OSError without a master."""
+    st = (data / photo.master_path).stat()
+    colour: Any = photo.colour
+    if colour is not None:
+        c = ColourIn.model_validate(colour)
+        colour = c.model_dump() if c.enabled and c.strength else "off"
+        if colour != "off" and not c.clahe:
+            colour["advanced"]["clahe_clip"] = None
+    dust = DustOut.model_validate(photo.dust or {})
+    mask = mask_path(data, photo)
+    applied = None
+    if dust.enabled and dust.approved and mask.is_file():
+        # the same settings fill large defects otherwise without the MI-GAN weights
+        learned = dust.method == "auto" and _migan_ok()
+        applied = [hashlib.sha256(mask.read_bytes()).hexdigest(), dust.method, learned]
+    raw = [PIPELINE, photo.master_path, st.st_size, st.st_mtime_ns, photo.rotation, colour, applied]
+    return hashlib.sha256(json.dumps(raw, sort_keys=True).encode()).hexdigest()[:32]
+
+
+def versions_dir(data: Path, photo_id: str) -> Path:
+    return data / "photos" / photo_id / "versions"
+
+
 def enqueue_render(s: Session, photo: Photo) -> None:
-    """The cached render no longer matches the settings: drop it (render() then builds the
-    image on request) and queue a render job unless one is waiting."""
-    photo.render_path = None
+    """The settings changed: point the photo at the render version of the new settings when one
+    is cached (shown at once), else drop the render (render() then builds the image on request);
+    either way queue a render job unless one is waiting. On a hit the job only refreshes the
+    hashes, vector and duplicate (a rotation changes them), without rendering again."""
+    data = Settings.from_env().data
+    rel = None
+    try:
+        path = versions_dir(data, photo.id) / f"{version_key(data, photo)}.jpg"
+        if path.is_file():
+            os.utime(path)  # the newest: the per-photo cap keeps it
+            rel = str(path.relative_to(data))
+    except OSError:  # no master yet, or a version pruned just now: render it
+        rel = None
+    photo.render_path = rel
     # an explicit UPDATE: if a render job committed a path since this row was loaded, the attribute
     # assignment above is no change and would leave that stale render in place
-    s.execute(update(Photo).where(Photo.id == photo.id).values(render_path=None))
+    s.execute(update(Photo).where(Photo.id == photo.id).values(render_path=rel))
+    if rel and not (data / rel).is_file():  # pruned while the UPDATE waited for the write lock
+        photo.render_path = rel = None
+        s.execute(update(Photo).where(Photo.id == photo.id).values(render_path=None))
     jobs.enqueue_once(s, "photo_render", photo.id)
+
+
+def _mtime(f: Path) -> int | None:
+    try:
+        return f.stat().st_mtime_ns
+    except FileNotFoundError:  # removed meanwhile (another prune, a re-cut, cleanup)
+        return None
+
+
+def prune_folder(data: Path, photo_id: str, current: str | None, keep: int) -> None:
+    """Delete all but the newest `keep` versions of the photo (by mtime), never `current` (its
+    render_path), plus run leftovers older than an hour and a pre-m13 render.jpg."""
+    folder = versions_dir(data, photo_id)
+    keep_path = data / current if current else None
+    stamped = [(m, f) for f in folder.glob("*.jpg") if (m := _mtime(f)) is not None]
+    files = [f for _, f in sorted(stamped, reverse=True)]
+    old = [f for f in files[keep:] if f != keep_path]
+    now = time.time_ns()
+    old += [f for f in folder.glob("*.part") if now - (_mtime(f) or now) > 3600 * 10**9]
+    legacy = data / "photos" / photo_id / "render.jpg"
+    if legacy != keep_path:
+        old.append(legacy)
+    for f in old:
+        f.unlink(missing_ok=True)
+
+
+def prune(s: Session, data: Path, photo_id: str, keep: int) -> None:
+    """`prune_folder` under the write lock, with render_path read fresh inside it: render jobs
+    and PATCHes change render_path only while holding that lock, so the file the row points at
+    is never the one deleted. Commits (releases the lock)."""
+    held = s.execute(update(Photo).where(Photo.id == photo_id).values(id=photo_id))
+    current = s.scalar(select(Photo.render_path).where(Photo.id == photo_id))
+    try:
+        if held.rowcount:  # type: ignore[attr-defined]
+            prune_folder(data, photo_id, current, keep)
+    finally:
+        s.commit()
+
+
+def prune_versions(data: Path, days: int, now: datetime | None = None) -> None:
+    """Retention (daily): photos that are ready or exported and unchanged for `days` keep only
+    their current render. `updated_at` also moves on metadata edits, so the clock restarts then.
+    One photo's failure is logged and the rest go on."""
+    cutoff = ((now or datetime.now(UTC)) - timedelta(days=days)).isoformat()
+    engine = make_engine(data / "immascan.db")
+    try:
+        with Session(engine) as s:
+            done = select(Photo.id).where(
+                Photo.status.in_(("ready", "exported")), Photo.updated_at < cutoff
+            )
+            for photo_id in list(s.scalars(done)):
+                try:
+                    prune(s, data, photo_id, 0)
+                except OSError, SQLAlchemyError:
+                    s.rollback()
+                    log.exception("pruning the render versions of %s failed", photo_id)
+    finally:
+        engine.dispose()
 
 
 def queue_missing_renders(engine: Engine) -> None:
@@ -536,7 +680,7 @@ def queue_missing_renders(engine: Engine) -> None:
 
 
 def photo_render(payload: dict[str, Any]) -> None:
-    """Job: write render.jpg from the master and the current settings."""
+    """Job: write the render version of the current settings (or reuse it) and its hashes."""
     data = Settings.from_env().data
     engine = make_engine(data / "immascan.db")
     try:
@@ -554,21 +698,35 @@ def photo_render(payload: dict[str, Any]) -> None:
                 s.commit()
                 s.refresh(photo)
             seen = _inputs(data, photo)
-            folder = data / "photos" / photo.id
-            tmp = folder / "render.tmp.jpg"
-            process(data, photo).jpegsave(str(tmp), Q=RENDER_Q)
-            small = pyvips.Image.thumbnail(str(tmp), HASH_SIDE).numpy()
+            folder = versions_dir(data, photo.id)
+            folder.mkdir(parents=True, exist_ok=True)
+            final = folder / f"{version_key(data, photo)}.jpg"
+            tmp = None
+            if not final.is_file():  # else cached: only the hashes and the vector are redone
+                tmp = folder / f"{final.stem}.{new_id()}.part"  # a name of this run's own
+                process(data, photo).jpegsave(str(tmp), Q=RENDER_Q)
+            small = pyvips.Image.thumbnail(str(tmp or final), HASH_SIDE).numpy()
             turns = embeddings.embed(np.ascontiguousarray(small[..., :3]))
             # take the write lock first, then look again: a PATCH that drops the render cannot
             # land between the check and the commit (it waits for this one)
-            s.execute(update(Photo).where(Photo.id == photo.id).values(id=photo.id))
+            pid = photo.id
+            held = s.execute(update(Photo).where(Photo.id == pid).values(id=pid))
+            if not held.rowcount:  # type: ignore[attr-defined]
+                # cleaned up (or re-split away) meanwhile: what this run wrote goes too
+                s.rollback()
+                shutil.rmtree(data / "photos" / pid, ignore_errors=True)
+                return
             s.refresh(photo)
             if _inputs(data, photo) != seen:  # changed meanwhile: the job queued then redoes it
                 s.rollback()
-                tmp.unlink()
+                if tmp:
+                    tmp.unlink(missing_ok=True)  # a re-cut may have removed the folder
                 return
-            os.replace(tmp, folder / "render.jpg")
-            photo.render_path = f"photos/{photo.id}/render.jpg"
+            if tmp:
+                os.replace(tmp, final)
+            else:
+                os.utime(final)
+            photo.render_path = str(final.relative_to(data))
             photo.phash, photo.dhash = hashes(np.ascontiguousarray(small[..., :3]))
             photo.embedding = None if turns is None else turns[0].tobytes()
             photo.embedding_model = None if turns is None else embeddings.MODEL_ID
@@ -576,6 +734,11 @@ def photo_render(payload: dict[str, Any]) -> None:
                 s, photo, turns
             )
             s.commit()
+            try:  # the render is saved: a failed clean-up must not fail the job
+                prune(s, data, photo.id, VERSIONS_PER_PHOTO)
+            except OSError, SQLAlchemyError:
+                s.rollback()
+                log.exception("pruning the render versions of %s failed", photo.id)
     finally:
         engine.dispose()
 
@@ -646,6 +809,29 @@ def put_auto_colour(body: AutoColourIn, db: Db) -> AutoColourIn:
     return body
 
 
+class RenderVersionsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    days: Annotated[int, Field(ge=0, le=365)]
+
+
+def version_days(db: Session) -> int:
+    row = db.get(Setting, "render_versions_days")
+    return VERSION_DAYS if row is None else int(row.value)
+
+
+@settings_router.get("/render_versions")
+def get_render_versions(db: Db) -> RenderVersionsIn:
+    return RenderVersionsIn(days=version_days(db))
+
+
+@settings_router.put("/render_versions")
+def put_render_versions(body: RenderVersionsIn, db: Db) -> RenderVersionsIn:
+    """How long a finished photo keeps its earlier render versions (dropped by the daily run)."""
+    db.merge(Setting(key="render_versions_days", value=body.days))
+    db.commit()
+    return body
+
+
 router = APIRouter(prefix="/api/photos", tags=["restore"], dependencies=[Depends(require_session)])
 MAX_MASK_BYTES = 8 * 1024 * 1024  # a 3000 px PNG mask is far smaller
 
@@ -695,6 +881,22 @@ def colour_auto(photo_id: str, db: Db) -> ColourAuto:
     if (photo := db.get(Photo, photo_id)) is None or not photo.master_path:
         raise HTTPException(404, "photo_not_found")
     return describe_auto(stats(Settings.from_env().data, photo))
+
+
+@router.post("/{photo_id}/colour/lut")
+def colour_lut_of(photo_id: str, body: ColourIn, db: Db) -> Response:
+    """The table of `colour_lut` for these (unsaved) settings, as raw RGB bytes (r slowest, then
+    g, then b; `X-Lut-Size` entries a channel): the browser maps the screen preview through it
+    while a slider moves. Changes nothing (POST because the settings are a body)."""
+    if (photo := db.get(Photo, photo_id)) is None or not photo.master_path:
+        raise HTTPException(404, "photo_not_found")
+    params = stats(Settings.from_env().data, photo, body.advanced) if body.enabled else {}
+    table = colour_lut(body, params)
+    return Response(
+        table.tobytes(),
+        media_type="application/octet-stream",
+        headers={"X-Lut-Size": str(LUT_SIZE), "Cache-Control": "no-store"},
+    )
 
 
 @router.get("/{photo_id}/dustmask")

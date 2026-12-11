@@ -60,8 +60,8 @@ def page_dpi(page: pyvips.Image, dpi: int | None) -> float:
 
 
 def render(data: Path, photo: Photo) -> pyvips.Image:
-    """The photo as shown, full resolution, 8-bit sRGB: render.jpg when the render job has
-    written one for the current settings (it is already rotated), else built from the master
+    """The photo as shown, full resolution, 8-bit sRGB: the render version when the render job
+    has written one for the current settings (it is already rotated), else built from the master
     and the settings now (the master itself is never rotated or changed). Encode it with
     jpegsave/write_to_file and the wanted quality."""
     if photo.render_path:

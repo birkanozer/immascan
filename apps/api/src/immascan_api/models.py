@@ -84,7 +84,9 @@ class Scanner(Base):
     url: Mapped[str | None] = mapped_column(String, default=None)
     # self-signed certs are normal on LAN scanners; verification is off per configured device
     tls_verify: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    # eSCL capabilities; SANE rows hold only {"make_model": the SANE display name}
     capabilities: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    presets: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)  # Scan page defaults
     created_at: Mapped[str] = mapped_column(String, default=now)
 
 

@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.5.0] - 2026-12-11
+
+### Added
+
+- Scanners in Settings (m13): a new Settings tab, Scanners, is the one place to add, name, edit and remove scanners. USB and driver scanners are listed under "Detected scanners" and added with one click; network (eSCL) scanners are added by address there (no longer on the Scan page). Several scanners can be kept, each with its own name and Scan page defaults (resolution, colour mode, automatic colour correction). `GET /api/scanners/detected`, `PATCH /api/scanners/{id}` (`name`, `presets`); `POST /api/scanners` also takes `{sane_device}`. Migration 0006: `presets` on scanners.
+- After a scan, the Scan page opens Split for it (m13). Only while the Scan page is open: leaving during a scan still never interrupts it, and you are not pulled back. Settings, Workflow, "Open Split when a scan is done" (default on); `GET/PUT /api/settings/auto_split`. The scan job's payload carries the new scan's id (`scan_id`).
+- Render versions (m13): every processed version of a photo is kept on the server (`photos/<id>/versions/<key>.jpg`, the key a hash of the master and every setting that changes the pixels), so switching a step back (colour off and on, a strength, a rotation, the dust fill) shows at once instead of waiting for a new render; the render job then only refreshes the image hashes and vector. At most the six newest versions per photo plus the current one are kept; once a photo is ready or exported and unchanged for 5 days (Settings, Workflow; `GET/PUT /api/settings/render_versions`), only its current version stays. Re-cutting a photo drops its versions; clearing an exported photo removes them with it. Pruning reads the render a photo points at inside the write lock, so that file is never deleted; a render that finds its photo cleaned up meanwhile removes what it wrote. Renders made before this version stay where they are until the photo is rendered again.
+- Zoom and loupe in Review (m13): mouse wheel, pinch and drag-pan, zoom buttons and the `+`, `-`, `0` keys; a loupe (`L`) shows the full-resolution render at 100 % around the pointer or around a point the arrow keys move (the photo is focusable). `GET /api/photos/{id}/loupe?x=&y=&size=` crops the render (64 to 512 px, never the whole file to the browser; cached privately for 5 minutes); 409 `render_pending` until the render for the current settings exists. The browser asks once the pointer rests 100 ms and drops the request of an older point.
+- Instant colour preview in Review (m13): while the strength or an Advanced slider moves, the processed side is drawn in the browser from the original preview and a colour table the server makes with the same code as the render (`POST /api/photos/{id}/colour/lut`, 49³ RGB bytes, nothing saved); strength is blended in the browser without a request. The global steps (levels, neutral balance, gamma, lightness and the colour shift) are not separable per channel, so the table is 3D, not three curves; it matches the saved render within a few levels at the clip points (tested). Local contrast, dust and straightening stay on the server and replace the preview when their render (often from the cache) arrives. The colour statistics of the photo being edited are kept in memory, so a slider move costs one parameter fit, not a read of the master.
+
+### Changed
+
+- The Scan page only picks a scanner (it remembers the last one in this browser); the scanner's defaults are filled in and can still be changed for one scan. The import box has its own colour choice.
+- `GET /api/scanners` lists only the scanners added in Settings, with `model`, `device` and `presets`; USB scanners no longer appear (or vanish) by themselves. A USB scanner that comes back on another port (a new SANE device name) is never re-bound silently: the Scan page and `GET /api/scanners/{id}/options` answer 409 `scanner_device_missing`, and Settings, Scanners offers "Find it again" (`POST /api/scanners/{id}/rebind`, only when it is the one added scanner of its model that is missing and exactly one unadded device of that model is listed, else 409 `scanner_device_ambiguous`) or picking its device by hand (`PATCH` with `sane_device`). Scanners listed before this version stay added.
+
+### Fixed
+
+- Cleanup now also deletes a raw scan's screen preview (`scans/<id>.preview.jpg`) when the scan goes; before, it stayed behind.
+
 ## [v1.4.0] - 2026-12-11
 
 ### Added

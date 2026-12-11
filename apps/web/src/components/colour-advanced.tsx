@@ -22,7 +22,17 @@ const ROWS: {key: AdvancedKey; label: string; unit?: string}[] = [
 /** Every step of the colour pipeline, collapsed by default. A slider shows the stored override,
  * else the value worked out automatically for this photo; moving it stores an override (saved
  * after a pause, one render per drag), "Auto" or "Reset to automatic" take it back. */
-export function ColourAdvanced({photoId, colour, onChange}: {photoId: string; colour: Colour; onChange: (c: Colour) => void}) {
+export function ColourAdvanced({
+  photoId,
+  colour,
+  onChange,
+  onLive,
+}: {
+  photoId: string;
+  colour: Colour;
+  onChange: (c: Colour) => void;
+  onLive?: (c: Colour) => void;
+}) {
   const t = useTranslations('restore.advanced');
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Partial<Advanced>>({}); // mount with key={photo.id}
@@ -42,7 +52,11 @@ export function ColourAdvanced({photoId, colour, onChange}: {photoId: string; co
     return () => clearTimeout(timer);
   }, [draft, colour, adv, onChange]);
 
-  const set = (key: AdvancedKey, v: number | null) => setDraft((d) => ({...d, [key]: v}));
+  const set = (key: AdvancedKey, v: number | null) => {
+    const next = {...draft, [key]: v};
+    setDraft(next);
+    onLive?.({...colour, advanced: {...adv, ...next}});
+  };
   const touched = ROWS.some(({key}) => (key in draft ? draft[key] : adv[key]) !== null);
   return (
     <details className="advanced" onToggle={(e) => setOpen(e.currentTarget.open)}>

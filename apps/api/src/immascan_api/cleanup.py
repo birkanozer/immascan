@@ -13,10 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from immascan_api import auth, faces, jobs
+from immascan_api import auth, faces, jobs, restore
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine
 from immascan_api.models import Export, Job, Photo, Scan, Setting
+from immascan_api.scans import preview_path
 
 log = logging.getLogger(__name__)
 DEFAULT_DAYS = 30
@@ -59,6 +60,8 @@ def clear_photos(db: Session, data: Path, photo_ids: list[str]) -> int:
     for scan in db.scalars(select(Scan).where(Scan.id.in_(scan_ids))):
         if not db.scalar(select(func.count()).select_from(Photo).where(Photo.scan_id == scan.id)):
             files.append(scan.path)
+            if scan.path:
+                files.append(str(preview_path(Path(scan.path), scan.id)))
             db.delete(scan)
     db.commit()
     for rel in files + crops:
@@ -104,14 +107,31 @@ def run_cleanup(payload: dict[str, Any]) -> None:
 jobs.HANDLERS["cleanup"] = run_cleanup
 
 
+def prune_versions() -> None:
+    """Finished photos drop their earlier render versions after the set days (default 5)."""
+    data = Settings.from_env().data
+    engine = make_engine(data / "immascan.db")
+    try:
+        with Session(engine) as db:
+            days = restore.version_days(db)
+    finally:
+        engine.dispose()
+    restore.prune_versions(data, days)
+
+
 async def daily() -> None:
-    """The `after_days` run, at start and then every day, in a thread of the API process
-    (a quick DB + unlink pass; no job row, so an idle install shows nothing in the queue)."""
+    """The `after_days` run and the render version pruning, at start and then every day, in a
+    thread of the API process (a quick DB + unlink pass; no job row, so an idle install shows
+    nothing in the queue)."""
     while True:
         try:
             await asyncio.to_thread(run_cleanup, {"mode": "policy"})
         except Exception:
             log.exception("daily cleanup failed")
+        try:
+            await asyncio.to_thread(prune_versions)
+        except Exception:
+            log.exception("render version pruning failed")
         await asyncio.sleep(DAILY_SECONDS)
 
 

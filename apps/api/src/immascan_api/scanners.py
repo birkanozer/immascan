@@ -1,9 +1,10 @@
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
 from immascan_api import escl, sane
@@ -17,21 +18,67 @@ router = APIRouter(
 )
 
 
+Mode = Literal["color", "gray", "lineart"]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
+class Presets(BaseModel):
+    """The Scan page's defaults for this scanner (None: its own default). Checked by shape only:
+    the scanner may be off when they are saved; a scan checks them against the device."""
+
+    model_config = ConfigDict(extra="forbid")
+    dpi: Annotated[int, Field(ge=50, le=9600)] | None = None
+    mode: Mode | None = None
+    auto_colour: bool | None = None  # None follows the setting
+
+
 class ScannerOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
     id: str
     kind: Literal["sane", "escl_manual"]
     name: str
+    model: str  # what the device calls itself
+    device: str  # SANE device name or eSCL URL: tells two scanners of one model apart
+    presets: Presets
+
+
+class Detected(BaseModel):
+    device: str
+    model: str
 
 
 class NewScanner(BaseModel):
-    url: str
+    """An eSCL scanner by `url`, or a detected SANE device by `sane_device`."""
+
+    model_config = ConfigDict(extra="forbid")
+    url: str | None = None
+    sane_device: str | None = None
     allow_self_signed: bool = False
+    name: Name | None = None
+
+
+class ScannerPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Name | None = None
+    presets: Presets | None = None
+    sane_device: str | None = None  # re-pick a SANE scanner's device (USB replug)
+
+
+def out(r: Scanner) -> ScannerOut:
+    return ScannerOut(
+        id=r.id,
+        kind=r.kind,  # type: ignore[arg-type]
+        name=r.name,
+        model=(r.capabilities or {}).get("make_model") or r.name,
+        device=r.sane_device or r.url or "",
+        presets=Presets.model_validate(r.presets or {}),
+    )
 
 
 def http_error(e: JobError) -> HTTPException:
     """A scanner failure as an API error; the code is the JobError message."""
     invalid = str(e) in ("scanner_tls_untrusted", "invalid_scanner_url")
+    if str(e) == "scanner_device_missing":  # a state the user fixes in Settings, not a failure
+        return HTTPException(409, str(e))
     return HTTPException(422 if invalid else 502, str(e))
 
 
@@ -50,10 +97,41 @@ def normalize_url(raw: str) -> str:
     return f"{u.scheme}://{u.netloc}{path}"
 
 
-def options_for(scanner: Scanner) -> dict[str, Any]:
-    if scanner.kind == "sane":
+def options_for(db: Session, scanner: Scanner) -> dict[str, Any]:
+    """The device's options. A SANE scanner that fails and is no longer listed under its device
+    name (a USB replug renames it) raises `scanner_device_missing`: the user re-picks it in
+    Settings (or `rebind`). Reads only; never changes the row."""
+    if scanner.kind != "sane":
+        return escl.options(scanner.capabilities or {})
+    try:
         return sane.options(scanner.sane_device or "")
-    return escl.options(scanner.capabilities or {})
+    except JobError:
+        listing = sane.list_devices()
+        if listing is not None and scanner.sane_device not in dict(listing):
+            raise JobError("scanner_device_missing") from None
+        raise
+
+
+def _bound(db: Session) -> set[str | None]:
+    return set(db.scalars(select(Scanner.sane_device).where(Scanner.kind == "sane")))
+
+
+def rebind_target(db: Session, scanner: Scanner) -> str | None:
+    """The device a replugged SANE scanner moved to: only when it is the one added scanner of
+    its model missing from the listing and exactly one unadded device of that model is listed."""
+    model = (scanner.capabilities or {}).get("make_model")
+    listing = sane.list_devices()
+    if listing is None or scanner.kind != "sane":
+        return None
+    listed = dict(listing)
+    known = _bound(db)
+    rows = db.scalars(select(Scanner).where(Scanner.kind == "sane"))
+    missing = [r for r in rows if (r.capabilities or {}).get("make_model") == model]
+    missing = [r for r in missing if r.sane_device not in listed]
+    found = [d for d, m in listing if m == model and d not in known]
+    if [r.id for r in missing] != [scanner.id] or len(found) != 1:
+        return None
+    return found[0]
 
 
 def get_scanner(db: Db, scanner_id: str) -> Scanner:
@@ -64,31 +142,46 @@ def get_scanner(db: Db, scanner_id: str) -> Scanner:
 
 @router.get("")
 def list_scanners(db: Db) -> list[ScannerOut]:
-    # shortcut: `scanimage -L` runs on every call (seconds with network backends), upgrade to a
-    # cached scan + refresh button if the Scan page feels slow.
+    """The scanners the user added in Settings (detection is `/detected`)."""
+    return [out(r) for r in db.scalars(select(Scanner).order_by(Scanner.id))]
+
+
+@router.get("/detected")
+def detected(db: Db) -> list[Detected]:
+    """SANE devices plugged in now (or reachable through a driver) that are not added yet."""
     listing = sane.list_devices()
-    rows = list(db.scalars(select(Scanner).order_by(Scanner.id)))
-    if listing is not None:  # a failed listing keeps the rows: ids must survive a timeout
-        found = dict(listing)
-        known = {r.sane_device for r in rows if r.kind == "sane"}
-        for r in rows:  # SANE rows mirror what is plugged in now; scans do not reference them
-            if r.kind == "sane":
-                if r.sane_device in found:
-                    r.name = found[r.sane_device]
-                else:
-                    db.delete(r)
-        db.add_all(
-            Scanner(kind="sane", sane_device=dev, name=name)
-            for dev, name in found.items()
-            if dev not in known
-        )
-        db.commit()
-    return [ScannerOut.model_validate(r) for r in db.scalars(select(Scanner).order_by(Scanner.id))]
+    if listing is None:
+        raise HTTPException(502, "scanner_unreachable")
+    known = _bound(db)
+    return [Detected(device=d, model=m) for d, m in listing if d not in known]
 
 
 @router.post("", status_code=201)
 def add_scanner(body: NewScanner, db: Db) -> ScannerOut:
-    url = normalize_url(body.url)
+    if (body.url is None) == (body.sane_device is None):
+        raise HTTPException(422, "invalid_scanner")
+    if body.sane_device is not None:
+        found = dict(sane.list_devices() or [])
+        if body.sane_device not in found:
+            raise HTTPException(422, "scanner_not_detected")
+        if body.sane_device in _bound(db):
+            raise HTTPException(409, "scanner_exists")
+        model = found[body.sane_device]
+        scanner = Scanner(
+            kind="sane",
+            sane_device=body.sane_device,
+            name=body.name or model,
+            capabilities={"make_model": model},
+        )
+    else:
+        scanner = _new_escl(db, body.url or "", body.allow_self_signed, body.name)
+    db.add(scanner)
+    db.commit()
+    return out(scanner)
+
+
+def _new_escl(db: Session, raw: str, allow_self_signed: bool, name: str | None) -> Scanner:
+    url = normalize_url(raw)
     if db.scalar(select(Scanner.id).where(Scanner.url == url)):
         raise HTTPException(409, "scanner_exists")
     verify = True
@@ -98,22 +191,54 @@ def add_scanner(body: NewScanner, db: Db) -> ScannerOut:
             break
         except JobError as e:
             # TLS verification is dropped for this device only, and only on the user's say-so
-            if str(e) == "scanner_tls_untrusted" and body.allow_self_signed and verify:
+            if str(e) == "scanner_tls_untrusted" and allow_self_signed and verify:
                 verify = False
                 continue
             raise http_error(e) from e
-    scanner = Scanner(
-        kind="escl_manual", name=caps["make_model"], url=url, tls_verify=verify, capabilities=caps
+    return Scanner(
+        kind="escl_manual",
+        name=name or caps["make_model"],
+        url=url,
+        tls_verify=verify,
+        capabilities=caps,
     )
-    db.add(scanner)
+
+
+@router.patch("/{scanner_id}")
+def patch_scanner(scanner_id: str, body: ScannerPatch, db: Db) -> ScannerOut:
+    scanner = get_scanner(db, scanner_id)
+    if body.name is not None:
+        scanner.name = body.name
+    if body.presets is not None:
+        scanner.presets = body.presets.model_dump()
+    if body.sane_device is not None and body.sane_device != scanner.sane_device:
+        if scanner.kind != "sane":
+            raise HTTPException(422, "invalid_scanner")
+        if body.sane_device in _bound(db):
+            raise HTTPException(409, "scanner_exists")
+        if body.sane_device not in dict(sane.list_devices() or []):
+            raise HTTPException(422, "scanner_not_detected")
+        scanner.sane_device = body.sane_device
     db.commit()
-    return ScannerOut.model_validate(scanner)
+    return out(scanner)
+
+
+@router.post("/{scanner_id}/rebind")
+def rebind(scanner_id: str, db: Db) -> ScannerOut:
+    """Find a replugged USB scanner again, on the user's request: only when the match is
+    unambiguous (`rebind_target`), else 409 `scanner_device_ambiguous` (pick it by hand)."""
+    scanner = get_scanner(db, scanner_id)
+    if (device := rebind_target(db, scanner)) is None:
+        raise HTTPException(409, "scanner_device_ambiguous")
+    scanner.sane_device = device
+    db.commit()
+    return out(scanner)
 
 
 @router.get("/{scanner_id}/options")
 def scanner_options(scanner_id: str, db: Db) -> dict[str, Any]:
     try:
-        return options_for(get_scanner(db, scanner_id))
+        return options_for(db, get_scanner(db, scanner_id))
     except JobError as e:
         raise http_error(e) from e
 

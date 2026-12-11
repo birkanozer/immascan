@@ -1,13 +1,14 @@
 'use client';
 import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {DustEditor} from '@/components/dust-editor';
 import {FaceEditor} from '@/components/face-editor';
 import {MetadataPanel} from '@/components/metadata-panel';
 import {type Colour, ColourControls, type Dust, DustControls, DuplicateChip} from '@/components/restore-panel';
 import {Link} from '@/i18n/navigation';
-import {api} from '@/lib/api';
+import {api, apiBytes} from '@/lib/api';
+import {lutKey, sameColour} from '@/lib/colour';
 import {errorCode, errorKey} from '@/lib/errors';
 import type {PhotoMeta} from '@/lib/meta';
 
@@ -50,12 +51,44 @@ export default function Review() {
   const [against, setAgainst] = useState<string | null>(null); // photo id compared with its duplicate
   const i = Math.min(at, Math.max(0, items.length - 1));
   const photo = items[i];
+  // instant preview: unsaved (or saved, not yet rendered) colour settings drawn in the browser
+  // from the server's colour table, until the render of those settings is there
+  const [live, setLive] = useState<{id: string; colour: Colour} | null>(null);
+  const liveColour = live && photo && live.id === photo.id && (!sameColour(live.colour, photo.colour) || !photo.rendered) ? live.colour : null;
+  // a dragged Advanced slider asks for one table when it rests 100 ms, not one per step (each
+  // is a parameter fit on the server); strength is blended here and needs none
+  const [lutColour, setLutColour] = useState<{id: string; colour: Colour} | null>(null);
+  const wanted = liveColour && photo ? `${photo.id}:${lutKey(liveColour)}` : null;
+  const liveRef = useRef(liveColour);
+  useEffect(() => {
+    liveRef.current = liveColour;
+  });
+  useEffect(() => {
+    if (!wanted) return;
+    const timer = setTimeout(() => liveRef.current && setLutColour({id: wanted.split(':')[0], colour: liveRef.current}), 100);
+    return () => clearTimeout(timer);
+  }, [wanted]);
+  const lutFor = lutColour && photo && lutColour.id === photo.id && liveColour?.enabled ? lutColour.colour : null;
+  const lut = useQuery({
+    queryKey: ['lut', photo?.id, lutFor ? lutKey(lutFor) : null],
+    queryFn: async () => {
+      // full strength, no CLAHE: the browser blends the strength, the render adds local contrast
+      const {bytes, headers} = await apiBytes(`/photos/${photo!.id}/colour/lut`, 'POST', {...lutFor!, strength: 100, clahe: false});
+      return {n: Number(headers.get('X-Lut-Size')), table: bytes};
+    },
+    enabled: !!lutFor?.enabled,
+    staleTime: Infinity,
+    gcTime: 60_000,
+    // the last table of this photo stays up while the next one loads (latest wins)
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === photo?.id ? prev : undefined),
+  });
 
   async function rotate(by: number) {
     if (!photo) return;
     setError(null);
     const rotation = (photo.rotation + by + 360) % 360;
     touched();
+    setLive(null); // the preview's pixels are of the old orientation
     // optimistic, so a second quick press builds on the first instead of on stale data
     qc.setQueryData<{items: Photo[]}>(['photos', view], (d) =>
       d && {items: d.items.map((p) => (p.id === photo.id ? {...p, rotation, orientation_unsure: false, rendered: false} : p))},
@@ -73,6 +106,7 @@ export default function Review() {
     if (!photo) return;
     setError(null);
     touched();
+    if (body.colour) setLive({id: photo.id, colour: body.colour}); // shown until its render is in
     // optimistic, so a checkbox or the slider moves at once (they show the stored settings)
     qc.setQueryData<{items: Photo[]}>(['photos', view], (d) =>
       d && {items: d.items.map((p) => (p.id === photo.id ? {...p, ...body, dust: {...p.dust, ...body.dust}, rendered: false} : p))},
@@ -82,6 +116,7 @@ export default function Review() {
       qc.setQueryData<{items: Photo[]}>(['photos', view], (d) => d && {items: d.items.map((p) => (p.id === saved.id ? saved : p))});
     } catch (err) {
       setError(errorCode(err));
+      if (body.colour) setLive(null); // not saved: the preview would show settings that are not
       await qc.invalidateQueries({queryKey: ['photos']});
     }
   }
@@ -209,11 +244,23 @@ export default function Review() {
             before={comparing ? `/api/photos/${photo.duplicate_of}/image?variant=preview` : src('original')}
             beforeLabel={comparing ? t('restore.duplicateSide') : undefined}
             after={`${src('preview')}&v=${photo.updated_at}`}
+            loupe={`/api/photos/${photo.id}/loupe?v=${photo.updated_at}-${photo.rendered}`}
+            live={
+              liveColour && (!liveColour.enabled || lut.data)
+                ? {base: src('original'), lut: liveColour.enabled ? (lut.data ?? null) : null, strength: liveColour.enabled ? liveColour.strength / 100 : 0}
+                : undefined
+            }
           />
         )}
         <aside>
           {!photo.rendered && <p aria-live="polite">{t('restore.rendering')}</p>}
-          <ColourControls key={photo.id} photoId={photo.id} colour={photo.colour} onChange={(colour) => patch({colour})} />
+          <ColourControls
+            key={photo.id}
+            photoId={photo.id}
+            colour={photo.colour}
+            onChange={(colour) => patch({colour})}
+            onLive={(colour) => setLive({id: photo.id, colour})}
+          />
           <DustControls dust={photo.dust} editing={editing === photo.id} onChange={(dust) => patch({dust})} onEdit={() => setEditing(photo.id)} />
           <MetadataPanel photos={[photo]} onSaved={() => qc.invalidateQueries({queryKey: ['photos']})} />
           <button type="button" className="btn primary" disabled={!!editing} onClick={toggleReady} aria-keyshortcuts="Control+Enter">

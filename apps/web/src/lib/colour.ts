@@ -60,3 +60,17 @@ export function clampStep(key: AdvancedKey, v: number): number {
   const snapped = Math.round(v / step) * step;
   return Math.min(max, Math.max(min, Number(snapped.toFixed(2))));
 }
+
+type ColourSettings = {enabled: boolean; strength: number; clahe: boolean; advanced: Advanced};
+
+/** Same colour settings, whatever the key order (the server's answer and a local copy). */
+export const sameColour = (a: ColourSettings, b: ColourSettings) =>
+  a.enabled === b.enabled &&
+  a.strength === b.strength &&
+  a.clahe === b.clahe &&
+  (Object.keys(NO_ADVANCED) as AdvancedKey[]).every((k) => (a.advanced[k] ?? null) === (b.advanced[k] ?? null));
+
+/** Query key part for the colour table: only what changes it (on/off and the Advanced values;
+ * strength is blended in the browser, CLAHE is left to the render). */
+export const lutKey = (c: ColourSettings) =>
+  c.enabled ? (Object.keys(NO_ADVANCED) as AdvancedKey[]).map((k) => c.advanced[k] ?? null).join(',') : 'off';

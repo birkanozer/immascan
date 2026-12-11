@@ -75,6 +75,7 @@ def seed(
         d.mkdir(parents=True)
         for f in ("preview.jpg", "dustmask.png"):
             (d / f).write_bytes(b"x")
+        (data / "m" / f"{scan.id}.preview.jpg").write_bytes(b"x")  # the scan's own preview
         return {"photo": photo.id, "scan": scan.id, "sample": sample.id}
 
 
@@ -94,6 +95,7 @@ def assert_cleared(client: TestClient, data: Path, ids: dict[str, str]) -> None:
     }  # fmt: skip
     for gone in ("scan.tif", "master.tif", "render.jpg"):
         assert not (data / "m" / gone).exists()
+    assert not list((data / "m").glob("*.preview.jpg"))  # the scan's preview went with it
     assert (data / "m" / "face.jpg").exists()  # the sample's crop survives
     assert not (data / "photos" / ids["photo"]).exists()  # preview, dust mask and the folder
     with Session(client.app.state.engine) as s:  # type: ignore[attr-defined]

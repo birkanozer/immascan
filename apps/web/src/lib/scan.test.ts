@@ -1,5 +1,24 @@
 import {describe, expect, test} from 'bun:test';
-import {importable, jobActive, lossyOnly, lowDpi, pickDpi, workerMissing} from './scan';
+import {colourChoice, colourValue, importable, jobActive, lossyOnly, lowDpi, pickDpi, startDpi, startMode, startScanner, workerMissing} from './scan';
+
+describe('scanner presets', () => {
+  test('preset dpi when offered', () => expect(startDpi([300, 600, 1200], 1200)).toBe(1200));
+  test('stale preset dpi falls back to 600', () => expect(startDpi([300, 600], 2400)).toBe(600));
+  test('no preset dpi', () => expect(startDpi([300, 600], null)).toBe(600));
+  test('preset mode when offered', () => expect(startMode(['color', 'gray'], 'gray')).toBe('gray'));
+  test('stale preset mode falls back to colour', () => expect(startMode(['color', 'gray'], 'lineart')).toBe('color'));
+  test('no colour mode', () => expect(startMode(['gray', 'lineart'], null)).toBe('gray'));
+  test('colour choice round trip', () => {
+    for (const v of [null, true, false]) expect(colourValue(colourChoice(v))).toBe(v);
+  });
+});
+
+describe('startScanner', () => {
+  test('the picked one', () => expect(startScanner(['a', 'b'], 'b', 'a')).toBe('b'));
+  test('the last used', () => expect(startScanner(['a', 'b'], '', 'b')).toBe('b'));
+  test('a removed last one falls back to the first', () => expect(startScanner(['a', 'b'], '', 'x')).toBe('a'));
+  test('none', () => expect(startScanner([], '', null)).toBe(''));
+});
 
 describe('pickDpi', () => {
   test('600 when offered', () => expect(pickDpi([100, 300, 600, 1200])).toBe(600));

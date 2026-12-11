@@ -14,9 +14,9 @@ Version 1.0. Access is LAN only: no TLS, do not expose it to the internet. The s
 
 ## What it does
 
-1. **Scan or import.** Several prints on the glass, one scan (network scanners via eSCL, USB via SANE), or drop JPEG, PNG and TIFF files in.
+1. **Scan or import.** Several prints on the glass, one scan (network scanners via eSCL, USB via SANE; add and name your scanners once in Settings, each with its own defaults), or drop JPEG, PNG and TIFF files in. Split opens by itself when the scan is done.
 2. **Split.** Prints are found, straightened, cut from the full-resolution scan and turned upright (faces vote on the orientation). You can fix every box by mouse or keyboard.
-3. **Restore.** If you ask for it, faded colour and dust and scratches are repaired (colour correction is off by default so originals stay as scanned; switch it on for all, per scan or per photo, with every step adjustable under Advanced). The scan is never altered: settings are stored and the photo is re-rendered from the master crop.
+3. **Restore.** If you ask for it, faded colour and dust and scratches are repaired (colour correction is off by default so originals stay as scanned; switch it on for all, per scan or per photo, with every step adjustable under Advanced; colour sliders preview at once in the browser, earlier versions come back instantly, and a zoom and full-resolution loupe show the detail). The scan is never altered: settings are stored and the photo is re-rendered from the master crop.
 4. **Describe.** Fuzzy dates ("summer 1975", "1970s", "c. 1960"), places from offline GeoNames packs and offline maps, descriptions; single or batch.
 5. **People.** Local face detection and recognition, life stages from the birth year, suggestions from the names you already gave.
 6. **Ready, export.** Mark photos ready, then send them with EXIF/XMP/IPTC tags (date, GPS, description, keywords, face regions) to a folder, SMB, FTP/FTPS, SFTP or Immich. A photo counts as exported only after the target confirms it; cleanup afterwards keeps people, named faces and duplicate hashes.

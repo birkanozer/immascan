@@ -7,7 +7,7 @@ import {errorCode, errorKey} from '@/lib/errors';
 import type {Scanner} from '@/lib/scan';
 
 /** "Add by address" button and its dialog. A self-signed certificate needs an explicit second step. */
-export function AddScanner({onAdded}: {onAdded: (id: string) => void}) {
+export function AddScanner({onAdded}: {onAdded?: (id: string) => void}) {
   const t = useTranslations();
   const qc = useQueryClient();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -18,7 +18,7 @@ export function AddScanner({onAdded}: {onAdded: (id: string) => void}) {
       dialog.current?.close();
       setUrl('');
       void qc.invalidateQueries({queryKey: ['scanners']});
-      onAdded(s.id);
+      onAdded?.(s.id);
     },
   });
   const code = add.isError ? errorCode(add.error) : null;

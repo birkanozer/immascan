@@ -159,6 +159,7 @@ def apply_rects(
     for i in cut:  # the masters are in place now, so a job may read them
         photo = s.get_one(Photo, i)
         restore.mask_path(data, photo).unlink(missing_ok=True)
+        shutil.rmtree(restore.versions_dir(data, i), ignore_errors=True)  # of the old master
         restore.enqueue_render(s, photo)  # first: faces then read the render, not rebuild it
         faces.enqueue_detect(s, i)
     s.commit()

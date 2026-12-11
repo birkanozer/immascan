@@ -616,7 +616,14 @@ def test_registry_add_list_options_delete(app_client: TestClient, mock_escl: Any
     sid = r.json()["id"]
     assert add_escl(app_client).status_code == 409  # same URL
     assert app_client.get("/api/scanners").json() == [
-        {"id": sid, "kind": "escl_manual", "name": "Acme Test Series"}
+        {
+            "id": sid,
+            "kind": "escl_manual",
+            "name": "Acme Test Series",
+            "model": "Acme Test Series",
+            "device": BASE,
+            "presets": {"dpi": None, "mode": None, "auto_colour": None},
+        }
     ]
     opts = app_client.get(f"/api/scanners/{sid}/options").json()
     assert opts["resolutions"] == [300, 600] and opts["modes"] == ["color", "gray", "lineart"]
@@ -667,14 +674,105 @@ def test_registry_normalises_url_and_stores_tls_choice_only_on_opt_in(
         assert row is not None and row.tls_verify is False and row.url == BASE
 
 
-def test_sane_devices_appear_and_vanish(app_client: TestClient, fake_scanimage: Path) -> None:
-    first = app_client.get("/api/scanners").json()
-    assert [(s["kind"], s["name"]) for s in first] == [("sane", "Acme Flatbed 1")]
-    assert app_client.get("/api/scanners").json() == first  # stable id
-    (fake_scanimage / "scanimage").write_text("#!/bin/sh\nexit 1\n")  # listing failed: keep rows
-    assert app_client.get("/api/scanners").json() == first
-    (fake_scanimage / "scanimage").write_text("#!/bin/sh\n")  # listed, nothing plugged in
-    assert app_client.get("/api/scanners").json() == []
+def add_sane(client: TestClient, device: str = "fake:usb:1") -> Any:
+    return client.post("/api/scanners", json={"sane_device": device})
+
+
+def test_sane_devices_are_detected_and_added_only_on_request(
+    app_client: TestClient, fake_scanimage: Path
+) -> None:
+    assert app_client.get("/api/scanners").json() == []  # nothing appears by itself
+    found = app_client.get("/api/scanners/detected").json()
+    assert found == [{"device": "fake:usb:1", "model": "Acme Flatbed 1"}]
+    r = add_sane(app_client)
+    assert r.status_code == 201
+    assert (r.json()["kind"], r.json()["name"], r.json()["model"]) == (
+        "sane",
+        "Acme Flatbed 1",
+        "Acme Flatbed 1",
+    )
+    assert app_client.get("/api/scanners/detected").json() == []  # added: not offered again
+    assert add_sane(app_client).json()["detail"] == "scanner_exists"
+    assert add_sane(app_client, "fake:usb:9").json()["detail"] == "scanner_not_detected"
+    both = app_client.post("/api/scanners", json={"sane_device": "fake:usb:1", "url": BASE})
+    assert (both.status_code, both.json()["detail"]) == (422, "invalid_scanner")
+    assert app_client.post("/api/scanners", json={}).json()["detail"] == "invalid_scanner"
+    (fake_scanimage / "scanimage").write_text("#!/bin/sh\n")  # unplugged: the row stays
+    assert [s["id"] for s in app_client.get("/api/scanners").json()] == [r.json()["id"]]
+    (fake_scanimage / "scanimage").write_text("#!/bin/sh\nexit 1\n")
+    assert app_client.get("/api/scanners/detected").json()["detail"] == "scanner_unreachable"
+
+
+def test_name_and_presets_are_the_users(app_client: TestClient, fake_scanimage: Path) -> None:
+    sid = add_sane(app_client).json()["id"]
+    url = f"/api/scanners/{sid}"
+    presets = {"dpi": 1200, "mode": "gray", "auto_colour": True}
+    r = app_client.patch(url, json={"name": "  Desk flatbed ", "presets": presets})
+    assert r.status_code == 200 and r.json()["name"] == "Desk flatbed"
+    assert r.json()["presets"] == presets and r.json()["model"] == "Acme Flatbed 1"
+    assert app_client.patch(url, json={"name": "Desk"}).json()["presets"] == presets  # kept
+    for bad in (
+        {"name": " "},
+        {"name": "x" * 81},
+        {"presets": {"dpi": 10}},
+        {"presets": {"mode": "infrared"}},
+        {"presets": {"duplex": True}},
+        {"kind": "escl_manual"},
+    ):
+        assert app_client.patch(url, json=bad).status_code == 422, bad
+    assert app_client.patch("/api/scanners/nope", json={}).json()["detail"] == "scanner_not_found"
+    named = app_client.post("/api/scanners", json={"sane_device": "fake:usb:1", "name": "A"})
+    assert named.json()["detail"] == "scanner_exists"
+
+
+def listing(fake: Path, *devices: str) -> None:
+    """The fake lists these devices (all "Acme Flatbed 1"); any other call fails."""
+    rows = "".join(f"{d}|Acme Flatbed 1\\n" for d in devices)
+    (fake / "scanimage").write_text(
+        f"#!/bin/sh\ncase \"$*\" in\n-f*) printf '{rows}';;\n*) exit 1;;\nesac\n"
+    )
+
+
+def test_replugged_usb_scanner_is_never_rebound_silently(
+    app_client: TestClient, fake_scanimage: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid = add_sane(app_client).json()["id"]
+    url = f"/api/scanners/{sid}"
+    listing(fake_scanimage, "fake:usb:2")  # replugged: a new device name
+    before = app_client.get("/api/scanners").json()
+    r = app_client.get(f"{url}/options")
+    assert (r.status_code, r.json()["detail"]) == (409, "scanner_device_missing")
+    monkeypatch.setitem(jobs.HANDLERS, "scan", jobs.noop)
+    r = app_client.post("/api/scans", json={"scanner_id": sid, "dpi": 300, "mode": "color"})
+    assert (r.status_code, r.json()["detail"]) == (409, "scanner_device_missing")
+    assert app_client.get("/api/scanners").json() == before  # reads only
+    # the user asks: one added row of the model missing, one unadded device of it listed
+    assert app_client.post(f"{url}/rebind").json()["device"] == "fake:usb:2"
+    listing(fake_scanimage, "a", "b")  # two candidates: no guessing
+    assert app_client.post(f"{url}/rebind").json()["detail"] == "scanner_device_ambiguous"
+    listing(fake_scanimage, "fake:usb:2", "fake:usb:3")  # still listed: a passing failure
+    assert app_client.post(f"{url}/rebind").json()["detail"] == "scanner_device_ambiguous"
+    r = app_client.get(f"{url}/options")
+    assert (r.status_code, r.json()["detail"]) == (502, "scanner_unreachable")
+    # or the user picks the device by hand
+    assert (
+        app_client.patch(url, json={"sane_device": "fake:usb:3"}).json()["device"] == "fake:usb:3"
+    )
+    assert app_client.patch(url, json={"sane_device": "zz"}).json()["detail"] == (
+        "scanner_not_detected"
+    )
+
+
+def test_rebind_needs_the_only_missing_row_of_its_model(
+    app_client: TestClient, fake_scanimage: Path
+) -> None:
+    listing(fake_scanimage, "fake:usb:1", "fake:usb:2")
+    one, two = (add_sane(app_client, d).json()["id"] for d in ("fake:usb:1", "fake:usb:2"))
+    listing(fake_scanimage, "fake:usb:7")  # both twins gone, one new device: which is it?
+    assert app_client.post(f"/api/scanners/{one}/rebind").status_code == 409
+    assert app_client.post(f"/api/scanners/{two}/rebind").status_code == 409
+    listing(fake_scanimage, "fake:usb:1", "fake:usb:7")  # only `two` is missing
+    assert app_client.post(f"/api/scanners/{two}/rebind").json()["device"] == "fake:usb:7"
 
 
 def test_scan_job_end_to_end_with_mocked_device(
@@ -689,22 +787,62 @@ def test_scan_job_end_to_end_with_mocked_device(
     assert (bad.status_code, bad.json()["detail"]) == (422, "invalid_scan_options")
     r = app_client.post("/api/scans", json={"scanner_id": sid, "dpi": 300, "mode": "color"})
     assert r.status_code == 202 and r.json()["kind"] == "scan"
-    assert r.json()["payload"] == {
+    payload = r.json()["payload"]
+    assert payload == {
         "scanner_id": sid,
         "dpi": 300,
         "mode": "color",
         "auto_colour": None,
+        "scan_id": payload["scan_id"],  # minted with the job: the Scan page opens it when done
     }
 
-    scans.scan_job(r.json()["payload"])
+    scans.scan_job(payload)
+    scans.scan_job(payload)  # a re-run after the scan was saved adds nothing
     items = app_client.get("/api/scans").json()["items"]
     assert len(items) == 1
     scan = items[0]
+    assert scan["id"] == payload["scan_id"]
     assert (scan["source"], scan["dpi"], scan["width"], scan["height"]) == ("scan", 300, 40, 30)
     assert (scan["bit_depth"], scan["status"]) == (8, "new")
     assert app_client.get(f"/api/scans/{scan['id']}").json() == scan
-    assert (data_dir / "scans" / f"{scan['id']}.jpg").read_bytes() == dev.jpeg
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        path = s.get_one(Scan, scan["id"]).path
+    assert (data_dir / path).read_bytes() == dev.jpeg
+    names = {p.name for p in (data_dir / "scans").iterdir()}
+    assert names == {Path(path).name, f"{scan['id']}.preview.jpg"}  # the re-run left nothing
     assert app_client.get("/api/scans/nope").json()["detail"] == "scan_not_found"
+
+
+def test_a_rerun_finishes_what_the_saved_scan_lacks(
+    app_client: TestClient, mock_escl: Any, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run before died after saving the row: the re-run makes the missing preview and
+    queues the split again unless one is waiting, running or done."""
+    mock_escl(Device())
+    sid = add_escl(app_client).json()["id"]
+    monkeypatch.setitem(jobs.HANDLERS, "scan", jobs.noop)
+    monkeypatch.setitem(jobs.HANDLERS, "scan_split", jobs.noop)
+    payload = app_client.post(
+        "/api/scans", json={"scanner_id": sid, "dpi": 300, "mode": "color"}
+    ).json()["payload"]
+    scans.scan_job(payload)
+    engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    scan_id = payload["scan_id"]
+    split = select(Job).where(Job.kind == "scan_split")
+
+    def splits() -> list[str]:
+        with Session(engine) as s:
+            return [j.status for j in s.scalars(split)]
+
+    with Session(engine) as s, s.begin():
+        preview = scans.preview_path(data_dir / s.get_one(Scan, scan_id).path, scan_id)
+        for j in s.scalars(split):
+            j.status = "failed"  # as if it never ran
+    preview.unlink()
+    scans.scan_job(payload)
+    assert preview.exists() and len(splits()) == 2
+    scans.scan_job(payload)  # one is waiting (or done): no third
+    assert len(splits()) == 2
 
 
 def test_scan_job_failure_is_a_code_and_unknown_scanner_is_404(
@@ -739,11 +877,11 @@ def test_scan_bigger_than_the_platen_is_not_kept(
 def test_sane_scan_job_end_to_end(
     app_client: TestClient, fake_scanimage: Path, data_dir: Path
 ) -> None:
-    sid = app_client.get("/api/scanners").json()[0]["id"]
+    sid = add_sane(app_client).json()["id"]
     scans.scan_job({"scanner_id": sid, "dpi": 300, "mode": "color"})
     scan = app_client.get("/api/scans").json()["items"][0]
     assert (scan["width"], scan["height"], scan["bit_depth"]) == (20, 10, 8)
-    assert (data_dir / "scans" / f"{scan['id']}.tif").exists()
+    assert len(list((data_dir / "scans").glob("*.tif"))) == 1  # named per run, not by scan id
 
 
 def test_scan_job_runs_through_the_dispatcher_and_fails_with_a_code(  # error is a code, job ends
@@ -787,7 +925,7 @@ def test_scan_runs_on_its_own_and_carries_the_colour_choice(
 
 
 def test_scan_run_that_lost_its_job_keeps_nothing(
-    app_client: TestClient, data_dir: Path, mock_escl: Any
+    app_client: TestClient, data_dir: Path, mock_escl: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A run whose job was re-queued meanwhile (its dispatcher taken for dead) adds no scan and
     deletes what it scanned; the run that owns the job keeps its scan."""
@@ -798,7 +936,12 @@ def test_scan_run_that_lost_its_job_keeps_nothing(
         s.add(job)
         s.flush()
         job_id = job.id
-    payload = {"scanner_id": sid, "dpi": 300, "mode": "color"}
+    payload = {
+        "scanner_id": sid,
+        "dpi": 300,
+        "mode": "color",
+        "scan_id": "01a00000-0000-7000-8000-000000000001",
+    }
     with pytest.raises(JobError):
         scans.scan_job({**payload, "_job": [job_id, "api:before"]})
     assert app_client.get("/api/scans").json()["items"] == []
@@ -806,3 +949,21 @@ def test_scan_run_that_lost_its_job_keeps_nothing(
     mock_escl(Device())
     scans.scan_job({**payload, "_job": [job_id, "api:now"]})
     assert len(app_client.get("/api/scans").json()["items"]) == 1
+    kept = set((data_dir / "scans").iterdir())
+
+    class Unsaved(Session):  # as if the owner committed after this run's "already saved" check
+        def get(self, entity: Any, ident: Any, **kw: Any) -> Any:
+            return None if entity is Scan else super().get(entity, ident, **kw)
+
+    monkeypatch.setattr(scans, "Session", Unsaved)
+    mock_escl(Device())
+    with pytest.raises(JobError):  # lost, and the id is taken: it deletes only its own file
+        scans.scan_job({**payload, "_job": [job_id, "api:before"]})
+    assert set((data_dir / "scans").iterdir()) == kept
+
+
+def test_auto_split_setting_defaults_on(app_client: TestClient) -> None:
+    assert app_client.get("/api/settings/auto_split").json() == {"enabled": True}
+    assert app_client.put("/api/settings/auto_split", json={"enabled": False}).status_code == 200
+    assert app_client.get("/api/settings/auto_split").json() == {"enabled": False}
+    assert app_client.put("/api/settings/auto_split", json={"enabled": "x"}).status_code == 422

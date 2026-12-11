@@ -12,6 +12,17 @@ export class ApiError extends Error {
 const raw = (body: unknown) => body instanceof FormData || body instanceof Blob;
 
 export async function api<T = unknown>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const res = await call(path, method, body);
+  return res.status === 204 ? (undefined as T) : res.json();
+}
+
+/** Like `api`, for an answer that is raw bytes (the colour table): the bytes and the headers. */
+export async function apiBytes(path: string, method = 'GET', body?: unknown): Promise<{bytes: Uint8Array; headers: Headers}> {
+  const res = await call(path, method, body);
+  return {bytes: new Uint8Array(await res.arrayBuffer()), headers: res.headers};
+}
+
+async function call(path: string, method: string, body: unknown): Promise<Response> {
   let res: Response;
   try {
     res = await fetch(`/api${path}`, {
@@ -28,5 +39,5 @@ export async function api<T = unknown>(path: string, method = 'GET', body?: unkn
     const problem = await res.json().catch(() => null);
     throw new ApiError(res.status, typeof problem?.detail === 'string' ? problem.detail : null);
   }
-  return res.status === 204 ? (undefined as T) : res.json();
+  return res;
 }

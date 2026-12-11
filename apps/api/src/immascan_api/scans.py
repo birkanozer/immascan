@@ -15,7 +15,7 @@ from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, new_id
 from immascan_api.imaging import open_image
 from immascan_api.jobs import HANDLERS, JobError, JobLost, JobOut, owns
-from immascan_api.models import Job, Scan, Scanner
+from immascan_api.models import Job, JobStatus, Scan, Scanner, Setting
 from immascan_api.scanners import get_scanner, http_error, options_for
 
 PREVIEW_SIDE = 1600  # long side in px, at most ~100 dpi when the scan's dpi is known
@@ -78,10 +78,12 @@ def save_scan(
     )
     if scan_id:
         scan.id = scan_id
-    db.add(scan)
+    # ownership first (it takes the write lock): a lost run must not even try to insert an id
+    # its owner may have committed already
     if not owns(db, job or {}):
         db.rollback()
         raise JobLost("job_lost")
+    db.add(scan)
     db.commit()
     return scan
 
@@ -128,6 +130,26 @@ def ingest(db: Session, data: Path, path: Path, **kw: Any) -> Scan:
     return scan
 
 
+def finish_ingest(db: Session, data: Path, scan: Scan) -> None:
+    """What `ingest` does after saving the row, for a run that finds the scan already saved (the
+    one before died after its commit): the preview if it is missing, a split job if none is
+    waiting, running or done and the scan is not split yet. Raises JobError."""
+    path = data / scan.path
+    if not preview_path(path, scan.id).exists():
+        try:
+            make_preview(path, scan.id, scan.dpi)
+        except pyvips.Error as e:
+            raise JobError("unsupported_image") from e
+    split = select(Job.id).where(
+        Job.kind == "scan_split",
+        Job.payload["scan_id"].as_string() == scan.id,
+        Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.DONE)),
+    )
+    if scan.status == "new" and db.scalar(split) is None:
+        db.add(Job(kind="scan_split", payload={"scan_id": scan.id}))
+        db.commit()
+
+
 def scan_job(payload: dict[str, Any]) -> None:
     """Job handler (worker process): scan, store the bytes as received, insert the row."""
     settings = Settings.from_env()
@@ -137,9 +159,14 @@ def scan_job(payload: dict[str, Any]) -> None:
         with Session(engine) as db:
             if (scanner := db.get(Scanner, payload["scanner_id"])) is None:
                 raise JobError("scanner_not_found")
-            scan_id = new_id()
+            # the id comes with the job, so the Scan page can open this scan once it is done
+            scan_id = str(payload.get("scan_id") or new_id())
+            if (saved := db.get(Scan, scan_id)) is not None:  # a re-run after the scan was saved
+                finish_ingest(db, settings.data, saved)
+                return
             (settings.data / "scans").mkdir(parents=True, exist_ok=True)
-            target = settings.data / "scans" / scan_id
+            # a file name of this run's own: a run that lost its job deletes only its own file
+            target = settings.data / "scans" / new_id()
             if scanner.kind == "sane":
                 path = sane.scan(scanner.sane_device or "", dpi, mode, target)
             else:
@@ -175,15 +202,39 @@ HANDLERS["scan"] = scan_job
 def start_scan(body: ScanRequest, db: Db) -> JobOut:
     scanner = get_scanner(db, body.scanner_id)
     try:
-        opts = options_for(scanner)
+        opts = options_for(db, scanner)
     except JobError as e:
         raise http_error(e) from e
     if body.dpi not in opts["resolutions"] or body.mode not in opts["modes"]:
         raise HTTPException(422, "invalid_scan_options")
-    job = Job(kind="scan", payload=body.model_dump())
+    job = Job(kind="scan", payload=body.model_dump() | {"scan_id": new_id()})
     db.add(job)
     db.commit()
     return JobOut.model_validate(job)
+
+
+settings_router = APIRouter(
+    prefix="/api/settings", tags=["scans"], dependencies=[Depends(require_session)]
+)
+
+
+class AutoSplitIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+@settings_router.get("/auto_split")
+def get_auto_split(db: Db) -> AutoSplitIn:
+    row = db.get(Setting, "auto_split")
+    return AutoSplitIn(enabled=row is None or bool(row.value))
+
+
+@settings_router.put("/auto_split")
+def put_auto_split(body: AutoSplitIn, db: Db) -> AutoSplitIn:
+    """Open the Split page when a scan started on the Scan page is done (default on)."""
+    db.merge(Setting(key="auto_split", value=body.enabled))
+    db.commit()
+    return body
 
 
 @router.get("")

@@ -1,13 +1,14 @@
 'use client';
 import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
-import {useEffect} from 'react';
+import {useEffect, useRef} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {type Job, jobActive} from '@/lib/scan';
 
-/** One job, polled until it ends; a finished job refreshes the scans list. */
-export function JobLine({id, label}: {id: string; label: string}) {
+/** One job, polled until it ends; a finished job refreshes the scans list. `onDone` runs once
+ * when this line sees the job go from queued or running to done (not for one done already). */
+export function JobLine({id, label, onDone}: {id: string; label: string; onDone?: (job: Job) => void}) {
   const t = useTranslations();
   const qc = useQueryClient();
   const job = useQuery({
@@ -16,9 +17,20 @@ export function JobLine({id, label}: {id: string; label: string}) {
     refetchInterval: (q) => (q.state.data && !jobActive(q.state.data.status) ? false : 1000),
   });
   const status = job.data?.status;
+  const wasActive = useRef(false);
+  const done = useRef(onDone);
   useEffect(() => {
-    if (status === 'done') void qc.invalidateQueries({queryKey: ['scans']});
-  }, [status, qc]);
+    done.current = onDone;
+  });
+  useEffect(() => {
+    if (status && jobActive(status)) wasActive.current = true;
+    if (status !== 'done') return;
+    void qc.invalidateQueries({queryKey: ['scans']});
+    if (wasActive.current && job.data) {
+      wasActive.current = false;
+      done.current?.(job.data);
+    }
+  }, [status, qc, job.data]);
 
   return (
     <li>

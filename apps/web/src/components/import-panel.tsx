@@ -2,13 +2,15 @@
 import {useMutation} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useState} from 'react';
+import {ColourSelect} from '@/components/colour-select';
 import {JobLine} from '@/components/job-line';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {type ColourChoice, colourValue, type ImportResult, importable} from '@/lib/scan';
 
-export function ImportPanel({colour}: {colour: ColourChoice}) {
+export function ImportPanel() {
   const t = useTranslations();
+  const [colour, setColour] = useState<ColourChoice>('');
   const [over, setOver] = useState(false);
   const [skipped, setSkipped] = useState<string[]>([]);
   const [jobs, setJobs] = useState<{id: string; name: string}[]>([]);
@@ -36,6 +38,7 @@ export function ImportPanel({colour}: {colour: ColourChoice}) {
   return (
     <section aria-labelledby="import-title">
       <h2 id="import-title">{t('import.title')}</h2>
+      <ColourSelect value={colour} onChange={setColour} />
       <div
         className={over ? 'dropzone over' : 'dropzone'}
         onDragOver={(e) => {
