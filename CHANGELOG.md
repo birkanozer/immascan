@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.6.1] - 2026-12-11
+
+### Changed
+
+- Docs: the README is now the single user guide: badges, contents, quick start, configuration (`.env` keys, container environment, ports, volumes), scanners (eSCL, SANE USB, Epson Scan 2, resolution advice), the whole workflow, optional parts (model runner, worker container, offline places and maps), platform support, privacy and security (what goes online and when), updating, troubleshooting, development and third-party model licences. `docs/user-guide.md` is folded in and removed; `deploy/README.md` is a pointer to the README sections, and the links in `deploy/compose.yaml` and the Settings worker hint follow.
+
 ## [v1.6.0] - 2026-12-11
 
 ### Added

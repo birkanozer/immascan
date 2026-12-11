@@ -246,7 +246,7 @@ def test_a_lost_crop_does_not_keep_pending_above_zero(
 def test_a_compose_service_name_on_the_docker_network_is_accepted(
     app_client: TestClient, runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """deploy/README.md: the runner is http://model-insightface:8471, a name that resolves to a
+    """README, model runner: the runner is http://model-insightface:8471, a name that resolves to a
     172.16/12 address on the compose network. Public, loopback and metadata addresses stay out."""
     seen: list[str] = []
 

@@ -109,7 +109,7 @@
     "scannersValue": "{sane} via SANE, {escl} added by address",
     "epsonscan2": "Epson Scan 2 driver",
     "worker": "Job worker",
-    "workerHint": "Optional: the worker compose profile runs heavy jobs in a second container, so one that runs out of memory never takes the web UI down. Worth it on a Raspberry Pi with 4 GB or more, or with lots of face work (deploy/README.md).",
+    "workerHint": "Optional: the worker compose profile runs heavy jobs in a second container, so one that runs out of memory never takes the web UI down. Worth it on a Raspberry Pi with 4 GB or more, or with lots of face work (README, Worker container).",
     "workerState": {"app": "In the app container", "up": "Separate container, running", "down": "Separate container, not running: jobs other than scans wait"},
     "yes": "Yes",
     "no": "No",

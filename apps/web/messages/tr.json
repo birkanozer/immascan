@@ -109,7 +109,7 @@
     "scannersValue": "{sane} SANE ile, {escl} adresle eklenmiş",
     "epsonscan2": "Epson Scan 2 sürücüsü",
     "worker": "Arka plan işçisi",
-    "workerHint": "İsteğe bağlı: worker compose profili ağır işleri ikinci bir konteynerde çalıştırır; belleği tükenen bir iş web arayüzünü düşürmez. 4 GB veya daha fazla belleği olan bir Raspberry Pi'de ya da çok yüz etiketlemede işe yarar (deploy/README.md).",
+    "workerHint": "İsteğe bağlı: worker compose profili ağır işleri ikinci bir konteynerde çalıştırır; belleği tükenen bir iş web arayüzünü düşürmez. 4 GB veya daha fazla belleği olan bir Raspberry Pi'de ya da çok yüz etiketlemede işe yarar (README, Worker container).",
     "workerState": {"app": "Uygulama konteynerinde", "up": "Ayrı konteyner, çalışıyor", "down": "Ayrı konteyner, çalışmıyor: taramalar dışındaki işler bekliyor"},
     "yes": "Evet",
     "no": "Hayır",

@@ -1,37 +1,72 @@
-<p align="center"><img src="docs/brand/logo/lockup-on-light.svg" alt="ImmaScan" height="64"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo/lockup-on-dark.svg">
+    <img src="docs/brand/logo/lockup-on-light.svg" alt="ImmaScan" height="72">
+  </picture>
+</p>
 
-# ImmaScan
+<p align="center"><strong>Out of the shoebox, into the light.</strong></p>
 
-*Out of the shoebox, into the light.*
+<p align="center">
+  <a href="https://github.com/birkanozer/immascan/releases"><img src="https://img.shields.io/github/v/release/birkanozer/immascan?sort=semver&filter=v*" alt="Latest release"></a>
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/licence-PolyForm%20Noncommercial%201.0.0-blue" alt="Licence: PolyForm Noncommercial 1.0.0"></a>
+  <a href="https://github.com/birkanozer/immascan/pkgs/container/immascan"><img src="https://img.shields.io/badge/image-ghcr.io%2Fbirkanozer%2Fimmascan-2496ED?logo=docker&logoColor=white" alt="Container image on GHCR"></a>
+  <a href="#platform-support"><img src="https://img.shields.io/badge/platforms-linux%2Famd64%20%7C%20linux%2Farm64-informational" alt="Platforms: linux/amd64, linux/arm64"></a>
+</p>
 
-Self-hosted helper for digitizing old photos. Put several prints on a flatbed scanner, scan once, and ImmaScan splits them into separate photos, straightens and orients them, restores faded colour and dust, lets you add date, place and people (with local face recognition), writes it all into EXIF/XMP and exports to a folder, SMB, FTP/SFTP or Immich. Everything runs locally in a container on Linux, Raspberry Pi or macOS.
+ImmaScan is a self-hosted helper for digitizing old printed photos. Put several prints on a flatbed scanner and scan once. ImmaScan splits the page into separate photos, straightens them and turns them upright. If you ask, it restores faded colour and repairs dust. You add dates, places and people (with local face recognition), and it writes everything into EXIF/XMP and exports to a folder, SMB, FTP/SFTP or Immich. It runs in containers on Linux (including Raspberry Pi) and on Docker Desktop for macOS and Windows.
 
 The name comes from Sumerian *imma*, "record, clay tablet".
 
-<p align="center"><img src="docs/screenshots/review.png" alt="Review screen: a scanned portrait with its detected face, before/after slider, colour and dust controls, date and place fields" width="720"></p>
+<p align="center"><img src="docs/screenshots/review.png" alt="Review screen: a scanned portrait with its detected face, before/after slider, colour and dust controls, date and place fields" width="760"></p>
 
-Version 1.0. Access is LAN only: no TLS, do not expose it to the internet. The screenshots show a synthetic scanner page with public-domain portraits ([sources](docs/screenshots/SOURCES.md)).
+## Contents
 
-## What it does
+- [Why ImmaScan](#why-immascan)
+- [Features](#features)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Scanners](#scanners)
+- [Workflow guide](#workflow-guide)
+- [Optional parts](#optional-parts)
+- [Platform support](#platform-support)
+- [Privacy and security](#privacy-and-security)
+- [Updating](#updating)
+- [Troubleshooting](#troubleshooting)
+- [Known limits](#known-limits)
+- [Development](#development)
+- [Contributing](#contributing)
+- [Licence](#licence)
 
-1. **Scan or import.** Several prints on the glass, one scan (network scanners via eSCL, USB via SANE; add and name your scanners once in Settings, each with its own defaults), or drop JPEG, PNG and TIFF files in. Scans can go into albums, each with its own scan presets and a date and place for its photos. Split opens by itself when the scan is done.
-2. **Split.** Prints are found, straightened, cut from the full-resolution scan and turned upright (faces vote on the orientation). You can fix every box by mouse or keyboard.
-3. **Restore.** If you ask for it, faded colour and dust and scratches are repaired (colour correction is off by default so originals stay as scanned; switch it on for all, per scan or per photo, with every step adjustable under Advanced; colour sliders preview at once in the browser, earlier versions come back instantly, and a zoom and full-resolution loupe show the detail). The scan is never altered: settings are stored and the photo is re-rendered from the master crop.
-4. **Describe.** Fuzzy dates ("summer 1975", "1970s", "c. 1960"), places from offline GeoNames packs and offline maps, descriptions; single or batch.
-5. **People.** Local face detection and recognition, life stages from the birth year, suggestions from the names you already gave, and automatic tags (marked "auto" until you confirm them) for clear matches.
-6. **Ready, export.** Mark photos ready (the Gallery shows them as they will be sent), then send them with EXIF/XMP/IPTC tags (date, GPS, description, keywords, face regions) to a folder, SMB, FTP/FTPS, SFTP or Immich. A photo counts as exported only after the target confirms it; cleanup afterwards keeps people, named faces and duplicate hashes.
+## Why ImmaScan
+
+A shoebox of prints is a weekend of cropping, rotating and typing dates into a photo manager, one picture at a time. ImmaScan does the repetitive part (finding the prints, cutting, straightening, orienting) and makes the slow part fast: dates the way people remember them ("summer 1975", "1970s"), places from offline packs, faces named once and suggested afterwards. It is a staging area, not an archive. Photos come in, get described and go out to the archive you already use, and cleanup removes them once the target has confirmed the export. Everything runs on your own hardware, and online services are optional (see [Privacy and security](#privacy-and-security)).
+
+## Features
+
+- **Scan or import.** Several prints in one scan: network scanners via eSCL (AirScan), USB scanners via SANE, Epson Scan 2 from Epson's own files. Or drop in JPEG, PNG and TIFF files from any other tool.
+- **Automatic split.** Prints are found, straightened, cut from the full-resolution scan and turned upright (face vote plus an orientation model). Every box can be fixed by mouse or keyboard.
+- **Non-destructive restoration.** Optional colour restoration with every step adjustable, instant in-browser colour preview, dust and scratch repair from a mask you approve, zoom and a full-resolution loupe. The scan is never altered: settings are stored and the photo is re-rendered from the master crop.
+- **Fuzzy dates.** `1975`, `summer 1975`, `12.06.1975`, `1970s`, `c. 1960`, in English or Turkish. No precision is invented.
+- **Places and maps.** Offline GeoNames place packs, favourites, a map picker with online or offline (Protomaps) tiles, and Nominatim search if you turn it on.
+- **People.** Local face detection and recognition, life stages from a birth year, suggestions, and automatic tags for clear matches that you confirm.
+- **Duplicates.** Image hashes plus an image embedding catch rescans that are turned, cropped a little or recoloured, including photos exported earlier.
+- **Albums and gallery.** Albums with their own scan presets and a date and place for their photos. The gallery shows finished photos as they will be exported.
+- **Export with metadata.** EXIF/XMP/IPTC (date, GPS, description, keywords, face regions) to a folder, SMB, FTP/FTPS, SFTP or Immich. A photo counts as exported only after the target confirms it.
+- **Made for small hardware.** An arm64 image for Raspberry Pi 4/5, full-resolution work through pyvips instead of in-memory arrays, and an optional worker container that keeps heavy jobs away from the web UI.
+- English and Turkish UI, light and dark theme (follows the system), keyboard operable.
 
 <p align="center">
-<img src="docs/screenshots/split.png" alt="Split screen with three detected prints" width="360">
-<img src="docs/screenshots/review-dark.png" alt="Review screen in dark mode" width="360">
-<img src="docs/screenshots/review-advanced.png" alt="Review screen with the Advanced colour section open" width="360">
+  <img src="docs/screenshots/scan.png" alt="Scan screen with scanner choice and import box" width="250">
+  <img src="docs/screenshots/split.png" alt="Split screen with three detected prints" width="250">
+  <img src="docs/screenshots/export.png" alt="Export screen with targets and photos to export" width="250">
 </p>
 
-English and Turkish UI, light and dark (follows the system), keyboard operable. A step-by-step guide with scanning tips is in [docs/user-guide.md](docs/user-guide.md).
+The screenshots show a synthetic scanner page with public-domain portraits ([sources](docs/screenshots/SOURCES.md)).
 
 ## Quick start
 
-Needs Docker with Compose. On Windows run the commands in WSL, or skip the `chown` line (Docker Desktop manages the permissions).
+You need Docker with Compose. On Windows, run the commands in WSL, or skip the `chown` line (Docker Desktop manages the permissions).
 
 ```sh
 mkdir immascan && cd immascan && mkdir data export
@@ -40,27 +75,255 @@ curl -fsSLO https://raw.githubusercontent.com/birkanozer/immascan/main/deploy/co
 docker compose up -d
 ```
 
-Open <http://localhost:8470>, choose a password and log in. Do this right after the first start: until a password is set, anyone on your LAN who opens the page first can set it. `./data` holds the database, `secret.key` and the photos in progress; back it up if you care about your history. `./export` is where "Folder" export targets write.
+Open <http://localhost:8470>, choose a password and log in. **Do this right after the first start:** until a password is set, anyone on your LAN who opens the page first can set it.
 
-Daily self-updates, tags and overrides: [deploy/README.md](deploy/README.md). To build the image yourself, use the repository's `compose.yaml` (`image: immascan:dev`) after `docker buildx bake core --load --set '*.platform=linux/amd64'` (`linux/arm64` on a Raspberry Pi). Settings are `IMMASCAN_*` environment variables (`IMMASCAN_PORT`, `IMMASCAN_LOG_LEVEL`, `IMMASCAN_TRUSTED_PROXIES`, `IMMASCAN_EXPORT_ROOT`, ...); `compose.yaml` documents the Linux host-network and USB variant.
+ImmaScan has no TLS. Keep it on your LAN and do not expose it to the internet.
 
-Optional: the `worker` compose profile runs the heavy jobs (split, renders, faces, exports, map downloads) in a second container from the same image, so a job that runs out of memory never takes the web UI down; scans stay in the app container. Worth it on a Raspberry Pi with 4 GB or more, or with lots of face work; the default single container is unchanged. See [deploy/README.md](deploy/README.md#worker-container-optional).
+To get daily updates, install with the updater instead. It is also the installer. See [Updating](#updating).
 
-## Models
+To build the images yourself, use the repository's `compose.yaml` (`image: immascan:dev`) after `docker buildx bake core --load --set '*.platform=linux/amd64'` (`linux/arm64` on a Raspberry Pi).
 
-| Model | Job | Licence | Where |
-|---|---|---|---|
-| YuNet | face detection, orientation | MIT | in the image |
-| SFace | face recognition | Apache-2.0 | in the image (fetched at build, sha256-pinned) |
-| MI-GAN | filling larger dust and scratch defects | MIT | in the image (fetched at build, sha256-pinned) |
-| DINOv2 ViT-S/14 with registers (8-bit ONNX) | near-duplicate detection (turned, cropped or recoloured rescans) | Apache-2.0 | in the image (fetched at build, sha256-pinned) |
-| InsightFace buffalo_l | optional, more accurate recognition | non-commercial | optional model-runner container: you read the licence and download the weights yourself |
+## Configuration
 
-Nothing is downloaded at run time unless you start the optional runner. Licence texts ship next to the weights.
+`compose.yaml` ships inside every image, and the [updater](#updating) replaces it with the copy that matches the pulled image, so do not edit it. Your changes go in two files that are never touched:
 
-## Privacy
+- `.env`: values the compose file reads.
+- `compose.override.yaml`: anything else (environment, user, ports, devices, memory limits). `!reset` and `!override` need Docker Compose 2.24 or newer.
 
-Everything stays on your hardware and there is no telemetry. What does leave it: opening a map loads tiles from OpenFreeMap (online tiles are on by default; switch them off under Settings, Maps, ideally after downloading an offline region); Nominatim place search is off until you enter a server; and place packs (GeoNames) and offline map regions (Protomaps) are downloaded only when you start them. Face recognition produces biometric data of identifiable people, often relatives who did not agree to it. For a private family archive on your own hardware the household exemption applies (GDPR Art. 2(2)(c), KVKK Art. 28(1)(a)); if you run ImmaScan for others (a studio, an association) you are the controller and must get consent yourself. Erasure is built in: deleting a person removes their samples, crops and embeddings; Settings has "Delete all face data"; cleanup after export removes unnamed faces with their photo; the export option "Leave out face regions and person names" keeps names out of the files. This describes the software and is not legal advice.
+### `.env`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `IMMASCAN_TAG` | `latest` | Image tag to run: `latest` (the release last promoted to `main`), `dev` (newest release build), `X.Y` (newest patch of a minor), `vX.Y.Z` (exact). |
+| `COMPOSE_PROFILES` | unset | `worker` starts the optional [worker container](#worker-container). |
+| `IMMASCAN_DISPATCH` | `api` | `worker`: the app runs only scans and leaves every other job to the worker. |
+
+### Container environment (`compose.override.yaml`)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `IMMASCAN_LOG_LEVEL` | `info` | `debug`, `info`, `warning` or `error`. |
+| `IMMASCAN_TRUSTED_PROXIES` | empty | Reverse proxy IPs whose `X-Forwarded-Proto` is trusted (Secure cookie). |
+| `IMMASCAN_MAX_UPLOAD_MB` | `500` | Largest upload accepted by the import box, in MB. |
+| `IMMASCAN_WORKERS` | `1` | Jobs run at once by one process; set it on the `worker` service. |
+
+```yaml
+services:
+  immascan:
+    user: "1000:1000"                          # your uid:gid, so ./data and ./export need no chown
+    environment:
+      IMMASCAN_LOG_LEVEL: debug
+      IMMASCAN_TRUSTED_PROXIES: "<proxy-ip>"
+    mem_limit: 1g                              # Raspberry Pi
+    ports: !override ["9000:8470"]             # another host port; keep the container side 8470
+```
+
+### Ports and volumes
+
+| | Where | What |
+|---|---|---|
+| Port `8470` | `immascan` | Web UI and API (HTTP). |
+| Port `8471` | `model-insightface` | Optional model runner, reached over the compose network; not published. |
+| `./data` → `/data` | `immascan`, `worker` | Database, `secret.key`, photos in progress, driver uploads (`data/drivers/files/`). Back it up if you care about your history. |
+| `./export` → `/export` | `immascan`, `worker` | Where "Folder" export targets write. |
+| `drivers` (named volume) | `drivers` writes, `immascan` reads at `/drivers` | Epson Scan 2 as prepared from your files. It holds Epson's files: do not copy or share it. |
+| `./models/insightface` → `/models` | `model-insightface` | Downloaded InsightFace weights. |
+
+`./data` and `./export` must be writable by the container user (uid 10001, or the `user:` you set). With the worker on, give `worker` the same `user:` as `immascan`.
+
+## Scanners
+
+Add each scanner once under **Settings > Scanners**: give it a name and its defaults for resolution, colour mode and automatic colour correction. The Scan page then only asks which scanner to use. What this install can reach (architecture, SANE backends, USB bus, mDNS, scanners) is under **Settings > Platform support**.
+
+### Network scanners (eSCL / AirScan)
+
+Network scanners that speak eSCL work from every platform. Add one by address under Settings > Scanners, for example `https://<scanner-ip>/eSCL`. Only addresses on your local network are accepted. Scanners usually have a self-signed certificate: ImmaScan then asks whether to trust it, for this scanner only. Discovery by mDNS is planned and needs the host network on Linux, so for now add scanners by address.
+
+### USB scanners (SANE)
+
+USB needs Linux; Docker Desktop has no USB passthrough. Pass the bus through in `compose.override.yaml`:
+
+```yaml
+services:
+  immascan:
+    devices: ["/dev/bus/usb:/dev/bus/usb"]   # never `privileged`
+    group_add: ["7"]                          # gid of the group that owns /dev/bus/usb/*/* (lp here)
+```
+
+Find the gid with `ls -ln /dev/bus/usb/*/*`. Scanners supported by the free SANE backends then show up under "Detected scanners" in Settings > Scanners, ready to add with one click.
+
+### Epson Scan 2
+
+Some Epson scanners work only with Epson's own driver, for example the EcoTank L3350 over USB. ImmaScan cannot ship that driver, so you add the official files yourself:
+
+1. Download Epson Scan 2 from Epson; Settings > Scanner drivers links the right page. On Linux amd64 use the `.deb` bundle, which also has the Wi-Fi plugin. On arm64 use the source tarball (USB only; arm64 scanning is not yet verified on a real Pi).
+2. Drop the file on Settings > Scanner drivers. Only files on a checksum allowlist are accepted, and they are kept in `./data/drivers/files/`. For Wi-Fi scanning, accept Epson's licence on that page (the non-free plugin is installed only then) and add the scanner's IP address there.
+3. Run `docker compose up -d`. The one-shot `drivers` service (image `immascan-drivers`: no network, no Epson files inside, it sees only the uploads, read-only) unpacks the packages into the `drivers` volume. On arm64 it builds the driver from source instead, once per version, which takes tens of minutes on a Pi. The running app picks the driver up without a restart.
+4. Add the scanner under Settings > Scanners, where it appears under "Detected scanners".
+
+If preparation fails, the app keeps running. Settings > Scanner drivers shows the end of the log and a "Retry preparation" button. A failure is not retried on its own; a new image version or changed files prepare again.
+
+### Resolution and scanning tips
+
+- **600 dpi** for prints up to about 10 × 15 cm, **300 dpi** for larger prints or when the scanner or the Pi is slow.
+- **1200 dpi is rarely worth it.** Old prints hold little detail beyond 600 dpi. A full A4 page at 1200 dpi needs a lot of memory, and a network scanner can take around 8 minutes for it.
+- **Put a dark sheet over the prints** (black card or a dark cloth instead of the white lid). Prints with white borders or sky then stand out clearly. White borders on a white lid still work most of the time, but touching or low-contrast prints need more manual fixing.
+- **Leave gaps:** about a centimetre between prints and a few millimetres from the glass edge.
+- **Scan in colour**, even black-and-white prints: paper tone and fading are information the restoration uses.
+- **Clean the glass and the prints** (a blower, then a soft brush). Dust you remove now is dust you do not have to repair later.
+
+## Workflow guide
+
+### 1. Scan or import
+
+On the **Scan** page, pick the scanner (the page remembers the last one). Its defaults are filled in and can be changed for this scan. Press Scan. A scan keeps running when you open another page: the header shows how many jobs are running, and the Scan page shows the running scan again when you come back. No scanner? Drop JPEG, PNG or TIFF files in the import box; a scan from any other tool goes through the same steps.
+
+The raw scan is kept as received until all its photos are exported, so you can always go back and re-cut. When the scan finishes, a background job finds the prints. If the Scan page is still open, it then opens Split for that scan; turn this off under Settings > General, Workflow.
+
+### Albums
+
+Optionally pick or create an album at the top of the Scan page before you scan or import. Otherwise photos go to the **Default** album, which always uses the global settings.
+
+- **Presets.** On the Albums page, an album can preset the scanner, resolution, colour mode, automatic colour correction and whether Split opens after a scan. For a scan, the choice made on the Scan page wins, then the album's preset, then the scanner's defaults, then the global setting.
+- **Date and place.** An album's date and place fill only photos whose date or place is empty. A value you type on a photo is never overwritten. Values that came from the album follow it when you change it; exported photos stay as they were.
+- **Moving photos.** In Review, move the photo (or the ticked ones) to another album while they are still in review. Values from the old album are swapped for the new album's, yours stay, and nothing is processed again.
+- **Deleting.** Deleting an album moves its photos to Default with their dates and places.
+
+### 2. Split
+
+Open **Split** from the recent scans on the Scan page. Boxes show what was found.
+
+- **Mouse.** Drag a box to move it, a corner to resize it, the round handle to rotate it.
+- **Keyboard.** Tab to a box. The arrows move it, Shift+arrows resize it, `[` and `]` rotate it, and Delete removes it.
+- **Buttons.** "Add box" adds a missed print. "Re-detect" starts over; it asks first.
+
+**Accept → Review** cuts the photos from the full-resolution scan. You can come back from Review ("Edit split") and re-cut; photos you did not touch are not cut again.
+
+### 3. Review
+
+**Review** shows one photo at a time; move with Previous/Next or the arrow keys.
+
+- **Orientation.** `[` and `]` (or the buttons) rotate by 90°. An "Orientation unsure" chip means neither the faces nor the orientation model gave a clear answer; check those.
+- **Compare.** The slider compares the original crop with the processed photo; hold `\` to see the original.
+- **Zoom and loupe.** Zoom with the mouse wheel, a pinch, the + and − buttons or the `+`/`-` keys. Drag to pan; `0` or Fit shows the whole photo. The loupe (`L`) shows the processed photo at full resolution around the pointer; with the photo focused, the arrow keys move the loupe point.
+- **Colour.** By default photos stay as scanned. "Restore colour" evens out fading and colour casts, with a strength slider. To let ImmaScan decide for new photos, turn on "Correct faded photos automatically" in Settings: it then switches on only for prints that look faded, and sepia and black-and-white prints keep their tone. The Scan page can override that for one scan or import. "Local contrast" adds punch.
+- **Advanced colour.** This collapsed section shows every restoration step with the value worked out for this photo: black and white point, neutral balance, red/green/blue midtones, lightness levels and the local-contrast limit. Move a slider to override a step, press Auto to hand it back, or "Reset to automatic" for all. Colour sliders preview at once in the browser.
+- **Versions.** Recent processed versions are kept, so switching a setting back shows at once. Settings > General, Workflow says how long a finished photo keeps them (default 5 days).
+- **Dust and scratches.** This is off by default. Turn it on and ImmaScan draws a mask of specks and hairs. Brush areas away or add them (mouse, touch or keyboard), then save and approve. Only the approved mask is filled.
+- **Duplicates.** A chip warns when a photo looks like one you already have, here or exported earlier, and says why (same image hash, or a similar picture). Nothing is deleted for you.
+
+All of this is stored as settings and re-rendered from the master crop, so undoing just means changing the setting back.
+
+### 4. Date, place and maps
+
+**Date.** In the panel next to the photo, type a date the way you would say it: `1975`, `summer 1975`, `12.06.1975`, `1970s`, `c. 1960`, in English or Turkish. The line below shows how it was understood. Exact dates, months and years become real date tags. Seasons, decades, ranges and "circa" are written as a keyword.
+
+**Place.** Places come from several sources:
+
+- GeoNames packs you install under Settings > Places (typing searches offline)
+- favourites
+- the map picker
+- Nominatim, if you turn it on
+
+**Maps.** The map picker loads online tiles from OpenFreeMap by default. Under Settings > Maps you can download offline regions (by country, a drawn area or coordinates) and switch the online tiles off.
+
+**Several photos at once.** For photos from the same afternoon, tick them under "Edit several photos at once" and set the fields together. Only the fields you change are applied.
+
+### 5. Faces and people
+
+Faces are found automatically, in Review's face panel and on the **People** page.
+
+- **Naming.** Click a box to name it, or press F to add a box by hand. Boxes can be moved, resized and deleted.
+- **Life stages.** Give a person a birth year, and each photo's date gives a life stage (childhood, youth, adulthood; the ages are in Settings).
+- **Suggestions.** Once a few faces are named, the others are suggested ("likely", "maybe").
+- **Automatic tags.** A clear match ("likely" or better) is tagged automatically and marked "auto". This happens when a face is found and right after you name someone; their other photos that are not exported yet are searched in the background. Press Confirm, "Not this person" (remembered for that face), or pick another person. Settings > General, "Automatic face tags" changes the bar or turns this off.
+
+Only names you set or confirm are used to recognise faces. Automatic tags are written on export like the others. For harder cases there is an optional, more accurate model: see [Optional parts](#model-runner-insightface).
+
+### 6. Ready and gallery
+
+**Ready ✓** (Ctrl+Enter) moves the photo to Export. It never waits for a date, place or names. You can also tick several photos in the batch panel and mark them ready together. "Ready" in the view switch lists them again, and "Back to review" undoes it.
+
+The **Gallery** shows ready and exported photos as they will be sent, by album; click one to see it large. "Back to edit" under a ready photo opens it in Review again. Exported photos stay as they were sent.
+
+### 7. Export
+
+On the **Export** page, add a target once:
+
+- **Folder:** a folder below the mounted export folder (`./export`).
+- **SMB share**, **FTP / FTPS**, **SFTP**: for SFTP the host key is pinned on first connect and shown.
+- **Immich:** server URL and API key. Enable face import in Immich if you want the names.
+
+Passwords and keys are stored encrypted and are never shown again. "Test connection" checks the target.
+
+Then choose the photos (ready ones are preselected), the JPEG quality, whether to also send the lossless master, and whether to leave out face regions and names, and press Export. Each photo has its own status, and failed ones can be retried.
+
+### 8. Cleanup
+
+The policy under "Cleanup after export" (on the Export page and in Settings > General) decides what happens to exported photos and their raw scans:
+
+- delete right after a confirmed export
+- keep them until you clear them
+- delete them some days later
+
+People, named face samples and duplicate hashes always stay. Unnamed faces go with their photo.
+
+### Where things are
+
+- **Jobs** lists background work (splitting, rendering, faces, exports) with its status. A failed job shows what went wrong, with a Retry button.
+- **Settings** has these tabs:
+  - **General:** workflow, automatic colour correction, cleanup after export, life-stage ages, automatic face tags, models, face data.
+  - **Scanners**, **Places**, **Maps** and **Scanner drivers**.
+  - **Platform support:** the support matrix and what this install detects.
+- **Language** (EN/TR) is in the header; the dark theme follows your system.
+
+## Optional parts
+
+### Model runner (InsightFace)
+
+The built-in face recognition (SFace) ships in the image. For harder cases there is InsightFace buffalo_l in a separate model runner container. **Its weights have a non-commercial licence**, so they are never shipped. The runner downloads them only after you read the licence (shown in Settings > General, Models) and set `IMMASCAN_ACCEPT_LICENCE` to `true`. Add to `compose.override.yaml`:
+
+```yaml
+services:
+  model-insightface:
+    image: ghcr.io/birkanozer/immascan-model:${IMMASCAN_TAG:-latest}
+    restart: unless-stopped
+    # "true" means you accept InsightFace's non-commercial licence; only then are the weights downloaded
+    environment: {IMMASCAN_MODEL: insightface-buffalo_l, IMMASCAN_ACCEPT_LICENCE: ""}
+    volumes: ["./models/insightface:/models"]
+    user: "1000:1000"
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+```
+
+Run `docker compose up -d`. Then, in Settings > General, Models, set "Runner URL" to `http://model-insightface:8471` (the service name resolves on the compose network; a runner elsewhere on your LAN is `http://<host-ip>:8471`) and switch the active model. Every face embedding keeps its model id and every face sample keeps its crop, so switching models does not lose your tagging.
+
+### Worker container
+
+By default one container does everything. With the `worker` profile, a second container from the same image (`python -m immascan_api.worker`, no ports) runs the heavy jobs, so a job that runs out of memory or crashes there never takes the web UI down. It is worth it on a Raspberry Pi with 4 GB or more, or when you tag many faces. Add two lines to `.env` and run `docker compose up -d`:
+
+```sh
+COMPOSE_PROFILES=worker
+IMMASCAN_DISPATCH=worker
+```
+
+- **Where jobs run.** Scans stay in the app container, which has the scanner (USB, `drivers` volume). Everything else runs in the worker: import, split and crop, photo processing and dust, faces, export, cleanup, place packs and map regions. The app keeps the job queue, the daily cleanup and the web UI. Both containers share `./data` and `./export`.
+- **Same user.** If you set `user:` for `immascan`, set the same for `worker`, or the worker cannot open the database.
+- **One host, local disk.** SQLite in WAL mode is safe for two processes on one machine's local disk, not on a network filesystem (NFS, SMB). Docker Desktop's file sharing on macOS and Windows has not been tested with two containers.
+- **One worker.** Run a single `worker` container; `IMMASCAN_WORKERS` sets how many jobs it runs at once (default 1).
+- **Health.** The worker touches `data/worker.heartbeat` every 10 s. When the heartbeat is older than a minute and jobs other than scans are waiting, the header says "worker not running", and Settings > Platform support shows it too. A job held by a container that stopped beating goes back to the queue. A job whose process was killed (out of memory) fails as `worker_crashed` and can be retried from Jobs.
+- **Updates.** Once the app has migrated the database to a newer version, an older worker finishes its running jobs and exits. `docker compose up -d` with the new image starts the matching one.
+- **Memory on a Pi.** These are starting points only, not set by default and not yet measured on a Pi: `mem_limit: 1g` on `immascan` and `mem_limit: 2g` on `worker`.
+
+To go back to one container: run `docker compose rm -sf worker`, remove the two `.env` lines, then run `docker compose up -d`.
+
+### Offline places and maps
+
+- **Place packs.** GeoNames packs for any country are downloaded under Settings > Places, when you start them. After that, place search works offline.
+- **Offline maps.** Regions are extracted from the Protomaps planet build under Settings > Maps, by country, a drawn area or coordinates.
+- **Labels.** Offline maps have no place labels yet.
 
 ## Platform support
 
@@ -70,27 +333,162 @@ Everything stays on your hardware and there is no telemetry. What does leave it:
 | eSCL network scan, by address | yes | yes | yes | yes |
 | eSCL network scan, mDNS discovery | planned (host network) | planned (host network) | no | no |
 | USB scan (free SANE backends) | yes (`/dev/bus/usb`) | yes | no | no |
-| Epson Scan 2 driver, from Epson's files (Settings, Scanner drivers) | yes (USB, Wi-Fi) | pending (built from Epson's source, USB only) | no | no |
+| Epson Scan 2 driver, from Epson's files (Settings > Scanner drivers) | yes (USB, Wi-Fi) | pending (built from Epson's source, USB only) | no | no |
 | Optional model runners | yes | yes (RAM permitting) | yes | yes |
 
-- Both images (amd64 and arm64) build with the weights stage and pass `scripts/smoke.py` (import, split, ready, folder export); the arm64 run was under qemu on an amd64 host, not on a Pi.
-- Verified on an Epson L3350: eSCL network scanning works up to 1200 dpi, as JPEG.
-- The free SANE backends do not support the Epson L3350 over USB (USB id 04b8:1407). Epson's own driver does: add the official Epson Scan 2 files under Settings, Scanner drivers and run `docker compose up -d` (details in `deploy/README.md`). Verified on an L3350 with 6.7.94.0 on amd64: 600 dpi full bed, uncompressed 8-bit TIFF (5100 × 7020) with the driver's JPEG transfer switched off, about 100 s over USB and 110 s over Wi-Fi. ImmaScan never ships Epson's files; only files on a checksum allowlist are accepted.
-- arm64 builds the driver from Epson's source in the `drivers` container (34 min under qemu on an amd64 host; no missing libraries, and it lists the L3350 over USB). A scan under qemu crashed inside the emulated USB transfer, so arm64 scanning still needs a check on a real Pi.
-- USB scanning is verified with that driver; the container needs `devices: ["/dev/bus/usb:/dev/bus/usb"]` and `group_add` for the USB device group (see `compose.yaml`).
-- The same matrix, plus what this install detects (architecture, SANE backends, USB bus, mDNS, scanners), is in the app under Settings, Platform support.
+- **Images.** Both images (amd64 and arm64) pass `scripts/smoke.py` (import, split, ready, folder export). The arm64 run was under qemu on an amd64 host, not on a Pi.
+- **eSCL.** Verified on an Epson L3350: network scanning works up to 1200 dpi, as JPEG.
+- **Epson L3350 over USB.** The free SANE backends do not support it (USB id 04b8:1407); Epson Scan 2 does. Verified with 6.7.94.0 on amd64: a 600 dpi full-bed scan gives an uncompressed 8-bit TIFF (5100 × 7020) in about 100 s over USB and 110 s over Wi-Fi.
+- **Epson Scan 2 on arm64.** The driver builds from Epson's source in the `drivers` container (34 min under qemu) and lists the L3350 over USB. A scan under qemu crashed inside the emulated USB transfer, so arm64 scanning still needs a check on a real Pi.
+- **In the app.** Settings > Platform support shows the same matrix, plus what your install detects.
 
-## Known limits in 1.0
+## Privacy and security
 
-- SMB, FTPS and Immich export have not been tested against real servers (folder and SFTP are covered by tests; folder by the container smoke test).
+**Local-first.** Everything stays on your hardware and there is no telemetry. The models in the image run on the CPU, locally.
+
+**What goes online, and when:**
+
+| What | When | Where |
+|---|---|---|
+| Map tiles | When a map is shown. On by default; switch off under Settings > Maps, ideally after downloading an offline region. | OpenFreeMap |
+| Place search | Only if you turn it on (off by default), and only when you press Enter or "Search online". Only the search text is sent, one request per second at most. | The Nominatim server you set |
+| Place packs | When you start a download | GeoNames |
+| Offline map regions | When you start a download | Protomaps builds |
+| InsightFace weights | Only in the optional runner, after you accept the licence | Hugging Face |
+| Image updates | When you or the updater pull | GHCR |
+| Exports | When you export | The targets you configured |
+
+The `drivers` container runs with no network at all; you download Epson's files yourself.
+
+**Security model.**
+
+- **Single user, LAN only, plain HTTP.** Set the password right after the first start.
+- **Encrypted secrets.** Export-target passwords and keys are encrypted at rest with `data/secret.key` and are never sent back to the browser.
+- **Address checks.** Scanner addresses must be on your local network. Export targets refuse loopback, link-local and cloud-metadata destinations.
+- **Hardened containers.** They run read-only, as a non-root user, with all capabilities dropped and `no-new-privileges`.
+
+**Face data.** Face recognition produces biometric data of identifiable people, often relatives who did not agree to it. For a private family archive on your own hardware, the household exemption applies (GDPR Art. 2(2)(c), KVKK Art. 28(1)(a)). If you run ImmaScan for others (a studio, an association), you are the controller and must get consent yourself. Erasure is built in:
+
+- Deleting a person removes their samples, crops and embeddings.
+- Settings has "Delete all face data".
+- Cleanup after export removes unnamed faces with their photo.
+- The export option "Leave out face regions and person names" keeps names out of the files.
+
+This describes the software and is not legal advice.
+
+## Updating
+
+Images are published to GHCR for amd64 and arm64. `:latest` is the release last promoted to `main`; see [`.env`](#env) for the other tags.
+
+### Install with the updater
+
+`deploy/immascan-update.sh` installs and updates. From a clone of the repo:
+
+```sh
+sudo mkdir -p /data/immascan && sudo chown "$USER" /data/immascan   # any dir works: set IMMASCAN_DIR for it
+cd /data/immascan && mkdir data export
+cp /path/to/immascan/deploy/immascan-update.sh .
+cat > compose.override.yaml <<'YAML'
+services:
+  immascan:
+    user: "1000:1000"   # your uid:gid, so ./data and ./export need no chown
+YAML
+echo IMMASCAN_TAG=latest > .env
+./immascan-update.sh        # pulls the image and writes compose.yaml
+docker compose up -d        # first install only: nothing was running, so start it yourself
+```
+
+### What the updater does
+
+`immascan-update.sh [--no-start]` runs these steps:
+
+1. `docker compose pull`
+2. Copy `/app/deploy/compose.yaml` out of the image it just pulled.
+3. Check it with `docker compose config` together with your override.
+4. Keep the old one as `compose.yaml.prev` and move the new one into place.
+5. `docker compose up -d`
+
+If any step fails, it exits non-zero and the current `compose.yaml` stays. If no ImmaScan container is running because you stopped it on purpose, files and images are still updated but nothing is started.
+
+Things it does not do:
+
+- **Prune old images.** Run `docker image prune -f` now and then.
+- **Update itself.** The script is a copy and does not change with the image; copy it again from the repo when you upgrade.
+
+**Rolling back.** Run `mv compose.yaml.prev compose.yaml`, set `IMMASCAN_TAG` to the old version, then run `docker compose up -d`.
+
+### Daily updates
+
+Run the updater daily as a systemd **user** timer. The unit assumes `/data/immascan`; for another directory, edit `ExecStart` and add `Environment=IMMASCAN_DIR=...`.
+
+```sh
+mkdir -p ~/.config/systemd/user && cp /path/to/immascan/deploy/systemd/immascan-update.* ~/.config/systemd/user/
+loginctl enable-linger "$USER"      # runs without a login session
+systemctl --user daemon-reload && systemctl --user enable --now immascan-update.timer
+journalctl --user -u immascan-update    # what it did
+```
+
+To stop updates: `systemctl --user disable --now immascan-update.timer`. `docker compose stop` stops ImmaScan itself; the updater then still updates files and images but does not start it.
+
+## Troubleshooting
+
+- **"Scanner not found".** A USB scanner plugged into another port gets a new device name. In Settings > Scanners, press "Find it again" or pick its device from the list.
+- **No USB scanner detected.**
+  - Check Settings > Platform support: the USB bus must be visible.
+  - The container needs `devices: ["/dev/bus/usb:/dev/bus/usb"]` and a `group_add` with the gid that owns `/dev/bus/usb/*/*` (see [USB scanners](#usb-scanners-sane)).
+  - Docker Desktop cannot pass USB through.
+  - The free SANE backends do not support every scanner; some Epson models need [Epson Scan 2](#epson-scan-2).
+- **"Self-signed certificate" prompt.** This is normal for network scanners. Choose "Trust and add" to trust the certificate for that scanner only.
+- **Epson driver uploaded, scanner missing.**
+  - Run `docker compose up -d` so the `drivers` service prepares it; the app needs no restart.
+  - Settings > Scanner drivers shows whether the driver is prepared and, if preparation failed, the end of its log and "Retry preparation".
+  - A Wi-Fi scanner also needs its IP address on that page.
+- **Prints merged or missed.** Fix the boxes in Split, or rescan with a dark sheet and gaps.
+- **Photo upside down.** Rotate it in Review. The automatic guess comes from the faces found and an orientation model, and both can be wrong.
+- **Export failed.** Jobs and the Export progress list show the reason (target unreachable, wrong password, folder not writable, ...). Fix it and press "Retry failed".
+- **"Cannot write to the target folder."** `./export` must be writable by the container user (uid 10001, or the `user:` in `compose.override.yaml`). If Docker created it as root, run `sudo chown 10001:10001 export`.
+- **"Worker not running".** See [Worker container](#worker-container). Check `docker compose ps` and that `worker` has the same `user:` as `immascan`.
+
+## Known limits
+
+- SMB, FTPS and Immich export have not been tested against real servers. Folder and SFTP are covered by tests.
 - Lossless master files sent with an export carry no metadata yet.
-- The arm64 image was run under qemu only, never on a Raspberry Pi: Pi speed and memory are unmeasured.
-- Orientation is a vote of detected faces; photos without faces are marked "orientation unsure".
+- The arm64 image has run under qemu only, never on a Raspberry Pi, so Pi speed and memory are unmeasured.
+- Orientation can be unsure on photos without clear faces; those are marked "orientation unsure".
+- Scanners are added by address; mDNS discovery is planned.
+
+## Development
+
+- **Dev server.** `docker compose -f compose.dev.yaml up -d --build` builds the images from your working tree and runs them as project `immascan-dev` on port 8480, with data under `${IMMASCAN_DEV_DIR:-/data/immascan-dev}` and the model runner included. See the header of that file. `deploy/compose.yaml` is production and is never edited for development.
+- **Stack.** Python with uv (FastAPI, SQLAlchemy, SQLite WAL, pyvips, OpenCV, onnxruntime) and a Next.js static export built with Bun. The components are `apps/api`, `apps/web` and `apps/model-runner`; each has its own `CLAUDE.md`.
+- **Gate.** The checks every change must pass are listed in [`CLAUDE.md`](CLAUDE.md) under Workflow: ruff, mypy, pytest, the web lint, typecheck and tests, the fixture check and the leak scan.
+- **End-to-end tests.** In `apps/web`, run `bun run build && bun run e2e` (Playwright with axe). They need uv, Chrome and exiftool; see `apps/web/CLAUDE.md`.
+- **Smoke test.** `scripts/smoke.py IMAGE [platform]` drives a built image through import, split and export.
+- **Model weights.** `scripts/dev_models.sh` fetches the pinned weights for local runs.
+- **Decisions.** Recorded in [`docs/DECISIONS.md`](docs/DECISIONS.md); the roadmap is in [`BACKLOG.md`](BACKLOG.md), and releases are listed in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md); contributions need a sign-off and agree to its CLA. Development: a local server built from your working tree is `docker compose -f compose.dev.yaml up -d --build` (port 8480, data under `/data/immascan-dev`, see the header of that file); the gate is in `CLAUDE.md`; end-to-end tests (Playwright, axe) are `bun run build && bun run e2e` in `apps/web` (needs uv, Chrome and exiftool, see `apps/web/CLAUDE.md`); `scripts/smoke.py IMAGE [platform]` drives a built image through import, split and export.
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the rules:
+
+- **Agreement.** By contributing you agree to its contributor licence agreement.
+- **Sign-off.** Every commit needs a `Signed-off-by` line (`git commit -s`).
+- **Commits.** Use Conventional Commits, and run the gate before opening a pull request.
+- **Test images.** They must be synthetic or public domain, with a source line in `SOURCES.md`. Never commit real personal photos.
 
 ## Licence
 
-Source-available, PolyForm Noncommercial 1.0.0 (non-commercial use only). See [LICENSE.md](LICENSE.md).
+ImmaScan is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md): non-commercial use only. It is not open source.
+
+### Third-party models
+
+| Model | Job | Licence | Where |
+|---|---|---|---|
+| YuNet | face detection, orientation vote | MIT | in the image ([licence and source](apps/api/src/immascan_api/weights/SOURCES.md)) |
+| SFace | face recognition | Apache-2.0 | in the image (fetched at build, sha256-pinned) |
+| MI-GAN | filling larger dust and scratch defects | MIT (weights); trained on Places2, whose terms are research-oriented | in the image (fetched at build, sha256-pinned) |
+| DINOv2 ViT-S/14 with registers (8-bit ONNX) | near-duplicate detection | Apache-2.0 | in the image (fetched at build, sha256-pinned) |
+| orientation-v1 (our own) | orientation of photos without clear faces | PolyForm Noncommercial 1.0.0; start weights BSD-3-Clause (torchvision); trained on CC BY 2.0 Open Images photos, each author credited in the `images.csv.gz` asset of the [`orientation-v1` release](https://github.com/birkanozer/immascan/releases/tag/orientation-v1) | fetched at build from that release ([model card](models/orientation/MODEL_CARD.md)) |
+| InsightFace buffalo_l | optional, more accurate recognition | non-commercial | optional model runner only: you read the licence and the runner downloads the weights |
+
+Licence texts ship next to the weights in the image. No model weights are downloaded at run time unless you start the optional runner. Exiftool and SANE (`scanimage`) are used as separate programs, never linked.

@@ -37,5 +37,6 @@
 - iCloud export (experimental, unofficial pyicloud upload).
 - Other scanner brands: test matrix and brand notes.
 - Reverse-proxy / internet exposure example with TLS (then revisit unauthenticated first-run setup).
+- Import photos scanned elsewhere or photographed with a phone and run them through the same workflow (split/crop, deskew, orientation, restoration, metadata, faces, export). Phone shots need perspective (keystone) correction of the print's four corners, glare/reflection handling and EXIF-orientation/HEIC input; flat scans from other scanners already import as files today - check what is missing (multi-page TIFF/PDF, very large files, keeping original EXIF dates as a date hint).
 
 ## Debate
