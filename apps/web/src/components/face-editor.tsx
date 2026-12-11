@@ -119,9 +119,11 @@ export function FaceEditor({
     e.stopPropagation(); // the Review screen's arrow keys browse photos
   }
 
-  const nameOf = (f: Face) => people.data?.find((p) => p.id === f.person_id)?.name;
+  const nameOf = (f: Face) => people.data?.find((p) => p.id === (f.person_id ?? f.auto_person_id))?.name;
+  const isAuto = (f: Face) => !f.person_id && !!f.auto_person_id;
   const label = (f: Face, i: number) => {
     const name = nameOf(f);
+    if (name && isAuto(f)) return t('faceAuto', {n: i + 1, name});
     return name ? t('faceNamed', {n: i + 1, name}) : t('faceUnnamed', {n: i + 1});
   };
 
@@ -186,7 +188,7 @@ export function FaceEditor({
                       drag.current = {id: f.id, start: point(e), box: f.box};
                     }}
                   >
-                    <rect className={f.person_id ? 'face-box named' : 'face-box'} x={b.x} y={b.y} width={b.w} height={b.h} />
+                    <rect className={f.person_id ? 'face-box named' : isAuto(f) ? 'face-box auto' : 'face-box'} x={b.x} y={b.y} width={b.w} height={b.h} />
                   </g>
                 );
               })}
@@ -199,6 +201,7 @@ export function FaceEditor({
                 <span key={f.id} className="face-tag" style={{left: `${b.x * 100}%`, top: `${(b.y + b.h) * 100}%`}} aria-hidden="true">
                   {name ?? i + 1}
                   {f.confirmed && f.person_id ? ' ✓' : ''}
+                  {name && isAuto(f) ? ` · ${t('auto')}` : ''}
                 </span>
               );
             })}

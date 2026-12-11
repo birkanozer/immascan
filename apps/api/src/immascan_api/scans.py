@@ -9,13 +9,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import escl, sane
+from immascan_api import escl, photo_meta, sane
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, new_id
 from immascan_api.imaging import open_image
 from immascan_api.jobs import HANDLERS, JobError, JobLost, JobOut, owns
-from immascan_api.models import Job, JobStatus, Scan, Scanner, Setting
+from immascan_api.models import Album, Job, JobStatus, Scan, Scanner, Setting
 from immascan_api.scanners import get_scanner, http_error, options_for
 
 PREVIEW_SIDE = 1600  # long side in px, at most ~100 dpi when the scan's dpi is known
@@ -46,6 +46,7 @@ class ScanRequest(BaseModel):
     dpi: int
     mode: Literal["color", "gray", "lineart"]
     auto_colour: bool | None = None  # this scan's choice; None follows the setting
+    album_id: str | None = None  # None or "default": the Default album
 
 
 def save_scan(
@@ -58,6 +59,7 @@ def save_scan(
     original_name: str | None = None,
     scan_id: str | None = None,
     auto_colour: bool | None = None,
+    album_id: str | None = None,
     job: dict[str, Any] | None = None,
 ) -> Scan:
     """Record the image at `path` (inside `data`) as a new scan. Only the header is read.
@@ -75,6 +77,8 @@ def save_scan(
         height=height,
         bit_depth=depth,
         auto_colour=auto_colour,
+        # an album deleted since the request leaves the scan in Default, not a failed insert
+        album_id=album_id if album_id and db.get(Album, album_id) else None,
     )
     if scan_id:
         scan.id = scan_id
@@ -186,6 +190,7 @@ def scan_job(payload: dict[str, Any]) -> None:
                     dpi=dpi,
                     scan_id=scan_id,
                     auto_colour=payload.get("auto_colour"),
+                    album_id=payload.get("album_id"),
                     job=payload,
                 )
             except JobError as e:  # not a usable image, or a lost job: nothing to keep
@@ -207,7 +212,8 @@ def start_scan(body: ScanRequest, db: Db) -> JobOut:
         raise http_error(e) from e
     if body.dpi not in opts["resolutions"] or body.mode not in opts["modes"]:
         raise HTTPException(422, "invalid_scan_options")
-    job = Job(kind="scan", payload=body.model_dump() | {"scan_id": new_id()})
+    album_id = photo_meta.album_ref(db, body.album_id)
+    job = Job(kind="scan", payload=body.model_dump() | {"scan_id": new_id(), "album_id": album_id})
     db.add(job)
     db.commit()
     return JobOut.model_validate(job)

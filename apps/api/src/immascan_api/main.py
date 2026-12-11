@@ -13,6 +13,7 @@ from starlette.exceptions import HTTPException
 from starlette.staticfiles import StaticFiles
 
 from immascan_api import (
+    albums,
     auth,
     cleanup,
     drivers,
@@ -115,6 +116,7 @@ def create_app() -> FastAPI:
     app.include_router(support.router)
     app.include_router(split.router)
     app.include_router(photos.router)
+    app.include_router(albums.router)
     app.include_router(restore.router)
     app.include_router(restore.settings_router)
     app.include_router(scans.settings_router)

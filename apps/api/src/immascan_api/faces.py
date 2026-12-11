@@ -26,6 +26,7 @@ from immascan_api.models import (
     FaceEmbedding,
     FaceSample,
     Job,
+    JobStatus,
     Model,
     Person,
     Photo,
@@ -290,6 +291,160 @@ def store_embedding(db: Session, sample_id: str, crop: np.ndarray[Any, Any]) -> 
     db.merge(FaceEmbedding(sample_id=sample_id, model_id=model_id, vector=vec.tobytes()))
 
 
+def rank(
+    query: np.ndarray[Any, Any], samples: list[tuple[str, np.ndarray[Any, Any]]], threshold: float
+) -> list[tuple[str, float]]:
+    """People by their best-matching sample, best first, above `threshold` (cosine of unit
+    vectors). One person with many unlike samples is normal: only the best one counts."""
+    best: dict[str, float] = {}
+    if samples:
+        scores = np.stack([v for _, v in samples]) @ query
+        for (person, _), score in zip(samples, scores.tolist(), strict=True):
+            if score >= threshold and score > best.get(person, -1.0):
+                best[person] = score
+    return sorted(best.items(), key=lambda kv: -kv[1])
+
+
+def matches(db: Session, sample_id: str, model_id: str) -> list[tuple[str, float]]:
+    """People whose named samples look like this sample, best first (`rank`). Only samples the
+    user named count: an automatic tag sits on the box (`auto_person_id`), never on a sample."""
+    own = db.get(FaceEmbedding, (sample_id, model_id))
+    if own is None:  # not embedded yet (model down): nothing to compare
+        return []
+    rows = db.execute(
+        select(FaceSample.person_id, FaceEmbedding.vector)
+        .join(FaceEmbedding, FaceEmbedding.sample_id == FaceSample.id)
+        .where(
+            FaceEmbedding.model_id == model_id,
+            FaceSample.person_id.is_not(None),
+            FaceSample.id != sample_id,
+        )
+    )
+    # shortcut: brute force over every named sample, thousands is trivial, upgrade past ~100k
+    query = np.frombuffer(own.vector, np.float32)
+    named = [(p, np.frombuffer(v, np.float32)) for p, v in rows if p]
+    named = [(p, v) for p, v in named if v.shape == query.shape]  # a stale other-size vector
+    return rank(query, named, threshold(db, model_id))
+
+
+def auto_tag_setting(db: Session) -> tuple[bool, float]:
+    """(on, margin above the embedder's threshold); default on at the "likely" bar. A margin,
+    not a cosine, so a saved choice keeps its meaning after an embedder switch."""
+    row = db.get(Setting, "auto_tag")
+    value = row.value if row is not None and isinstance(row.value, dict) else {}
+    try:
+        return bool(value.get("enabled", True)), float(value.get("margin", LIKELY_MARGIN))
+    except TypeError, ValueError:
+        return True, LIKELY_MARGIN
+
+
+def auto_tag(db: Session, photo_id: str, new: list[PhotoFace]) -> None:
+    """Tag each of the photo's `new` faces with its best match at or above the bar, as an
+    unconfirmed guess (`auto_person_id`). A person gets at most one face per photo: the best
+    score wins, and people already named or guessed on the photo are skipped. Flushes only."""
+    enabled, margin = auto_tag_setting(db)
+    if not enabled or not new:
+        return
+    model_id = active_model(db)
+    bar = threshold(db, model_id) + margin
+    boxes = list(db.scalars(select(PhotoFace).where(PhotoFace.photo_id == photo_id)))
+    named = select(FaceSample.person_id).where(FaceSample.id.in_([f.sample_id for f in boxes]))
+    taken = {p for p in db.scalars(named) if p} | {f.auto_person_id for f in boxes}
+    best = []
+    for face in new:
+        found = matches(db, face.sample_id, model_id)
+        if found and found[0][1] >= bar and found[0][0] not in (face.rejected or []):
+            best.append((found[0][1], face, found[0][0]))
+    for _, face, person in sorted(best, key=lambda t: -t[0]):
+        if person not in taken:
+            face.auto_person_id = person
+            taken.add(person)
+    db.flush()
+
+
+UNFINISHED = ("processing", "review", "ready")  # exported photos are never tagged afterwards
+
+
+def tag_person(db: Session, person_id: str) -> int:
+    """The person gained a named sample: guess them (`auto_person_id`) on still-unnamed, unguessed
+    faces of unfinished photos whose best match among all named samples is this person, at or
+    above the bar, unless the user rejected them for that face. One face per photo (the best),
+    none on a photo where the person is already named or guessed. Stored vectors only (no
+    embedder call), one matrix product. Commits; returns how many faces were tagged."""
+    enabled, margin = auto_tag_setting(db)
+    if not enabled or db.get(Person, person_id) is None:
+        return 0
+    model_id = active_model(db)
+    bar = threshold(db, model_id) + margin
+    every = db.execute(
+        select(FaceSample.person_id, FaceEmbedding.vector)
+        .join(FaceEmbedding, FaceEmbedding.sample_id == FaceSample.id)
+        .where(FaceEmbedding.model_id == model_id, FaceSample.person_id.is_not(None))
+    ).all()
+    own = [v for p, v in every if p == person_id]
+    if not own:
+        return 0
+    size = len(own[0])
+    named = [(p, v) for p, v in every if len(v) == size]  # a stale other-size vector
+    rows = db.execute(
+        select(PhotoFace, FaceEmbedding.vector)
+        .join(FaceSample, FaceSample.id == PhotoFace.sample_id)
+        .join(FaceEmbedding, FaceEmbedding.sample_id == FaceSample.id)
+        .join(Photo, Photo.id == PhotoFace.photo_id)
+        .where(
+            FaceEmbedding.model_id == model_id,
+            FaceSample.person_id.is_(None),
+            PhotoFace.auto_person_id.is_(None),
+            Photo.status.in_(UNFINISHED),
+        )
+    ).all()
+    faces_ = [(f, v) for f, v in rows if len(v) == size and person_id not in (f.rejected or [])]
+    if not faces_:
+        return 0
+    # shortcut: one dense (faces x named samples) product, fine for tens of thousands of each;
+    # upgrade to chunks if an install holds far more
+    query = np.stack([np.frombuffer(v, np.float32) for _, v in faces_])
+    scores = query @ np.stack([np.frombuffer(v, np.float32) for _, v in named]).T
+    winner, top = scores.argmax(axis=1), scores.max(axis=1)
+    on_photo = select(PhotoFace.photo_id).join(FaceSample, FaceSample.id == PhotoFace.sample_id)
+    taken = set(db.scalars(on_photo.where(FaceSample.person_id == person_id)))
+    taken |= set(
+        db.scalars(select(PhotoFace.photo_id).where(PhotoFace.auto_person_id == person_id))
+    )
+    best: dict[str, tuple[float, PhotoFace]] = {}
+    for (face, _), w, score in zip(faces_, winner.tolist(), top.tolist(), strict=True):
+        if named[w][0] != person_id or score < bar or face.photo_id in taken:
+            continue
+        if score > best.get(face.photo_id, (-1.0, face))[0]:
+            best[face.photo_id] = (score, face)
+    for _, face in best.values():
+        face.auto_person_id = person_id
+    db.commit()
+    return len(best)
+
+
+def enqueue_tag_person(db: Session, person_id: str) -> None:
+    """Queue `tag_person` unless one for this person is already waiting (ids only in payloads)."""
+    waiting = select(Job.id).where(
+        Job.kind == "auto_tag_person",
+        Job.status == JobStatus.QUEUED,
+        Job.payload["person_id"].as_string() == person_id,
+    )
+    if db.scalar(waiting) is None:
+        db.add(Job(kind="auto_tag_person", payload={"person_id": person_id}))
+
+
+def auto_tag_person(payload: dict[str, Any]) -> None:
+    """Job: `tag_person`."""
+    data = Settings.from_env().data
+    engine = make_engine(data / "immascan.db")
+    try:
+        with Session(engine) as s:
+            tag_person(s, str(payload["person_id"]))
+    finally:
+        engine.dispose()
+
+
 # --- rows -------------------------------------------------------------------------------------
 
 
@@ -351,6 +506,7 @@ def detect_photo(db: Session, data: Path, photo: Photo, rows: Rows = imaging.yun
     Returns how many were added."""
     stored = [f.box for f in db.scalars(select(PhotoFace).where(PhotoFace.photo_id == photo.id))]
     added = 0
+    unnamed: list[PhotoFace] = []
     for box, crop in detect(oriented(data, photo), rows):
         if any(box_iou(box, s) >= SAME_FACE_IOU for s in stored):
             continue
@@ -358,8 +514,9 @@ def detect_photo(db: Session, data: Path, photo: Photo, rows: Rows = imaging.yun
             db.add(PhotoFace(photo_id=photo.id, box=box, sample_id=known.id, confirmed=True))
             db.flush()
         else:
-            add_face(db, data, photo, box, crop, confirmed=False)
+            unnamed.append(add_face(db, data, photo, box, crop, confirmed=False))
         added += 1
+    auto_tag(db, photo.id, unnamed)
     db.commit()
     return added
 
@@ -448,7 +605,11 @@ def photo_faces(payload: dict[str, Any]) -> None:
         engine.dispose()
 
 
-jobs.HANDLERS |= {"photo_faces": photo_faces, "re_embed": re_embed}
+jobs.HANDLERS |= {
+    "photo_faces": photo_faces,
+    "re_embed": re_embed,
+    "auto_tag_person": auto_tag_person,
+}
 
 # --- API --------------------------------------------------------------------------------------
 
@@ -462,12 +623,13 @@ class FaceOut(BaseModel):
     person_id: str | None
     stage: str
     confirmed: bool
+    auto_person_id: str | None  # an automatic guess, shown as "auto" until confirmed or changed
 
 
 def _out(face: PhotoFace, sample: FaceSample) -> FaceOut:
     return FaceOut(
         id=face.id, box=Box(**face.box), sample_id=sample.id, person_id=sample.person_id,
-        stage=sample.stage, confirmed=face.confirmed,
+        stage=sample.stage, confirmed=face.confirmed, auto_person_id=face.auto_person_id,
     )  # fmt: skip
 
 
@@ -540,6 +702,10 @@ def patch_face(face_id: str, body: FacePatch, db: Db) -> FaceOut:
         db.query(FaceEmbedding).filter_by(sample_id=sample.id).delete()
         store_embedding(db, sample.id, crop)
         face.confirmed = True
+    if "person_id" in body.model_fields_set and body.person_id is None and face.auto_person_id:
+        face.rejected = [*(face.rejected or []), face.auto_person_id]  # "Not this person"
+    if "person_id" in body.model_fields_set or body.confirmed is not None:
+        face.auto_person_id = None  # the user decided: confirming is setting that person
     if "person_id" in body.model_fields_set:
         if body.person_id is None:
             sample.person_id, face.confirmed = None, False
@@ -550,6 +716,7 @@ def patch_face(face_id: str, body: FacePatch, db: Db) -> FaceOut:
                 raise HTTPException(404, "person_not_found")
             changed = sample.person_id != person.id
             sample.person_id, face.confirmed = person.id, True
+            enqueue_tag_person(db, person.id)  # a new sample: look for them on other photos
             if body.stage is None and changed:  # a new name means a new age; the user may edit
                 photo = _photo(db, face.photo_id)
                 sample.stage = stage_for(person.birth_year, photo_year(photo), stage_thresholds(db))

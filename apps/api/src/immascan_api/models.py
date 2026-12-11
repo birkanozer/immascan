@@ -12,6 +12,7 @@ from sqlalchemy import (
     LargeBinary,
     String,
     Text,
+    false,
     true,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -90,6 +91,34 @@ class Scanner(Base):
     created_at: Mapped[str] = mapped_column(String, default=now)
 
 
+class Album(Base):
+    """A user album (m14). The built-in Default album has no row: `album_id IS NULL`."""
+
+    __tablename__ = "albums"
+    __table_args__ = (
+        CheckConstraint(
+            "date_kind IN ('exact', 'month', 'year', 'season', 'decade', 'range', 'none')",
+            name="albums_date_kind",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String)
+    presets: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    # bulk date and place: they fill empty photo fields only
+    date_kind: Mapped[str] = mapped_column(String, default="none")
+    date_from: Mapped[str | None] = mapped_column(String, default=None)
+    date_to: Mapped[str | None] = mapped_column(String, default=None)
+    date_text: Mapped[str | None] = mapped_column(String, default=None)
+    place_name: Mapped[str | None] = mapped_column(String, default=None)
+    lat: Mapped[float | None] = mapped_column(Float, default=None)
+    lon: Mapped[float | None] = mapped_column(Float, default=None)
+    place_id: Mapped[str | None] = mapped_column(
+        ForeignKey("places.id", ondelete="SET NULL"), default=None
+    )
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
 class Scan(Base):
     __tablename__ = "scans"
     __table_args__ = (
@@ -109,6 +138,9 @@ class Scan(Base):
     status: Mapped[str] = mapped_column(String, default="new")
     # per-scan override of the setting `auto_colour` (None: follow the setting)
     auto_colour: Mapped[bool | None] = mapped_column(Boolean, default=None)
+    album_id: Mapped[str | None] = mapped_column(
+        ForeignKey("albums.id", ondelete="SET NULL"), default=None
+    )
     created_at: Mapped[str] = mapped_column(String, default=now)
 
 
@@ -141,6 +173,7 @@ class Photo(Base):
         Index("photos_scan_id", "scan_id"),
         Index("photos_place_id", "place_id"),
         Index("photos_status", "status"),
+        Index("photos_album_id", "album_id"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
@@ -173,6 +206,12 @@ class Photo(Base):
         ForeignKey("places.id", ondelete="SET NULL"), default=None
     )
     description: Mapped[str | None] = mapped_column(Text, default=None)
+    album_id: Mapped[str | None] = mapped_column(  # None: the built-in Default album
+        ForeignKey("albums.id", ondelete="SET NULL"), default=None
+    )
+    # the date / place value came from the album's bulk values (swapped when the album changes)
+    date_from_album: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    place_from_album: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     status: Mapped[str] = mapped_column(String, default="processing")
     exported_at: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[str] = mapped_column(String, default=now)
@@ -235,6 +274,12 @@ class PhotoFace(Base):
     box: Mapped[dict[str, Any]] = mapped_column(JSON)  # normalised x, y, w, h
     sample_id: Mapped[str] = mapped_column(ForeignKey("face_samples.id", ondelete="CASCADE"))
     confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    # an automatic, unconfirmed tag (m14): kept off the sample so it is never a recognition sample
+    auto_person_id: Mapped[str | None] = mapped_column(
+        ForeignKey("people.id", ondelete="SET NULL"), default=None
+    )
+    # people the user said this face is not ("Not this person"): never guessed for it again
+    rejected: Mapped[list[str] | None] = mapped_column(JSON, default=None)
 
 
 class ExportTarget(Base):

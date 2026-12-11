@@ -21,6 +21,7 @@ from immascan_api.db import Db, make_engine, new_id
 from immascan_api.imaging import HEAD, MAGIC, open_image
 from immascan_api.jobs import HANDLERS, JobError, JobLost, JobOut
 from immascan_api.models import Job
+from immascan_api.photo_meta import album_ref
 from immascan_api.scans import ingest
 
 router = APIRouter(prefix="/api/imports", tags=["imports"], dependencies=[Depends(require_session)])
@@ -162,6 +163,7 @@ def import_job(payload: dict[str, Any]) -> None:
                     original_name=payload["name"] or None,
                     scan_id=payload["scan_id"],
                     auto_colour=payload.get("auto_colour"),
+                    album_id=payload.get("album_id"),
                     job=payload,
                 )
             except JobLost:  # the file is the input of the run that owns the job now
@@ -187,7 +189,11 @@ class ImportOut(BaseModel):
 
 
 def queue(
-    db: Session, folder: Path, uploads: list[Upload], auto_colour: bool | None = None
+    db: Session,
+    folder: Path,
+    uploads: list[Upload],
+    auto_colour: bool | None = None,
+    album_id: str | None = None,
 ) -> ImportOut:
     items = []
     for up in uploads:
@@ -205,6 +211,7 @@ def queue(
                 "name": name or "",
                 "scan_id": up.id,
                 "auto_colour": auto_colour,
+                "album_id": album_id,
             },
         )
         try:
@@ -218,11 +225,14 @@ def queue(
 
 
 @router.post("", status_code=202)
-async def create_import(request: Request, db: Db, auto_colour: bool | None = None) -> ImportOut:
+async def create_import(
+    request: Request, db: Db, auto_colour: bool | None = None, album_id: str | None = None
+) -> ImportOut:
+    album = album_ref(db, album_id)  # before the upload is read
     settings = Settings.from_env()
     folder = settings.data / "scans"
     folder.mkdir(parents=True, exist_ok=True)
     uploads = await receive(request, folder, settings.max_upload_mb * 1024 * 1024)
     if not uploads:
         raise HTTPException(422, "no_files")
-    return await run_in_threadpool(queue, db, folder, uploads, auto_colour)
+    return await run_in_threadpool(queue, db, folder, uploads, auto_colour, album)

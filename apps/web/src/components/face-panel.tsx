@@ -30,7 +30,7 @@ export function FacePanel({faces, people, selected, onSelect, label, error, draw
   const suggestions = useQuery({
     queryKey: ['suggestions', face?.id, face?.sample_id],
     queryFn: () => api<Suggestion[]>(`/faces/${face!.id}/suggestions`),
-    enabled: !!face && !face.person_id, // a drawn or moved box has no name either
+    enabled: !!face && !face.person_id && !face.auto_person_id, // a drawn or moved box has no name either; a guess shows instead
   });
   // A closed select fires `change` for every arrow press, so a keyboard user would store the first
   // person passed on the way: with the keyboard the choice is saved on Enter or blur only.
@@ -76,6 +76,17 @@ export function FacePanel({faces, people, selected, onSelect, label, error, draw
       )}
       {face && (
         <div className="face-detail">
+          {!face.person_id && face.auto_person_id && (
+            <p className="chip" role="status">
+              {t('autoTagged', {name: nameOf(face.auto_person_id)})}{' '}
+              <button type="button" className="btn primary" onClick={() => patch({person_id: face.auto_person_id})}>
+                {t('confirmAuto')}
+              </button>{' '}
+              <button type="button" className="btn" onClick={() => patch({person_id: null})}>
+                {t('rejectAuto')}
+              </button>
+            </p>
+          )}
           {shown.length > 0 && (
             <>
               <h3>{t('suggestions')}</h3>

@@ -5,6 +5,7 @@ import {useState} from 'react';
 import {ColourSelect} from '@/components/colour-select';
 import {JobLine} from '@/components/job-line';
 import {Link} from '@/i18n/navigation';
+import type {Album} from '@/lib/albums';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {
@@ -22,22 +23,31 @@ import {
   startScanner,
 } from '@/lib/scan';
 
-/** Scan with one of the scanners added in Settings. Dpi, mode and colour start from its presets
- * and can be changed for this scan. `onScanned` gets a scan job this panel saw finish. */
-export function ScannerPanel({onScanned}: {onScanned?: (job: Job) => void}) {
+type Choices = {album: string; scanner: string; dpi?: number; mode: string; colour: ColourChoice | null};
+
+/** Scan with one of the scanners added in Settings into `album`. Scanner, dpi, mode and colour
+ * start from the album's presets, then the scanner's, and can be changed for this scan (a
+ * change of album starts over). `onScanned` gets a scan job this panel saw finish. */
+export function ScannerPanel({album, onScanned}: {album: Album; onScanned?: (job: Job) => void}) {
   const t = useTranslations();
   const scanners = useQuery({queryKey: ['scanners'], queryFn: () => api<Scanner[]>('/scanners')});
-  const [picked, setPicked] = useState('');
-  const [dpiChoice, setDpi] = useState<number>();
-  const [modeChoice, setMode] = useState('');
-  const [colourPick, setColour] = useState<ColourChoice | null>(null);
+  const fresh: Choices = {album: album.id, scanner: '', mode: '', colour: null};
+  const [stored, setChoices] = useState<Choices>(fresh);
+  const choices = stored.album === album.id ? stored : fresh; // made for another album: start over
+  const {scanner: picked, dpi: dpiChoice, mode: modeChoice, colour: colourPick} = choices;
+  const choose = (change: Partial<Choices>) => setChoices({...choices, ...change});
+  const setDpi = (dpi: number) => choose({dpi});
+  const setMode = (mode: string) => choose({mode});
+  const setColour = (colour: ColourChoice) => choose({colour});
   const [jobs, setJobs] = useState<string[]>([]);
   const list = scanners.data ?? [];
   const last = typeof window === 'undefined' ? null : localStorage.getItem(LAST_SCANNER);
+  const ap = album.presets;
   const id = startScanner(
     list.map((s) => s.id),
     picked,
     last,
+    ap.scanner_id,
   );
   const scanner = list.find((s) => s.id === id);
   const options = useQuery({
@@ -47,20 +57,18 @@ export function ScannerPanel({onScanned}: {onScanned?: (job: Job) => void}) {
   });
   const opts = options.data;
   const presets = scanner?.presets;
-  // a choice made for another scanner (or not offered) falls back to this scanner's preset
-  const dpi = opts && dpiChoice && opts.resolutions.includes(dpiChoice) ? dpiChoice : opts && startDpi(opts.resolutions, presets?.dpi ?? null);
-  const mode = opts && opts.modes.includes(modeChoice) ? modeChoice : opts && startMode(opts.modes, presets?.mode ?? null);
-  const colour = colourPick ?? colourChoice(presets?.auto_colour ?? null);
+  // a choice made for another scanner (or not offered) falls back to the album's, then this
+  // scanner's preset
+  const dpi = opts && dpiChoice && opts.resolutions.includes(dpiChoice) ? dpiChoice : opts && startDpi(opts.resolutions, ap.dpi, presets?.dpi ?? null);
+  const mode = opts && opts.modes.includes(modeChoice) ? modeChoice : opts && startMode(opts.modes, ap.mode, presets?.mode ?? null);
+  const colour = colourPick ?? colourChoice(ap.auto_colour ?? presets?.auto_colour ?? null);
   const scan = useMutation({
-    mutationFn: () => api<Job>('/scans', 'POST', {scanner_id: id, dpi, mode, auto_colour: colourValue(colour)}),
+    mutationFn: () => api<Job>('/scans', 'POST', {scanner_id: id, dpi, mode, auto_colour: colourValue(colour), album_id: album.id}),
     onSuccess: (job) => setJobs((j) => [job.id, ...j]),
   });
   const error = scanners.error ?? options.error ?? scan.error;
   const pick = (next: string) => {
-    setPicked(next);
-    setDpi(undefined);
-    setMode('');
-    setColour(null);
+    setChoices({...fresh, scanner: next});
     localStorage.setItem(LAST_SCANNER, next);
   };
 

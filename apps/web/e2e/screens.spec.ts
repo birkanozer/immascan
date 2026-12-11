@@ -36,7 +36,7 @@ test('every screen passes axe, light and dark', async ({page}) => {
   await expect(page.getByLabel('West (longitude)')).toHaveValue(/5\.86/);
   await expect(page.getByRole('textbox', {name: 'Name', exact: true})).toHaveValue('Germany');
 
-  const screens = [split, '/en/scan/', '/en/review/', '/en/people/', '/en/export/', '/en/jobs/', '/en/settings/', '/en/settings/scanners/', '/en/settings/maps/', '/en/settings/places/', '/en/settings/platform/'];
+  const screens = [split, '/en/scan/', '/en/review/', '/en/people/', '/en/export/', '/en/jobs/', '/en/settings/', '/en/settings/scanners/', '/en/settings/maps/', '/en/settings/places/', '/en/settings/platform/', '/en/albums/', '/en/gallery/'];
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({colorScheme: scheme});
     for (const url of screens) {

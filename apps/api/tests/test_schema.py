@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 TABLES = {
     "settings", "jobs", "scanners", "scans", "photos", "places", "people", "face_samples",
     "face_embeddings", "photo_faces", "export_targets", "exports", "export_hashes", "geo_packs",
-    "geo_names", "tile_regions", "models",
+    "geo_names", "tile_regions", "models", "albums",
 }  # fmt: skip
 
 
@@ -167,7 +167,7 @@ def test_0006_keeps_sane_scanners_and_their_model(
     shutil.copytree(
         real.parent / "migrations",
         tmp_path / "migrations",
-        ignore=shutil.ignore_patterns("__pycache__", "0006_*"),
+        ignore=shutil.ignore_patterns("__pycache__", "0006_*", "0007_*"),
     )
     engine = make_engine(tmp_path / "old.db")
     monkeypatch.setattr(immascan_api.db, "__file__", str(tmp_path / "db.py"))
@@ -184,4 +184,57 @@ def test_0006_keeps_sane_scanners_and_their_model(
     with engine.connect() as c:
         row = c.execute(text("SELECT name, capabilities, presets FROM scanners")).one()
     assert row == ("Acme Flatbed 1", '{"make_model":"Acme Flatbed 1"}', None)
+    engine.dispose()
+
+
+def test_0007_rebuilds_tables_without_losing_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The batch rebuilds of scans, photos and photo_faces keep every row (foreign keys are off
+    during migrations, so nothing cascades), and the photos land in the Default album."""
+    real = Path(immascan_api.db.__file__)
+    shutil.copytree(
+        real.parent / "migrations",
+        tmp_path / "migrations",
+        ignore=shutil.ignore_patterns("__pycache__", "0007_*"),
+    )
+    engine = make_engine(tmp_path / "old.db")
+    monkeypatch.setattr(immascan_api.db, "__file__", str(tmp_path / "db.py"))
+    migrate(engine)  # up to 0006
+    with Session(engine) as s, s.begin():
+        s.execute(
+            text(
+                "INSERT INTO scans (id, source, path, width, height, status, created_at)"
+                " VALUES ('s', 'import', 'a', 1, 1, 'split', 'now')"
+            )
+        )
+        s.execute(
+            text(
+                'INSERT INTO photos (id, scan_id, "index", rect, master_path, rotation,'
+                " orientation_unsure, deskew_deg, date_kind, status, created_at, updated_at)"
+                " VALUES ('p', 's', 0, '{}', 'm', 0, 0, 0, 'year', 'review', 'n', 'n')"
+            )
+        )
+        s.execute(
+            text(
+                "INSERT INTO face_samples (id, stage, crop_path, created_at)"
+                " VALUES ('f', 'unknown', 'c', 'n')"
+            )
+        )
+        s.execute(
+            text(
+                "INSERT INTO photo_faces (id, photo_id, box, sample_id, confirmed)"
+                " VALUES ('b', 'p', '{}', 'f', 1)"
+            )
+        )
+    monkeypatch.setattr(immascan_api.db, "__file__", str(real))
+    migrate(engine)
+    with engine.connect() as c:
+        assert c.execute(text("SELECT album_id, date_kind, date_from_album FROM photos")).one() == (
+            None, "year", 0,
+        )  # fmt: skip
+        assert c.execute(text("SELECT confirmed, auto_person_id FROM photo_faces")).one() == (
+            1, None,
+        )  # fmt: skip
+        assert c.execute(text("SELECT count(*) FROM scans")).scalar() == 1
     engine.dispose()

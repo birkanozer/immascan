@@ -10,6 +10,9 @@ export type PhotoMeta = {
   place: PhotoPlace | null;
   description: string | null;
   date_missing: boolean;
+  album_id: string; // 'default' for the Default album
+  date_from_album: boolean; // the value came from the album's bulk date (or place)
+  place_from_album: boolean;
 };
 /** Fields left out are unchanged; `place: null` clears the place. */
 export type MetaPatch = {date?: PhotoDate; place?: PhotoPlace | null; description?: string};

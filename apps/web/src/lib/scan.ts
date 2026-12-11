@@ -62,21 +62,22 @@ export function pickDpi(resolutions: number[]): number | undefined {
   return below.length ? Math.max(...below) : resolutions.length ? Math.min(...resolutions) : undefined;
 }
 
-/** The dpi a scan starts with: the scanner's preset when the device offers it, else `pickDpi`. */
-export const startDpi = (resolutions: number[], preset: number | null) =>
-  preset !== null && resolutions.includes(preset) ? preset : pickDpi(resolutions);
+/** The dpi a scan starts with: the first preset the device offers (album, then scanner), else
+ * `pickDpi`. */
+export const startDpi = (resolutions: number[], ...presets: (number | null)[]) =>
+  presets.find((p) => p !== null && resolutions.includes(p)) ?? pickDpi(resolutions);
 
-/** The colour mode a scan starts with: the preset when offered, else colour, else the first. */
-export const startMode = (modes: string[], preset: string | null) =>
-  preset !== null && modes.includes(preset) ? preset : modes.includes('color') ? 'color' : modes[0];
+/** The colour mode a scan starts with: the first preset offered, else colour, else the first. */
+export const startMode = (modes: string[], ...presets: (string | null)[]) =>
+  presets.find((p) => p !== null && modes.includes(p)) ?? (modes.includes('color') ? 'color' : modes[0]);
 
 /** The Scan page remembers the scanner used last (this browser only). */
 export const LAST_SCANNER = 'immascan.scanner';
 
-/** The scanner the Scan page starts with: the one picked, else the last one used, else the first. */
-export function startScanner(ids: string[], picked: string, last: string | null): string {
-  if (ids.includes(picked)) return picked;
-  return last !== null && ids.includes(last) ? last : (ids[0] ?? '');
+/** The scanner the Scan page starts with: the one picked, else the album's, else the last one
+ * used, else the first. A removed scanner is skipped. */
+export function startScanner(ids: string[], picked: string, last: string | null, album: string | null = null): string {
+  return [picked, album, last].find((id) => id !== null && ids.includes(id)) ?? ids[0] ?? '';
 }
 
 /** True when the only image format the scanner delivers is JPEG (lossy); PDF does not count. */

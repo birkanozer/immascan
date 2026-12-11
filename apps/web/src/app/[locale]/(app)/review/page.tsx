@@ -1,7 +1,9 @@
 'use client';
 import {useQuery, useQueryClient} from '@tanstack/react-query';
+import {useSearchParams} from 'next/navigation';
 import {useTranslations} from 'next-intl';
-import {useEffect, useRef, useState} from 'react';
+import {Suspense, useEffect, useRef, useState} from 'react';
+import {AlbumMove} from '@/components/album-move';
 import {DustEditor} from '@/components/dust-editor';
 import {FaceEditor} from '@/components/face-editor';
 import {MetadataPanel} from '@/components/metadata-panel';
@@ -28,7 +30,15 @@ type Photo = PhotoMeta & {
 
 const POLL_MS = 10 * 60_000; // a render on a Pi takes seconds to a minute; a long queue more
 
-export default function Review() {
+export default function Page() {
+  return (
+    <Suspense>
+      <Review />
+    </Suspense>
+  );
+}
+
+function Review() {
   const t = useTranslations();
   const qc = useQueryClient();
   // polling for pending renders and dust masks: from the page's open or the last change, for
@@ -44,7 +54,15 @@ export default function Review() {
       Date.now() - pendingSince < POLL_MS && q.state.data?.items.some((p) => !p.rendered || (p.dust.enabled && !p.dust.mask)) ? 1000 : false,
   });
   const items = photos.data?.items ?? [];
-  const [at, setAt] = useState(0);
+  // `?photo=` (the Gallery's "Back to edit") opens on that photo until the user moves on
+  const [pinned, setPinned] = useState(useSearchParams().get('photo'));
+  const [index, setIndex] = useState(0);
+  const pinnedAt = pinned ? items.findIndex((p) => p.id === pinned) : -1;
+  const at = pinnedAt >= 0 ? pinnedAt : index;
+  const setAt = (n: number) => {
+    setPinned(null);
+    setIndex(n);
+  };
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<string[]>([]); // batch edit selection
   const [editing, setEditing] = useState<string | null>(null); // photo id whose dust mask is open
@@ -263,6 +281,7 @@ export default function Review() {
           />
           <DustControls dust={photo.dust} editing={editing === photo.id} onChange={(dust) => patch({dust})} onEdit={() => setEditing(photo.id)} />
           <MetadataPanel photos={[photo]} onSaved={() => qc.invalidateQueries({queryKey: ['photos']})} />
+          {view === 'review' && <AlbumMove key={`move-${photo.id}`} ids={[photo.id]} current={photo.album_id} />}
           <button type="button" className="btn primary" disabled={!!editing} onClick={toggleReady} aria-keyshortcuts="Control+Enter">
             {t(view === 'review' ? 'review.ready' : 'review.unready')} <small>({t('review.readyKey')})</small>
           </button>
@@ -293,6 +312,7 @@ export default function Review() {
             {t(view === 'review' ? 'review.batchReady' : 'review.batchUnready', {count: picked.length})}
           </button>
         )}
+        {view === 'review' && picked.length >= 1 && <AlbumMove ids={picked} />}
         {picked.length >= 2 ? (
           <MetadataPanel
             photos={items.filter((p) => picked.includes(p.id))}

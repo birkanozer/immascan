@@ -66,7 +66,10 @@ function Panel({photos, onSaved}: {photos: PhotoMeta[]; onSaved?: (m: PhotoMeta[
         </p>
       )}
       <label>
-        {t('date')}
+        <span>
+          {t('date')}
+          {first?.date_from_album && dateText === null && <small> ({t('fromAlbum')})</small>}
+        </span>
         <input
           value={shownDate}
           placeholder={t('datePlaceholder')}
@@ -79,6 +82,11 @@ function Panel({photos, onSaved}: {photos: PhotoMeta[]; onSaved?: (m: PhotoMeta[
         {invalid ? t('dateInvalid') : parsed ? previewDate(parsed, locale) : ''}
       </p>
       <PlaceField value={place === undefined ? (first?.place ?? null) : place} onChange={setPlace} />
+      {first?.place_from_album && place === undefined && (
+        <p>
+          <small>{t('placeFromAlbum')}</small>
+        </p>
+      )}
       <label>
         {t('description')}
         <textarea value={description ?? first?.description ?? ''} onChange={(e) => setDescription(e.target.value)} />

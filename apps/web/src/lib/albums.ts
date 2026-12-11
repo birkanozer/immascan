@@ -1,0 +1,25 @@
+import {useQuery} from '@tanstack/react-query';
+import {api} from './api';
+import type {PhotoDate} from './dates';
+import type {PhotoPlace} from './meta';
+
+export type AlbumPresets = {
+  scanner_id: string | null;
+  dpi: number | null;
+  mode: string | null;
+  auto_colour: boolean | null;
+  auto_split: boolean | null;
+};
+/** `builtin` is the Default album: no presets, no bulk values, named by the UI (`name` is null). */
+export type Album = {id: string; name: string | null; builtin: boolean; presets: AlbumPresets; date: PhotoDate; place: PhotoPlace | null; photos: number};
+
+export const DEFAULT_ALBUM = 'default';
+export const NO_PRESETS: AlbumPresets = {scanner_id: null, dpi: null, mode: null, auto_colour: null, auto_split: null};
+
+/** The Default album before (or without) the album list: the Scan page never waits for it. */
+export const DEFAULT: Album = {id: DEFAULT_ALBUM, name: null, builtin: true, presets: NO_PRESETS, date: {kind: 'none', from: null, to: null, text: null}, place: null, photos: 0};
+
+export const useAlbums = () => useQuery({queryKey: ['albums'], queryFn: () => api<Album[]>('/albums')});
+
+/** Open Split after a scan: the album's choice, else the setting (default on). */
+export const autoSplit = (album: boolean | null | undefined, setting: boolean | undefined) => album ?? setting !== false;

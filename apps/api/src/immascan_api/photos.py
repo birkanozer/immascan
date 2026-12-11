@@ -67,14 +67,22 @@ class PhotoPage(BaseModel):
 @router.get("")
 def list_photos(
     db: Db,
-    status: Status | None = None,
+    status: Annotated[list[Status] | None, Query()] = None,
+    album: str | None = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
     cursor: str | None = None,
 ) -> PhotoPage:
-    """Oldest first (scan order, UUIDv7 ids); `cursor` is the last id seen."""
+    """Oldest first (scan order, UUIDv7 ids); `cursor` is the last id seen. `status` may repeat;
+    `album` is an album id or `default`."""
     stmt = select(Photo).order_by(Photo.id).limit(limit + 1)
     if status:
-        stmt = stmt.where(Photo.status == status)
+        stmt = stmt.where(Photo.status.in_(status))
+    if album is not None:
+        stmt = stmt.where(
+            Photo.album_id.is_(None)
+            if album == photo_meta.DEFAULT_ALBUM
+            else Photo.album_id == album
+        )
     if cursor:
         stmt = stmt.where(Photo.id > cursor)
     rows = list(db.scalars(stmt))

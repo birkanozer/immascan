@@ -9,7 +9,7 @@ import {api, ApiError} from '@/lib/api';
 import {useSession, useSetup} from '@/lib/auth';
 import {errorCode, errorKey, loggedOut} from '@/lib/errors';
 
-const sections = ['scan', 'review', 'people', 'export', 'jobs', 'settings'] as const;
+const sections = ['scan', 'review', 'gallery', 'albums', 'people', 'export', 'jobs', 'settings'] as const;
 
 export default function AppLayout({children}: {children: React.ReactNode}) {
   const t = useTranslations();
@@ -20,7 +20,7 @@ export default function AppLayout({children}: {children: React.ReactNode}) {
   const passwordSet = setup.data?.password_set;
   const session = useSession(passwordSet === true);
   const [logoutError, setLogoutError] = useState<string | null>(null);
-  const wide = pathname.startsWith('/review') || pathname.startsWith('/split'); // photo screens use the full width
+  const wide = ['/review', '/split', '/gallery'].some((p) => pathname.startsWith(p)); // photo screens use the full width
   const unauthorized = session.error instanceof ApiError && session.error.status === 401;
 
   useEffect(() => {

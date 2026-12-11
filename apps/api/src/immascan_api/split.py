@@ -15,11 +15,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import faces, imaging, jobs, restore, scans
+from immascan_api import faces, imaging, jobs, photo_meta, restore, scans
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine
-from immascan_api.models import Job, JobStatus, Photo, Scan
+from immascan_api.models import Album, Job, JobStatus, Photo, Scan
 
 PHOTO_PREVIEW_LONG_SIDE = 1600
 LOCKED = ("ready", "exported")  # re-splitting must never drop these
@@ -110,7 +110,10 @@ def apply_rects(
                 continue
             new = photo is None
             if photo is None:
-                photo = Photo(scan_id=scan.id, index=index, rect=rect, master_path="")
+                photo = Photo(
+                    scan_id=scan.id, index=index, rect=rect, master_path="", album_id=scan.album_id
+                )
+                photo_meta.album_fill(photo, s.get(Album, scan.album_id) if scan.album_id else None)
                 if (colour := restore.default_colour(s, scan)) is not None:
                     photo.colour = colour  # (None stays unset: SQL NULL, the render decides)
                 s.add(photo)

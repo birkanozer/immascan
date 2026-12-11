@@ -6,11 +6,14 @@ import {ColourSelect} from '@/components/colour-select';
 import {JobLine} from '@/components/job-line';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
-import {type ColourChoice, colourValue, type ImportResult, importable} from '@/lib/scan';
+import type {Album} from '@/lib/albums';
+import {type ColourChoice, colourChoice, colourValue, type ImportResult, importable} from '@/lib/scan';
 
-export function ImportPanel() {
+/** Import files into `album`; colour correction starts from the album's preset. */
+export function ImportPanel({album}: {album: Album}) {
   const t = useTranslations();
-  const [colour, setColour] = useState<ColourChoice>('');
+  const [pick, setColour] = useState<{album: string; colour: ColourChoice} | null>(null);
+  const colour = pick?.album === album.id ? pick.colour : colourChoice(album.presets.auto_colour);
   const [over, setOver] = useState(false);
   const [skipped, setSkipped] = useState<string[]>([]);
   const [jobs, setJobs] = useState<{id: string; name: string}[]>([]);
@@ -20,7 +23,8 @@ export function ImportPanel() {
       const body = new FormData();
       files.forEach((f) => body.append('files', f));
       const choice = colourValue(colour);
-      return api<ImportResult>(`/imports${choice === null ? '' : `?auto_colour=${choice}`}`, 'POST', body);
+      const query = new URLSearchParams({album_id: album.id, ...(choice === null ? {} : {auto_colour: String(choice)})});
+      return api<ImportResult>(`/imports?${query}`, 'POST', body);
     },
     onSuccess: ({items}) => {
       setRefused(items.flatMap((i) => (i.error ? [{name: i.name ?? '', error: i.error}] : [])));
@@ -38,7 +42,7 @@ export function ImportPanel() {
   return (
     <section aria-labelledby="import-title">
       <h2 id="import-title">{t('import.title')}</h2>
-      <ColourSelect value={colour} onChange={setColour} />
+      <ColourSelect value={colour} onChange={(c) => setColour({album: album.id, colour: c})} />
       <div
         className={over ? 'dropzone over' : 'dropzone'}
         onDragOver={(e) => {

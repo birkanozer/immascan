@@ -1,6 +1,8 @@
 {
   "app": {"name": "ImmaScan", "loading": "Yükleniyor…", "retry": "Yeniden dene", "confirm": "Onayla", "cancel": "Vazgeç"},
   "nav": {
+    "gallery": "Galeri",
+    "albums": "Albümler",
     "label": "Ana menü",
     "scan": "Tara",
     "review": "İncele",
@@ -10,7 +12,7 @@
     "settings": "Ayarlar"
   },
   "header": {"scanning": "Taranıyor…", "running": "{count, plural, one {# iş çalışıyor} other {# iş çalışıyor}}", "workerDown": "arka plan işçisi çalışmıyor", "language": "Dil", "logout": "Çıkış yap"},
-  "jobs": {"empty": "Hiç iş yok.", "kind": "İş", "status": "Durum", "created": "Başlangıç", "actions": "İşlemler", "retry": "Yeniden dene", "kinds": {"scan": "Tarama", "import": "İçe aktarma", "scan_split": "Bölme", "scan_crop": "Kırpma", "photo_render": "Fotoğraf işleme", "photo_dust": "Toz algılama", "photo_faces": "Yüz algılama", "re_embed": "Yüzleri yeniden işleme", "export": "Dışa aktarma", "cleanup": "Temizlik", "geo_pack": "Yer paketi", "tile_region": "Harita bölgesi"}},
+  "jobs": {"empty": "Hiç iş yok.", "kind": "İş", "status": "Durum", "created": "Başlangıç", "actions": "İşlemler", "retry": "Yeniden dene", "kinds": {"scan": "Tarama", "import": "İçe aktarma", "scan_split": "Bölme", "scan_crop": "Kırpma", "photo_render": "Fotoğraf işleme", "photo_dust": "Toz algılama", "photo_faces": "Yüz algılama", "auto_tag_person": "Otomatik yüz etiketleri", "re_embed": "Yüzleri yeniden işleme", "export": "Dışa aktarma", "cleanup": "Temizlik", "geo_pack": "Yer paketi", "tile_region": "Harita bölgesi"}},
   "job": {
     "queued": "Sırada…",
     "running": "Çalışıyor…",
@@ -270,6 +272,11 @@
     "loupeHint": "Fotoğrafın üzerine gelin ya da ok tuşlarını kullanın."
   },
   "errors": {
+    "invalid_auto_tag_bar": "Güven eşiği, yüz modelinin yaptığı en düşük eşleşme ile %100 arasında olmalıdır.",
+    "photo_finished": "Hazır ve dışa aktarılmış fotoğraflar albümlerinde kalır. Önce incelemeye geri alın.",
+    "album_not_found": "Bu albüm artık yok.",
+    "album_builtin": "Varsayılan albüm değiştirilemez ve silinemez.",
+    "invalid_album": "Albüm kaydedilemedi.",
     "invalid_password": "Parola yanlış.",
     "rate_limited": "Çok fazla deneme yapıldı. Bir dakika sonra tekrar deneyin.",
     "password_already_set": "Parola zaten belirlenmiş. Lütfen giriş yapın.",
@@ -407,6 +414,8 @@
     "rendering": "İşlenmiş fotoğraf güncelleniyor…"
   },
   "meta": {
+    "fromAlbum": "albümden",
+    "placeFromAlbum": "Yer albümden geliyor.",
     "date": "Tarih",
     "datePlaceholder": "1975, yaz 1975, 12.06.1975, 1970'ler…",
     "dateInvalid": "Tarih anlaşılamadı.",
@@ -530,6 +539,11 @@
     "map": "Harita: yeri belirlemek için tıklayın, ayarlamak için iğneyi sürükleyin"
   },
   "faces": {
+    "rejectAuto": "Bu kişi değil",
+    "faceAuto": "Yüz {n}: {name} (otomatik)",
+    "auto": "otomatik",
+    "autoTagged": "Otomatik etiketlendi: {name}.",
+    "confirmAuto": "Onayla",
     "title": "Yüzler",
     "none": "Yüz bulunamadı.",
     "add": "Yüz ekle",
@@ -626,6 +640,57 @@
     "text": "Kişinin doğum yılı ve fotoğrafın tarihine göre, ilk yaşın altı çocukluk, ikinci yaşın altı gençlik, sonrası yetişkinlik olarak önerilir. Evreyi her zaman elle değiştirebilirsiniz.",
     "youth": "Gençlik şu yaşta başlar",
     "adult": "Yetişkinlik şu yaşta başlar",
+    "save": "Kaydet",
+    "saved": "Kaydedildi."
+  },
+  "albums": {
+    "album": "Albüm",
+    "move": "Taşı",
+    "moveMany": "Seçili {count} fotoğrafı albüme taşı",
+    "title": "Albümler",
+    "intro": "Taramaları albümlerde toplayın. Bir albümün kendi tarama ön ayarları ve fotoğrafları için bir tarihi ve yeri olabilir.",
+    "default": "Varsayılan",
+    "defaultHelp": "Albüm seçilmediğinde fotoğraflar buraya gelir. Her zaman genel ayarları kullanır.",
+    "presetsHelp": "Önce bu albümün ön ayarları geçerlidir; boş bıraktıkları tarayıcı ve genel ayarlardan gelir.",
+    "scanInto": "Sonraki taramalar ve içe aktarmalar için albüm",
+    "newName": "Yeni albüm",
+    "create": "Oluştur",
+    "manage": "Albümleri yönet",
+    "count": "{count, plural, =0 {Fotoğraf yok} other {# fotoğraf}}",
+    "name": "Ad",
+    "presets": "Tarama ön ayarları",
+    "follow": "Ayarlanmadı (tarayıcı ve genel ayarlar)",
+    "on": "Açık",
+    "off": "Kapalı",
+    "autoColour": "Otomatik renk düzeltme",
+    "autoSplit": "Tarama bitince Böl sayfasını aç",
+    "bulk": "Albümün fotoğrafları için tarih ve yer",
+    "bulkHelp": "Yalnızca tarihi veya yeri boş olan fotoğrafları doldurur. Bir fotoğrafa girilen değerin üzerine asla yazılmaz. Dışa aktarılmış fotoğraflar değişmez.",
+    "save": "Kaydet",
+    "saved": "Kaydedildi",
+    "delete": "Albümü sil",
+    "confirmDelete": "\"{name}\" albümü silinsin mi? Fotoğrafları Varsayılan albüme taşınır ve tarihlerini ve yerlerini korur.",
+    "inGallery": "Galeride göster"
+  },
+  "gallery": {
+    "title": "Galeri",
+    "intro": "Bitmiş fotoğraflar, dışa aktarılacakları hâliyle. Büyük görmek için birini açın.",
+    "album": "Albüm",
+    "all": "Tüm albümler",
+    "empty": "Burada henüz bitmiş fotoğraf yok.",
+    "open": "{n}. fotoğrafı büyük aç",
+    "large": "Bitmiş fotoğraf",
+    "ready": "Hazır",
+    "exported": "Dışa aktarıldı",
+    "backToEdit": "Düzenlemeye dön",
+    "exportedStays": "Dışa aktarılmış fotoğraflar gönderildikleri gibi kalır."
+  },
+  "autoTag": {
+    "title": "Otomatik yüz etiketleri",
+    "text": "Bulunan bir yüz adı verilmiş bir kişiyle en az bu kadar eşleşirse otomatik olarak o kişiyle etiketlenir. Otomatik etiketler siz onaylayana ya da değiştirene kadar İncele'de \"otomatik\" olarak işaretlenir ve dışa aktarmada yazılır. Tanımayı yalnızca sizin verdiğiniz ya da onayladığınız adlar eğitir.",
+    "enabled": "Yüzleri otomatik etiketle",
+    "bar": "Güven eşiği (%)",
+    "help": "Varsayılan %{default} (\"olası\" öneriler). En düşük: %{min}.",
     "save": "Kaydet",
     "saved": "Kaydedildi."
   }

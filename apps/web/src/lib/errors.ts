@@ -85,6 +85,11 @@ export const knownErrors = [
   'worker_crashed',
   'unknown_kind',
   'driver_file_not_found',
+  'album_not_found',
+  'album_builtin',
+  'invalid_album',
+  'photo_finished',
+  'invalid_auto_tag_bar',
 ] as const;
 
 /** Message key for an error code; unknown codes get the generic message, never raw server text. */

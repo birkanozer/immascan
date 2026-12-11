@@ -15,7 +15,7 @@ import pyvips
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
@@ -199,11 +199,12 @@ def filename(template: str, p: Photo) -> str:
 
 
 def named_faces(db: Session, photo_id: str) -> list[metadata.Face]:
-    """The photo's faces that have a name, for the writer (regions, PersonInImage, keywords)."""
+    """The photo's faces that have a name, for the writer (regions, PersonInImage, keywords).
+    An automatic tag counts (the user saw it in Review before marking the photo ready)."""
     rows = db.execute(
         select(PhotoFace.box, Person.name)
         .join(FaceSample, FaceSample.id == PhotoFace.sample_id)
-        .join(Person, Person.id == FaceSample.person_id)
+        .join(Person, Person.id == func.coalesce(FaceSample.person_id, PhotoFace.auto_person_id))
         .where(PhotoFace.photo_id == photo_id)
         .order_by(PhotoFace.id)
     )

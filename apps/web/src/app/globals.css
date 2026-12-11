@@ -138,6 +138,7 @@ button.chip { background: none; color: inherit; font: inherit; cursor: pointer; 
 .face-layer g:focus { outline: none; }
 .face-box { fill: transparent; stroke: #fff; stroke-width: 2px; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 1px #000); }
 .face-box.named { stroke: var(--accent); stroke-dasharray: none; }
+.face-box.auto { stroke: var(--accent); stroke-dasharray: 2 3; } /* a guess: the accent, dotted until confirmed */
 .face-layer g[aria-pressed='true'] .face-box, .face-layer g:focus-visible .face-box { stroke-width: 4px; fill: color-mix(in srgb, var(--accent) 20%, transparent); }
 .face-tag { position: absolute; transform: translateY(2px); padding: 0 0.35rem; background: #000b; color: #fff; font-size: 0.8rem; border-radius: 3px; pointer-events: none; }
 .people-grid { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 0.75rem; }
@@ -180,3 +181,12 @@ button.chip { background: none; color: inherit; font: inherit; cursor: pointer; 
 }
 .advanced summary { cursor: pointer; }
 .adv-row { display: grid; gap: 0.15rem; margin: 0.5rem 0; }
+.gallery { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); gap: 1rem; }
+.gallery li { display: grid; gap: 0.35rem; align-content: start; justify-items: start; }
+.gallery .thumb { padding: 0; border: 0; background: none; cursor: zoom-in; width: 100%; }
+.gallery img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; background: color-mix(in srgb, currentColor 6%, transparent); border-radius: 4px; }
+.gallery-large { display: block; max-width: 100%; max-height: 78vh; margin: 0 auto; }
+label.inline { display: inline-grid; }
+.row > form.row { margin: 0; } /* a form inside a row lines up with its neighbours */
+.album-form { max-width: none; }
+.album-form > label, .album-form > p { max-width: 24rem; }

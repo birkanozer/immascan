@@ -8,13 +8,6 @@
 
 
 
-### m14-albums-gallery — albums with presets, gallery, face auto-tagging · status: planned
-- [ ] t01 albums: optional album before scanning; a built-in Default album always uses the global settings; other albums can override presets (scanner, dpi, auto colour, auto split)
-- [ ] t02 album bulk date and place: fill empty photo fields; photo-level values win; moving swaps values that came from the old album's defaults
-- [ ] t03 move unfinished photos (one or many) between albums; finished photos stay; processing is not re-run
-- [ ] t04 gallery page: finished photos only, saved version only, large view, "back to edit" under each
-- [ ] t05 face auto-tagging above a confidence bar (default: the current "likely" bar, adjustable in Settings); shown as auto, one click to confirm or change; unconfirmed auto tags are not recognition samples
-- [ ] t06 desktop visual pass (1440x900, EN and TR, every screen) if not shipped earlier as a patch
 
 ### m15-orientation-v2 — orientation model v2 on DINOv2 · status: planned (start after the weekly token reset)
 - [ ] t01 compare DINOv2 ViT-S/14 and ViT-B/14 (registers, Apache-2.0) on the orientation held-out set (clean + old-print look) and Pi-relevant timings; pick one or ship S with B optional

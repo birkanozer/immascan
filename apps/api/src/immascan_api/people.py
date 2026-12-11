@@ -5,7 +5,6 @@ return person ids, never names, and nothing here logs names or vectors."""
 import shutil
 from typing import Annotated, Any
 
-import numpy as np
 from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -18,7 +17,7 @@ from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db
 from immascan_api.faces import Stage
-from immascan_api.models import FaceEmbedding, FaceSample, Person, PhotoFace, Setting
+from immascan_api.models import FaceSample, Person, PhotoFace, Setting
 
 router = APIRouter(prefix="/api", tags=["people"], dependencies=[Depends(require_session)])
 
@@ -26,20 +25,6 @@ TOP = 5
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Year = Annotated[int, Field(ge=1800, le=2200)]
-
-
-def rank(
-    query: np.ndarray[Any, Any], samples: list[tuple[str, np.ndarray[Any, Any]]], threshold: float
-) -> list[tuple[str, float]]:
-    """People by their best-matching sample, best first, above `threshold` (cosine of unit
-    vectors). One person with many unlike samples is normal: only the best one counts."""
-    best: dict[str, float] = {}
-    if samples:
-        scores = np.stack([v for _, v in samples]) @ query
-        for (person, _), score in zip(samples, scores.tolist(), strict=True):
-            if score >= threshold and score > best.get(person, -1.0):
-                best[person] = score
-    return sorted(best.items(), key=lambda kv: -kv[1])
 
 
 class SuggestionOut(BaseModel):
@@ -52,31 +37,50 @@ class SuggestionOut(BaseModel):
 def suggestions(face_id: str, db: Db) -> list[SuggestionOut]:
     _, sample = faces.get_face(db, face_id)
     model_id = faces.active_model(db)
-    own = db.get(FaceEmbedding, (sample.id, model_id))
-    if own is None:  # not embedded yet (model down): nothing to compare
-        return []
-    rows = db.execute(
-        select(FaceSample.person_id, FaceEmbedding.vector)
-        .join(FaceEmbedding, FaceEmbedding.sample_id == FaceSample.id)
-        .where(
-            FaceEmbedding.model_id == model_id,
-            FaceSample.person_id.is_not(None),
-            FaceSample.id != sample.id,
-        )
-    )
-    # shortcut: brute force over every named sample, thousands is trivial, upgrade past ~100k
-    named = [(p, np.frombuffer(v, np.float32)) for p, v in rows if p]
-    threshold = faces.threshold(db, model_id)
-    query = np.frombuffer(own.vector, np.float32)
-    named = [(p, v) for p, v in named if v.shape == query.shape]  # a stale other-size vector
+    likely = faces.threshold(db, model_id) + faces.LIKELY_MARGIN
     return [
-        SuggestionOut(
-            person_id=p,
-            score=round(s, 4),
-            band="likely" if s >= threshold + faces.LIKELY_MARGIN else "maybe",
-        )
-        for p, s in rank(query, named, threshold)[:TOP]
+        SuggestionOut(person_id=p, score=round(s, 4), band="likely" if s >= likely else "maybe")
+        for p, s in faces.matches(db, sample.id, model_id)[:TOP]
     ]
+
+
+class AutoTagIn(BaseModel):
+    """Tag faces automatically when the best match reaches `bar` (cosine, Settings > General)."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+    bar: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+
+
+class AutoTagOut(AutoTagIn):
+    default_bar: float  # the "likely" bar of the active embedder
+    min_bar: float  # its threshold: no match below it is ever made
+
+
+def _auto_tag(db: Session) -> AutoTagOut:
+    enabled, margin = faces.auto_tag_setting(db)
+    base = faces.threshold(db, faces.active_model(db))
+    return AutoTagOut(
+        enabled=enabled,
+        bar=round(base + margin, 4),
+        default_bar=round(base + faces.LIKELY_MARGIN, 4),
+        min_bar=round(base, 4),
+    )
+
+
+@router.get("/settings/auto_tag")
+def get_auto_tag(db: Db) -> AutoTagOut:
+    return _auto_tag(db)
+
+
+@router.put("/settings/auto_tag")
+def put_auto_tag(body: AutoTagIn, db: Db) -> AutoTagOut:
+    base = faces.threshold(db, faces.active_model(db))
+    if body.bar < round(base, 4):
+        raise HTTPException(422, "invalid_auto_tag_bar")
+    db.merge(Setting(key="auto_tag", value={"enabled": body.enabled, "margin": body.bar - base}))
+    db.commit()
+    return _auto_tag(db)
 
 
 class StageThresholds(BaseModel):
@@ -254,6 +258,7 @@ def patch_sample(sample_id: str, body: SamplePatch, db: Db) -> SampleOut:
     sample = _sample(db, sample_id)
     if body.person_id is not None:
         sample.person_id = _person(db, body.person_id).id
+        faces.enqueue_tag_person(db, sample.person_id)
     if body.stage is not None:
         sample.stage = body.stage
     db.commit()

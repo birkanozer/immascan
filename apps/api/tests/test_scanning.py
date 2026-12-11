@@ -793,8 +793,14 @@ def test_scan_job_end_to_end_with_mocked_device(
         "dpi": 300,
         "mode": "color",
         "auto_colour": None,
+        "album_id": None,  # the Default album
         "scan_id": payload["scan_id"],  # minted with the job: the Scan page opens it when done
     }
+    lost = {"scanner_id": sid, "dpi": 300, "mode": "color", "album_id": "nope"}
+    assert app_client.post("/api/scans", json=lost).json()["detail"] == "album_not_found"
+    album = app_client.post("/api/albums", json={"name": "A"}).json()["id"]
+    r2 = app_client.post("/api/scans", json={**lost, "album_id": album})
+    assert r2.json()["payload"]["album_id"] == album
 
     scans.scan_job(payload)
     scans.scan_job(payload)  # a re-run after the scan was saved adds nothing
@@ -811,6 +817,10 @@ def test_scan_job_end_to_end_with_mocked_device(
     names = {p.name for p in (data_dir / "scans").iterdir()}
     assert names == {Path(path).name, f"{scan['id']}.preview.jpg"}  # the re-run left nothing
     assert app_client.get("/api/scans/nope").json()["detail"] == "scan_not_found"
+    dev.pages = 1  # one more page for the second scan
+    scans.scan_job(r2.json()["payload"])
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        assert s.get_one(Scan, r2.json()["payload"]["scan_id"]).album_id == album
 
 
 def test_a_rerun_finishes_what_the_saved_scan_lacks(

@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from immascan_api import faces, jobs, people
+from immascan_api import faces, jobs
 from immascan_api.models import FaceEmbedding, FaceSample, Job, Person, Photo, PhotoFace
 from sqlalchemy.orm import Session
 from test_faces import FACE, add_photo, engine_of, needs_sface, rows
@@ -28,10 +28,10 @@ def test_rank_takes_each_persons_best_sample_above_the_threshold() -> None:
         ("b", unit(1, 1)),
         ("c", unit(-1, 0)),
     ]
-    got = people.rank(unit(1, 0.1), samples, 0.5)
+    got = faces.rank(unit(1, 0.1), samples, 0.5)
     assert [p for p, _ in got] == ["a", "b"]
     assert got[0][1] == pytest.approx(float(unit(1, 0.1) @ unit(1, 0)))
-    assert people.rank(unit(1, 0), [], 0.1) == []
+    assert faces.rank(unit(1, 0), [], 0.1) == []
 
 
 @pytest.mark.parametrize(

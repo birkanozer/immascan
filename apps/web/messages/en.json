@@ -1,6 +1,8 @@
 {
   "app": {"name": "ImmaScan", "loading": "Loading…", "retry": "Retry", "confirm": "Confirm", "cancel": "Cancel"},
   "nav": {
+    "gallery": "Gallery",
+    "albums": "Albums",
     "label": "Main",
     "scan": "Scan",
     "review": "Review",
@@ -10,7 +12,7 @@
     "settings": "Settings"
   },
   "header": {"language": "Language", "logout": "Log out", "scanning": "Scanning…", "running": "{count, plural, one {# job running} other {# jobs running}}", "workerDown": "worker not running"},
-  "jobs": {"empty": "No jobs yet.", "kind": "Job", "status": "Status", "created": "Started", "actions": "Actions", "retry": "Retry", "kinds": {"scan": "Scan", "import": "Import", "scan_split": "Split", "scan_crop": "Crop", "photo_render": "Photo processing", "photo_dust": "Dust detection", "photo_faces": "Face detection", "re_embed": "Re-embedding faces", "export": "Export", "cleanup": "Cleanup", "geo_pack": "Place pack", "tile_region": "Map region"}},
+  "jobs": {"empty": "No jobs yet.", "kind": "Job", "status": "Status", "created": "Started", "actions": "Actions", "retry": "Retry", "kinds": {"scan": "Scan", "import": "Import", "scan_split": "Split", "scan_crop": "Crop", "photo_render": "Photo processing", "photo_dust": "Dust detection", "photo_faces": "Face detection", "auto_tag_person": "Automatic face tags", "re_embed": "Re-embedding faces", "export": "Export", "cleanup": "Cleanup", "geo_pack": "Place pack", "tile_region": "Map region"}},
   "job": {
     "queued": "Waiting…",
     "running": "Working…",
@@ -270,6 +272,11 @@
     "loupeHint": "Point at the photo, or use the arrow keys."
   },
   "errors": {
+    "invalid_auto_tag_bar": "The confidence bar must be between the lowest match the face model makes and 100 %.",
+    "photo_finished": "Ready and exported photos stay in their album. Move them back to review first.",
+    "album_not_found": "This album no longer exists.",
+    "album_builtin": "The Default album cannot be changed or deleted.",
+    "invalid_album": "The album could not be saved.",
     "invalid_password": "Wrong password.",
     "rate_limited": "Too many attempts. Try again in a minute.",
     "password_already_set": "A password is already set. Please log in.",
@@ -407,6 +414,8 @@
     "rendering": "Updating the processed photo…"
   },
   "meta": {
+    "fromAlbum": "from the album",
+    "placeFromAlbum": "The place comes from the album.",
     "date": "Date",
     "datePlaceholder": "1975, summer 1975, 12.06.1975, 1970s…",
     "dateInvalid": "Date not recognised.",
@@ -530,6 +539,11 @@
     "map": "Map: click to set the place, drag the pin to adjust"
   },
   "faces": {
+    "rejectAuto": "Not this person",
+    "faceAuto": "Face {n}: {name} (auto)",
+    "auto": "auto",
+    "autoTagged": "Tagged automatically: {name}.",
+    "confirmAuto": "Confirm",
     "title": "Faces",
     "none": "No faces found.",
     "add": "Add face",
@@ -626,6 +640,57 @@
     "text": "Faces are suggested as childhood below the first age, youth below the second and adulthood from there, using the person's birth year and the photo's date. You can always change a stage by hand.",
     "youth": "Youth starts at age",
     "adult": "Adulthood starts at age",
+    "save": "Save",
+    "saved": "Saved."
+  },
+  "albums": {
+    "album": "Album",
+    "move": "Move",
+    "moveMany": "Move {count} selected to album",
+    "title": "Albums",
+    "intro": "Group scans into albums. An album can set its own scan presets and a date and place for its photos.",
+    "default": "Default",
+    "defaultHelp": "Photos go here when no album is picked. It always uses the global settings.",
+    "presetsHelp": "This album's presets come first; anything it leaves unset follows the scanner and the global settings.",
+    "scanInto": "Album for the next scans and imports",
+    "newName": "New album",
+    "create": "Create",
+    "manage": "Manage albums",
+    "count": "{count, plural, =0 {No photos} one {# photo} other {# photos}}",
+    "name": "Name",
+    "presets": "Scan presets",
+    "follow": "Not set (scanner and global settings)",
+    "on": "On",
+    "off": "Off",
+    "autoColour": "Automatic colour correction",
+    "autoSplit": "Open Split when a scan is done",
+    "bulk": "Date and place for the album's photos",
+    "bulkHelp": "They fill only photos whose date or place is empty. A value entered on a photo is never overwritten. Exported photos are not changed.",
+    "save": "Save",
+    "saved": "Saved",
+    "delete": "Delete album",
+    "confirmDelete": "Delete the album \"{name}\"? Its photos move to the Default album and keep their date and place.",
+    "inGallery": "Show in the gallery"
+  },
+  "gallery": {
+    "title": "Gallery",
+    "intro": "Finished photos as they will be exported. Open one to see it large.",
+    "album": "Album",
+    "all": "All albums",
+    "empty": "No finished photos here yet.",
+    "open": "Open photo {n} large",
+    "large": "The finished photo",
+    "ready": "Ready",
+    "exported": "Exported",
+    "backToEdit": "Back to edit",
+    "exportedStays": "Exported photos stay as they were sent."
+  },
+  "autoTag": {
+    "title": "Automatic face tags",
+    "text": "When a found face matches a named person at least this well, it is tagged with that person automatically. Automatic tags are marked \"auto\" in Review until you confirm or change them, and they are written on export. Only names you set or confirm teach the recognition.",
+    "enabled": "Tag faces automatically",
+    "bar": "Confidence bar (%)",
+    "help": "Default {default} % (the \"likely\" suggestions). Lowest: {min} %.",
     "save": "Save",
     "saved": "Saved."
   }

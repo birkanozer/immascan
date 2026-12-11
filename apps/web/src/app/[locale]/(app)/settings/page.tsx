@@ -1,6 +1,7 @@
 'use client';
 import {useTranslations} from 'next-intl';
 import {AutoColourSettings} from '@/components/auto-colour-settings';
+import {AutoTagSettings} from '@/components/auto-tag-settings';
 import {CleanupSettings} from '@/components/cleanup-settings';
 import {FaceDataSettings} from '@/components/face-data-settings';
 import {ModelsSettings} from '@/components/models-settings';
@@ -18,6 +19,7 @@ export default function Page() {
       <AutoColourSettings />
       <CleanupSettings />
       <StageSettings />
+      <AutoTagSettings />
       <ModelsSettings />
       <FaceDataSettings />
     </>

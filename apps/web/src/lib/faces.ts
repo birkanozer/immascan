@@ -2,7 +2,8 @@
 export type Box = {x: number; y: number; w: number; h: number};
 export type Stage = 'childhood' | 'youth' | 'adulthood' | 'unknown';
 export const stages: Stage[] = ['childhood', 'youth', 'adulthood', 'unknown'];
-export type Face = {id: string; box: Box; sample_id: string; person_id: string | null; stage: Stage; confirmed: boolean};
+/** `auto_person_id`: an automatic, unconfirmed tag (shown as "auto"; never a recognition sample). */
+export type Face = {id: string; box: Box; sample_id: string; person_id: string | null; stage: Stage; confirmed: boolean; auto_person_id: string | null};
 export type Suggestion = {person_id: string; score: number; band: 'likely' | 'maybe'};
 export type Person = {id: string; name: string; note: string | null; birth_year: number | null; samples: Record<Stage, number>};
 

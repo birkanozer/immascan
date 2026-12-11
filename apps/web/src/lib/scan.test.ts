@@ -1,4 +1,5 @@
 import {describe, expect, test} from 'bun:test';
+import {autoSplit} from './albums';
 import {colourChoice, colourValue, importable, jobActive, lossyOnly, lowDpi, pickDpi, startDpi, startMode, startScanner, workerMissing} from './scan';
 
 describe('scanner presets', () => {
@@ -18,6 +19,23 @@ describe('startScanner', () => {
   test('the last used', () => expect(startScanner(['a', 'b'], '', 'b')).toBe('b'));
   test('a removed last one falls back to the first', () => expect(startScanner(['a', 'b'], '', 'x')).toBe('a'));
   test('none', () => expect(startScanner([], '', null)).toBe(''));
+  test("the album's before the last used", () => expect(startScanner(['a', 'b', 'c'], '', 'b', 'c')).toBe('c'));
+  test('the picked one before the album', () => expect(startScanner(['a', 'b', 'c'], 'a', 'b', 'c')).toBe('a'));
+  test("a removed album scanner falls through", () => expect(startScanner(['a', 'b'], '', 'b', 'x')).toBe('b'));
+});
+
+describe('album presets before scanner presets', () => {
+  test('album dpi first', () => expect(startDpi([300, 600, 1200], 1200, 300)).toBe(1200));
+  test('album dpi not offered: the scanner preset', () => expect(startDpi([300, 600], 2400, 300)).toBe(300));
+  test('neither: 600', () => expect(startDpi([300, 600], null, null)).toBe(600));
+  test('album mode first', () => expect(startMode(['color', 'gray', 'lineart'], 'lineart', 'gray')).toBe('lineart'));
+  test('album mode unset: the scanner preset', () => expect(startMode(['color', 'gray'], null, 'gray')).toBe('gray'));
+  test('auto split: album over global', () => {
+    expect(autoSplit(false, true)).toBe(false);
+    expect(autoSplit(null, false)).toBe(false);
+    expect(autoSplit(null, undefined)).toBe(true);
+    expect(autoSplit(true, false)).toBe(true);
+  });
 });
 
 describe('pickDpi', () => {
