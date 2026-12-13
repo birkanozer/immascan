@@ -28,6 +28,7 @@ User review: the driver page rejected `epsonscan2-bundle-6.7.80.0.x86_64.deb.tar
 - [ ] t01 clearer rejection (user: the reason must be reported clearly, and download links must point to the newest version): tell apart "Epson file, version not supported (and why, e.g. lacks your model)", "unknown file", "folder"; link the right download (Epson: https://download-center.epson.com/search/, the user's choice of entry point); say on Windows to drag the downloaded file itself, not the opened folder
 - [ ] t02 accept the inner packages too (core and plugin .deb from inside the bundle, by allowlisted hash), and several known versions per arch; a script that adds a new Epson release to the allowlist (hash, size, supported model ids read from the package) so updates are a quick reviewed change
 - [ ] t03 per-model support info: which scanner (USB id / model) each driver version supports, shown before upload; detect the connected scanner and say which file to get
+- [ ] t05 no `docker compose up` after an upload: the `drivers` service becomes a long-running watcher (same isolation: no network, uploads read-only, writes only the `drivers` volume) that prepares a new allowlisted upload right away; the app sees it at the next scan (scanimage re-reads its backends per run). Survives container recreation: the prepared driver lives in the volume and is only re-checked by hash.
 - [ ] t04 roadmap for other brands (HP hplip, Canon, Brother brscan): driver page structure that takes a brand plugin; research which are redistributable or user-upload only
 
 ### m19-face-model-setup — one-step InsightFace setup · status: planned
@@ -65,7 +66,7 @@ User review: colour restoration has one preset (its Advanced details are good); 
 - Release: the arm64 image is built and smoke-tested under qemu here, not on a Pi; run `scripts/smoke.py` on real Pi hardware once.
 - Restore: "keep sepia tone" option; store colour parameters / LUT path for speed on a Pi; re-tile masters cut before v0.8.0 (untiled TIFFs need ~3x memory to render rotated).
 - Duplicates: rotation-invariant hashes; compare view for photos with different aspect ratios.
-- Lossless master exports (`include_master`) carry no metadata yet (TIFF tagging via exiftool).
+- Lossless master exports (`include_master`) carry no metadata yet (TIFF tagging via exiftool). Add a lossless export of the restored photo (TIFF with EXIF/XMP) next to the JPEG, for users who edit further elsewhere.
 - Offline map labels (PMTiles extracts have no label layer/fonts yet); reverse geocoding of a map pin.
 - Measure split/orient/render timings and memory on a Raspberry Pi 5 (NFR-3); x86 reference: 2.6 s, 490 MB peak for a 300 dpi page with 2 prints.
 - Export: pre-provisioned target secrets via `*_FILE` env; SFTP key authentication; target edit form; verification against real SMB, FTPS (vsftpd/ProFTPD) and Immich servers.
