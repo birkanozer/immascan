@@ -16,7 +16,7 @@ from BACKLOG `## Fixes`; the ones marked "(in m16)" are NOT part of this batch (
 5. **Deleted face boxes come back**: a box the user deleted reappears on the next detection
    (rotation, re-detect, person deletion). Remember rejected boxes per photo (in photo
    coordinates, surviving rotation) and drop new detections that overlap one (IoU, reuse
-   `box_iou`). Needs a migration (next free: 0008) or a column on an existing table; tests.
+   `box_iou`). Needs a migration (0008 is reserved for this fix batch; m18/m19/m20 take 0009+ in merge order) or a column on an existing table; tests.
 
 ## Done when
 - Each item has a focused test where logic changed (5: backend test; 2/3: bun test; 4: an e2e

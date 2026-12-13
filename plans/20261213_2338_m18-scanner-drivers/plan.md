@@ -14,9 +14,13 @@ plan adds the decisions and the shape; the implementer picks the route.
 
 ## Decisions (user, 2026-12-14)
 - Each brand links to its own official driver site; Epson: https://download-center.epson.com/search/.
+
+## Rulings (main loop, pending the user's confirmation)
 - Official Epson versions that lack the connected model are accepted, with a clear
   "does not support your <model>" warning. Epson blocks automated lookups, so "newest version"
   = the newest version ImmaScan's allowlist knows, named next to the link.
+
+## Decisions (user, 2026-12-14), continued
 - Other brands (HP hplip, Canon, Brother brscan): structure + research + links only; real support
   later, tested with users who own those scanners.
 - No `docker compose up` after an upload (t05): the `drivers` service becomes a long-running
@@ -30,8 +34,10 @@ plan adds the decisions and the shape; the implementer picks the route.
   plugin deb), sha256, size, supported USB ids/models; several versions per arch. A script
   (`scripts/driver_allowlist_add.py <file>`) reads a genuine release (hash, size, model list from
   the package's own data) and prints the entry for a reviewed commit. Include 6.7.80
-  (sha256 e403d833…0f01, 28,756,076 bytes; get the full hash from the user's upload under
-  /data/immascan/data/drivers or the file the user gave; never commit Epson files).
+  (sha256 e403d8338f4705b28244b8eef6833ae8a29a932f234b15b429798c78b5d70f01, 28,756,076 bytes).
+  Test files (never commit Epson files): /data/immascan-probe/epsonscan2/epsonscan2-bundle-6.7.80.0.x86_64.deb.tar.gz,
+  /data/immascan-probe/epsonscan2/v94/epsonscan2-bundle-6.7.94.0.x86_64.deb.tar.gz (c576ddf6…d9311),
+  /data/immascan-probe/epsonscan2/v94/epsonscan2-6.7.94.0-1.src.tar.gz (4fbf42d0…f0350).
 - Inner packages: accept the core and plugin `.deb` from inside the bundle by allowlisted hash.
 - Rejection reasons as API codes (RFC 9457) with UI text EN/TR: unknown file, folder/archive view
   (Windows hint: drag the downloaded file, not the opened folder), known file but unsupported
