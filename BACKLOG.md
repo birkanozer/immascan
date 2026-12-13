@@ -14,7 +14,7 @@ User request: on mobile the photo settings sit far below the photo; an Instagram
 - [ ] t01 mockups first (mobile and desktop, EN/TR) for the user to pick from: photo stays in view at the top (sticky), a horizontal strip of tool tabs under it (Crop/Rotate, Colour, Dust, Details: date/place/album, Faces), the active tool's controls (sliders, toggles) in a short panel below; before/after and zoom/loupe work by touch on the photo
 - [ ] t02 Review screen rebuilt on the chosen layout (mobile first; desktop the same model or a side-panel variant, decided at t01), keyboard and screen-reader access kept
 - [ ] t03 visual pass at 390 px and 1440 px, axe clean, light and dark
-- [ ] t04 place picking in Review redesigned (user did not like it): offline search and map pick in one integrated control (search results and the map in the same panel, pick from either), consistent button spacing
+- [ ] t04 place picking in Review redesigned (user did not like it): offline search and map pick in one integrated control (search results and the map in the same panel, pick from either), consistent button spacing; no separate "Save" step that is easy to miss: a place picked from search or the map is applied (autosave, with undo) or the pending change is made obvious
 
 ### m17-settings-redesign — fewer, clearer Settings pages · status: planned
 User review: Scanner drivers and Platform support could be one page; Places and Maps could be one page; help texts sit too far from their fields.
@@ -25,7 +25,7 @@ User review: Scanner drivers and Platform support could be one page; Places and 
 
 ### m18-scanner-drivers — broader, more automatic driver setup · status: planned
 User review: the driver page rejected `epsonscan2-bundle-6.7.80.0.x86_64.deb.tar.gz` ("not an official file ImmaScan recognises"); it should handle more brands and models and be more automatic. Facts: .tar.gz is accepted, but the allowlist holds only 6.7.94 (bundle + source); 6.7.80 is a genuine Epson bundle (sha256 e403d833…0f01, 28,756,076 bytes) that lacks the L3350. On Windows the downloaded .deb.tar.gz opens as a folder (built-in archive view), so users try to upload a folder.
-- [ ] t01 clearer rejection: tell apart "Epson file, version not supported (and why, e.g. lacks your model)", "unknown file", "folder"; link the right download; say on Windows to drag the downloaded file itself, not the opened folder
+- [ ] t01 clearer rejection (user: the reason must be reported clearly, and download links must point to the newest version): tell apart "Epson file, version not supported (and why, e.g. lacks your model)", "unknown file", "folder"; link the right download; say on Windows to drag the downloaded file itself, not the opened folder
 - [ ] t02 accept the inner packages too (core and plugin .deb from inside the bundle, by allowlisted hash), and several known versions per arch; a script that adds a new Epson release to the allowlist (hash, size, supported model ids read from the package) so updates are a quick reviewed change
 - [ ] t03 per-model support info: which scanner (USB id / model) each driver version supports, shown before upload; detect the connected scanner and say which file to get
 - [ ] t04 roadmap for other brands (HP hplip, Canon, Brother brscan): driver page structure that takes a brand plugin; research which are redistributable or user-upload only
@@ -47,6 +47,8 @@ User review: colour restoration has one preset (its Advanced details are good); 
 
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
+- [ ] Loupe (desktop too): when the loupe is on it must magnify right where the mouse/finger is (a lens that follows the pointer over the photo), not open a separate view somewhere else on the page.
+- [ ] Review: drop the "Rendered photo is updating…" status line; it flashes for a split second when a cached step (e.g. Dust) is toggled and shifts the layout. Show render progress without moving anything (e.g. a small spinner overlaid on the photo, only if the render takes longer than ~300 ms).
 - [ ] Layout: Review and Gallery page side margins differ from the other pages; use the same page container.
 - [ ] Maps: picking a country now fills the name, but the country dropdown keeps showing "–" instead of the chosen country.
 - [ ] Places: the GeoNames pack dropdown is not in alphabetical order of the shown (localised) names; sort with the UI locale's collation (Intl.Collator, Turkish rules for TR).
