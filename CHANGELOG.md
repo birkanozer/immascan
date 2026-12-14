@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.9.0] - 2026-12-14
+
+### Added
+
+- Restoration (m20): a test set of 51 openly licensed scans of real old prints (faded colour, strong colour cast, black and white, sepia, dark, plus a few colour prints in good condition), listed with source and licence in `reports/20261214_0357_restore-presets/manifest.csv` with their baseline numbers; the images stay outside the repo. `tools/restore_probe/measure.py` measures cast, clipping, contrast and tone before and after restoration and draws contact sheets.
+- Restoration presets (m20): Faded colour (the previous algorithm, renders unchanged), Strong colour cast, Black and white (neutral grey), Sepia (restores contrast, keeps the tone) and Dark or underexposed (also lifts the midtones; picked by hand only). The newer presets use gentler end points, so less clips. "Keep the print's tone" works with every preset: it fixes only the levels; unticked on Sepia it gives sepia to neutral. Review has a preset picker and the toggle; the instant preview and the render cache follow both.
+- Automatic restoration (m20): with it on, each new photo gets the preset its measurements call for (lightness, whites, colourfulness, overall tone and its hue, hue spread, colour variety), applied at once, or none when it looks fine. Review says which preset and why, with the photo's numbers, and the Compare slider checks it against the original. The README explains the rules and thresholds ("How automatic restoration chooses a preset"); they rest on a small real set. On it, all five colour prints in good condition stay untouched.
+- Restoration presets (m20): the Advanced controls show the starting values of the chosen preset and tone setting (`GET /api/photos/{id}/colour/auto?preset=&keep_tone=`), and gain a midtone-lift step that works with every preset (`advanced.lift`, 0.5–1). The instant preview matches the render closely for every preset: the colour table has 65 entries per channel for a midtone lift (`X-Lut-Size`). A kept tone keeps its full strength up to black and white (the user's choice), so on strongly toned prints a few pixels at the ends clip and the preview can miss them by more.
+- Default restoration preset (m20): in Settings next to "Restore photos automatically" (`PUT /api/settings/auto_colour` takes `preset`: `auto` or a preset) and per album (`presets.colour_preset`; `null` follows the setting). A fixed preset is applied to new photos instead of the automatic pick while automatic restoration is on; while it is off, nothing is applied and the photo's preset picker starts there.
+- Restoration tests (m20): synthetic aged prints for each type (faded, yellowed, magenta, black and white, sepia with and without its tone, dark), made from the test scene and a public-domain photo. Each is restored with its preset and must land within a set colour error of the clean picture; the sepia tone must keep its hue, and the automatic pick must name the preset. `tools/restore_probe/synthetic.py` writes the before/after numbers to the report folder, next to Faded colour's result on the same print and what automatic restoration applies. On these prints Strong colour cast is no better than Faded colour and Dark is worse; the tests pin only what each preset does that Faded colour cannot.
+
+### Changed
+
+- Automatic colour correction is now "Restore photos automatically". It no longer switches on only for faded prints: black-and-white, sepia and strongly cast prints get their own preset too, and dark prints get Faded colour (the Dark preset and its midtone lift are never chosen automatically). When it is off, nothing is suggested or applied, as before.
+- API (m20): colour settings carry `preset` (`faded`, `cast`, `bw`, `sepia`, `dark`; default `faded`) and `keep_tone` (`null` = the preset's own). A photo's `colour` also carries `pick` (`preset`, `reason` code, `keep_tone` and the measurements), which only the server writes; a `pick` sent in a PATCH or a colour-table request is ignored. Render versions cached before this release keep their keys: switching a setting back still finds them.
+
 ## [v1.8.1] - 2026-12-14
 
 ### Security

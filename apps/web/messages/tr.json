@@ -38,7 +38,7 @@
     "start": "Tara",
     "colour": "Bu tarama veya içe aktarmadan gelen fotoğraflar için otomatik renk düzeltme",
     "colourFollow": "Ayarlardaki seçimi izle",
-    "colourOn": "Açık: solmuş fotoğrafları düzelt",
+    "colourOn": "Açık: fotoğrafları onar",
     "colourOff": "Kapalı: fotoğrafları tarandığı gibi bırak",
     "colourHelp": "Varsayılan olarak kapalıdır, böylece özgün hâl korunur. Renk onarımını Gözden geçir ekranında tek tek fotoğraf için yine açabilirsiniz.",
     "job": "Tarama"
@@ -376,6 +376,26 @@
     "unknown": "Bir şeyler ters gitti."
   },
   "restore": {
+    "backToAuto": "Otomatiğe dön",
+    "pickedNoneUnused": "Otomatik kontrol: düzeltme gerekmiyor (kullanılmıyor).",
+    "pickedUnused": "Otomatik seçim: {preset} (kullanılmıyor).",
+    "presetAuto": "Fotoğraf başına seçilir (otomatik)",
+    "preset": "Hazır ayar",
+    "preset_faded": "Solmuş renk",
+    "preset_cast": "Güçlü renk kayması",
+    "preset_bw": "Siyah beyaz",
+    "preset_sepia": "Sepya",
+    "preset_dark": "Karanlık ya da az pozlanmış",
+    "keepTone": "Baskının tonunu koru",
+    "picked": "Otomatik seçildi: {preset}.",
+    "pickedNone": "Otomatik kontrol: düzeltme gerekmiyor.",
+    "reason_dark": "Karanlık bir baskı (ortalama açıklık {lightness, number}, {limit_dark, number} altında): solmuş renk düzeltmesi, hiçbir şey açılmaz. Karanlık hazır ayarı orta tonları elle açabilir.",
+    "reason_toned": "Tek bir kahverengi ton (renk açısı {hue, number}°, güç {tone, number}, en az {limit_sepia_tone, number}) ve başka renk yok: sepya ya da tonlanmış bir baskı, bu yüzden tonu korunuyor.",
+    "reason_grey": "Neredeyse hiç renk yok ya da yalnızca hafif bir ton var (ton gücü {tone, number}): siyah beyaz bir baskı olarak ele alınıyor.",
+    "reason_cast": "Resmin tamamı tek bir renge kaymış (renk açısı {hue, number}°, güç {tone, number}, en az {limit_cast_tone, number}; ortalama renk {chroma, number}).",
+    "reason_faded": "Renkler solmuş (ortalama renk {chroma, number}, {limit_faded_chroma, number} altında) ve beyazlar grileşmiş (en açık tonlar {white, number}, {limit_faded_white, number} altında).",
+    "reason_drift": "Siyahlar açılmış ve renk kanalları birbirinden kaymış ya da kağıt kenarı sararmış (solma puanı {fade, number}, en az {limit_fade, number}).",
+    "reason_fine": "Renkler normal (ortalama renk {chroma, number}, ton gücü {tone, number}) ve beyazlar temiz (en açık tonlar {white, number}).",
     "saveMask": "Kaydet ve onayla",
     "duplicateSide": "Öteki fotoğraf",
     "duplicate": "Kopya",
@@ -405,6 +425,8 @@
     "strength": "Güç %{n}",
     "clahe": "Yerel kontrast",
     "advanced": {
+      "balanceKept": "Baskının tonu korunurken kullanılmaz.",
+      "lift": "Orta tonları aç (1 = yok)",
       "title": "Gelişmiş",
       "loading": "Otomatik değerler hesaplanıyor…",
       "failed": "Otomatik değerler hesaplanamadı.",
@@ -693,9 +715,11 @@
     "versionDaysHelp": "Düzenlerken her işlenmiş sürüm sunucuda saklanır; bir adımı geri aldığınızda hemen görünür. Fotoğraf başına en yeni altı sürüm ve güncel sürüm saklanır; bir fotoğraf hazır ya da dışa aktarılmış olup bu kadar gün değişmeden kalınca yalnızca güncel sürümü kalır. Dışa aktarılan bir fotoğrafı temizlemek hepsini siler."
   },
   "autoColour": {
+    "preset": "Yeni fotoğrafların başladığı hazır ayar",
+    "presetHelp": "\"Fotoğraf başına seçilir\" otomatik onarımın her fotoğraf için seçmesini sağlar. Sabit bir hazır ayar (örneğin kahverengi baskılardan oluşan bir albüm için Sepya) bunun yerine her yeni fotoğrafa uygulanır ya da otomatik onarım kapalıyken Gözden geçir ekranının başladığı ayardır. Bir albüm kendi ayarını belirleyebilir.",
     "title": "Renk düzeltme",
-    "label": "Solmuş fotoğrafları otomatik düzelt",
-    "help": "Varsayılan olarak kapalıdır, fotoğraflarınız tarandığı gibi kalır. Açıkken yeni kesilen ve solmuş görünen fotoğraflara renk onarımı uygulanır (Gözden geçir ekranında fotoğraf başına yine değiştirebilirsiniz). Tarama sayfası bunu tek bir tarama veya içe aktarma için geçersiz kılabilir. Daha önce kesilen fotoğraflar ayarlarını korur."
+    "label": "Fotoğrafları otomatik onar",
+    "help": "Varsayılan olarak kapalıdır, fotoğraflarınız tarandığı gibi kalır. Açıkken yeni kesilen her fotoğrafa ona uyan onarım hazır ayarı (solmuş renk, güçlü renk kayması, siyah beyaz, sepya, karanlık) hemen uygulanır; Gözden geçir ekranı hangisinin neden seçildiğini gösterir, önce/sonra görünümü onu orijinalle karşılaştırır. Hazır ayarı fotoğraf başına değiştirebilir ya da kapatabilirsiniz. Tarama sayfası bunu tek bir tarama veya içe aktarma için geçersiz kılabilir. Daha önce kesilen fotoğraflar ayarlarını korur."
   },
   "stageSettings": {
     "title": "Yaşam evreleri",
@@ -706,6 +730,7 @@
     "saved": "Kaydedildi."
   },
   "albums": {
+    "colourPreset": "Onarım hazır ayarı",
     "album": "Albüm",
     "move": "Taşı",
     "moveMany": "Seçili {count} fotoğrafı albüme taşı",

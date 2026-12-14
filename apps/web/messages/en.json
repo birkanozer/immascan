@@ -38,7 +38,7 @@
     "start": "Scan",
     "colour": "Automatic colour correction for photos from this scan or import",
     "colourFollow": "Follow the setting in Settings",
-    "colourOn": "On: correct faded photos",
+    "colourOn": "On: restore the photos",
     "colourOff": "Off: keep the photos as scanned",
     "colourHelp": "Off by default, so originals are kept. You can still turn colour restoration on for a single photo in Review.",
     "job": "Scan"
@@ -376,6 +376,26 @@
     "unknown": "Something went wrong."
   },
   "restore": {
+    "backToAuto": "Back to automatic",
+    "pickedNoneUnused": "Automatic check: no correction needed (not in use).",
+    "pickedUnused": "Automatic pick: {preset} (not in use).",
+    "presetAuto": "Picked per photo (automatic)",
+    "preset": "Preset",
+    "preset_faded": "Faded colour",
+    "preset_cast": "Strong colour cast",
+    "preset_bw": "Black and white",
+    "preset_sepia": "Sepia",
+    "preset_dark": "Dark or underexposed",
+    "keepTone": "Keep the print's tone",
+    "picked": "Chosen automatically: {preset}.",
+    "pickedNone": "Automatic check: no correction needed.",
+    "reason_dark": "A dark print (mean lightness {lightness, number}, below {limit_dark, number}): faded-colour correction, nothing lifted. The Dark preset can lift the midtones by hand.",
+    "reason_toned": "One brown tone (hue {hue, number}°, strength {tone, number}, from {limit_sepia_tone, number}) and no other colours: a sepia or toned print, so its tone is kept.",
+    "reason_grey": "Almost no colour, or only a faint tone (tone strength {tone, number}): treated as a black-and-white print.",
+    "reason_cast": "The whole picture leans to one hue (hue {hue, number}°, strength {tone, number}, from {limit_cast_tone, number}; mean colour {chroma, number}).",
+    "reason_faded": "The colours faded (mean colour {chroma, number}, below {limit_faded_chroma, number}) and the whites went grey (lightest tones {white, number}, below {limit_faded_white, number}).",
+    "reason_drift": "The blacks lifted and the colour channels drifted apart, or the paper border yellowed (fade score {fade, number}, from {limit_fade, number}).",
+    "reason_fine": "Normal colours (mean colour {chroma, number}, tone strength {tone, number}) and clean whites (lightest tones {white, number}).",
     "saveMask": "Save and approve",
     "duplicateSide": "The other photo",
     "duplicate": "Duplicate",
@@ -405,6 +425,8 @@
     "strength": "Strength {n} %",
     "clahe": "Local contrast",
     "advanced": {
+      "balanceKept": "Not used while the print's tone is kept.",
+      "lift": "Midtone lift (1 = none)",
       "title": "Advanced",
       "loading": "Working out the automatic values…",
       "failed": "The automatic values could not be worked out.",
@@ -693,9 +715,11 @@
     "versionDaysHelp": "While you edit, each processed version is kept on the server, so switching a step back shows at once. The six newest versions per photo are kept, plus the current one; once a photo is ready or exported and left unchanged this many days, only its current version stays. Clearing an exported photo removes them all."
   },
   "autoColour": {
+    "preset": "Preset new photos start from",
+    "presetHelp": "\"Picked per photo\" lets automatic restoration choose for each photo. A fixed preset (for example Sepia for an album of brown prints) is applied to every new photo instead, or is the one Review starts from when automatic restoration is off. An album can set its own.",
     "title": "Colour correction",
-    "label": "Correct faded photos automatically",
-    "help": "Off by default, so your photos stay as scanned. When on, newly cut photos that look faded get colour restoration (you can still change it per photo in Review). The Scan page can override this for one scan or import. Photos cut earlier keep their settings."
+    "label": "Restore photos automatically",
+    "help": "Off by default, so your photos stay as scanned. When on, each newly cut photo gets the restoration preset that suits it (faded colour, strong colour cast, black and white, sepia, dark), applied at once; Review says which one and why, and the before/after view compares it with the original. You can switch the preset or turn it off per photo. The Scan page can override this for one scan or import. Photos cut earlier keep their settings."
   },
   "stageSettings": {
     "title": "Life stages",
@@ -706,6 +730,7 @@
     "saved": "Saved."
   },
   "albums": {
+    "colourPreset": "Restoration preset",
     "album": "Album",
     "move": "Move",
     "moveMany": "Move {count} selected to album",

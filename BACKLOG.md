@@ -7,14 +7,6 @@
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
 <!-- Agreed order (2026-12-14): Fixes + m18 in parallel, then m20 + m19, then m16 + m17 (m16/m17 start with a mockup discussion once the others ship), m15 last. One release per milestone. Review-screen fixes (loupe, slider, render status, face-box undo) are done inside m16. -->
 
-### m20-restore-presets — more restoration presets · status: planned
-User review: colour restoration has one preset (its Advanced details are good); other photo types need their own. Today there is one colour algorithm (fade correction: levels, neutral balance, gamma, LAB lightness, optional CLAHE) which leaves sepia and black-and-white prints alone, plus dust repair (MI-GAN) as a separate step.
-- [ ] t00 real test material first (user: work from real scans, not only synthetic ones): collect raw, uncorrected scans of old prints from openly licensed archives (public domain / CC: e.g. Library of Congress, Wikimedia Commons, Flickr Commons) covering faded colour, B&W, sepia, colour cast, dark; keep the images out of git (no real faces in the repo), commit only a manifest (URL, licence, type) and the measured results; contact sheets for the user to judge by eye
-- [ ] t01 presets (user decisions: with auto correction off nothing is suggested; with it on the app suggests a preset automatically (ruling pending confirmation: and applies it), and how it picks is documented clearly in the README; "keep tone" is an option on every preset, not only sepia): Faded colour (today's), Black and white (neutral grey, contrast/levels, remove colour cast), Sepia (keep the tone, restore contrast) and Sepia to neutral (remove the tone), Strong colour cast (heavy yellow/magenta shift), Dark/underexposed
-- [ ] t02 presets feed the same Advanced controls (preset = starting values), work with the instant preview LUT and render cache; per-album/global default preset
-- [ ] t03 test set with synthetic aged prints per type, measured before/after
-
-
 ### m16-editor-layout — Instagram-style photo editor layout · status: planned
 User request: on mobile the photo settings sit far below the photo; an Instagram-like editor would be better, and the desktop version could work the same way.
 - [ ] t01 mockups first (mobile and desktop, EN/TR) for the user to pick from: photo stays in view at the top (sticky), a horizontal strip of tool tabs under it (Crop/Rotate, Colour, Dust, Details: date/place/album, Faces), the active tool's controls (sliders, toggles) in a short panel below; before/after and zoom/loupe work by touch on the photo
@@ -55,6 +47,7 @@ Source: user request 2026-12-14 (triaged from Incoming).
 - [ ] Scan: when the device sends no image (Epson Scan 2 says "Document feeder out of documents" for any empty first page, seen on an L3350 with no paper/ink while on the flatbed), answer a `scanner_not_ready` code with "check the scanner's panel" instead of the generic `scan_failed`.
 
 ## Later
+- Restoration presets (m20 leftovers): Strong colour cast renders no better than Faded colour on the synthetic set, and the Dark preset scores worse than Faded; tune or drop them after real scans show it. A yellowed colour portrait can be taken for Sepia (auto leaves it nearly uncorrected, ΔE 20). Kept tones clip at the ends on strongly toned prints and the browser preview can miss by up to ~33 levels on a few edge pixels (shortcut in restore.py).
 - Faces: two runner re-keys at the same moment (a face job and a Models page load) can hit a database integrity error; one failed request or job, no data lost, the next batch heals it (m19 known edge).
 - Faces: buffalo_s uses buffalo_l's 0.35 match cut-off; tune it on real photos. The model runner image is 476 MB; look for a dependency trim.
 - Jobs screen lists the newest 50 jobs only (no paging, no filter); Review lists the first 200 photos of a view.

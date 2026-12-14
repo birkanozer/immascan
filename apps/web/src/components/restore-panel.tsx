@@ -3,10 +3,10 @@ import {useQuery} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useEffect, useState} from 'react';
 import {api} from '@/lib/api';
-import type {Advanced} from '@/lib/colour';
+import {type Advanced, type AutoPick, keepsTone, NO_ADVANCED, PRESETS, type Preset, pickInEffect, pickReason, pickSettings} from '@/lib/colour';
 import {ColourAdvanced} from './colour-advanced';
 
-export type Colour = {enabled: boolean; strength: number; clahe: boolean; advanced: Advanced};
+export type Colour = {enabled: boolean; strength: number; clahe: boolean; advanced: Advanced; preset: Preset; keep_tone: boolean | null; pick: AutoPick | null};
 
 /** Colour restoration controls for one photo. The strength slider saves after a pause, so a
  * drag queues one render, not one per step; `onLive` gets every unsaved value at once, for the
@@ -24,6 +24,11 @@ export function ColourControls({
 }) {
   const t = useTranslations('restore');
   const [draft, setDraft] = useState<number | null>(null); // mount with key={photo.id}
+  const [gen, setGen] = useState(0); // preset or tone switches: an unsaved Advanced draft is dropped
+  const switchTo = (c: Colour) => {
+    setGen((g) => g + 1);
+    onChange(c);
+  };
   const strength = draft ?? colour.strength;
   useEffect(() => {
     if (draft === null || draft === colour.strength) return;
@@ -33,6 +38,9 @@ export function ColourControls({
     }, 400);
     return () => clearTimeout(timer);
   }, [draft, colour, onChange]);
+  const {pick} = colour;
+  const why = pick && pickReason(pick);
+  const inEffect = pick && pickInEffect(colour, pick);
 
   return (
     <fieldset className="panel">
@@ -41,6 +49,33 @@ export function ColourControls({
         <input type="checkbox" checked={colour.enabled} onChange={(e) => onChange({...colour, enabled: e.target.checked})} />
         {t('colourOn')}
       </label>
+      <label>
+        {t('preset')}
+        {/* a preset is the starting values of the Advanced steps: switching drops the overrides */}
+        <select value={colour.preset} disabled={!colour.enabled} onChange={(e) => switchTo({...colour, preset: e.target.value as Preset, keep_tone: null, advanced: NO_ADVANCED})}>
+          {PRESETS.map((p) => (
+            <option key={p} value={p}>
+              {t(`preset_${p}`)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={keepsTone(colour)} disabled={!colour.enabled} onChange={(e) => switchTo({...colour, keep_tone: e.target.checked})} />
+        {t('keepTone')}
+      </label>
+      {pick && why && (
+        <p>
+          <small>
+            {pick.preset ? t(inEffect ? 'picked' : 'pickedUnused', {preset: t(`preset_${pick.preset}`)}) : t(inEffect ? 'pickedNone' : 'pickedNoneUnused')} {t(why.key, why.values)}
+          </small>{' '}
+          {!inEffect && (
+            <button type="button" className="btn" onClick={() => switchTo({...colour, ...pickSettings(pick, colour.preset), advanced: NO_ADVANCED})}>
+              {t('backToAuto')}
+            </button>
+          )}
+        </p>
+      )}
       <label>
         {t('strength', {n: strength})}
         <input
@@ -65,7 +100,7 @@ export function ColourControls({
         />
         {t('clahe')}
       </label>
-      <ColourAdvanced photoId={photoId} colour={colour} onChange={onChange} onLive={onLive} />
+      <ColourAdvanced photoId={photoId} colour={colour} gen={gen} onChange={onChange} onLive={onLive} />
     </fieldset>
   );
 }

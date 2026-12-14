@@ -10,6 +10,7 @@ export type Advanced = {
   l_black: number | null;
   l_white: number | null;
   clahe_clip: number | null;
+  lift: number | null;
 };
 export type AdvancedKey = keyof Advanced;
 export type ColourAuto = {
@@ -21,6 +22,7 @@ export type ColourAuto = {
   l_black: number;
   l_white: number;
   clahe_clip: number;
+  lift: number;
   fade: number;
 };
 
@@ -34,6 +36,7 @@ export const NO_ADVANCED: Advanced = {
   l_black: null,
   l_white: null,
   clahe_clip: null,
+  lift: null,
 };
 
 export const RANGES: Record<AdvancedKey, {min: number; max: number; step: number}> = {
@@ -46,6 +49,7 @@ export const RANGES: Record<AdvancedKey, {min: number; max: number; step: number
   l_black: {min: 0, max: 40, step: 1},
   l_white: {min: 60, max: 100, step: 1},
   clahe_clip: {min: 0.5, max: 5, step: 0.1},
+  lift: {min: 0.5, max: 1, step: 0.05},
 };
 
 /** The automatic value of a step, from `GET /photos/{id}/colour/auto`. */
@@ -61,16 +65,71 @@ export function clampStep(key: AdvancedKey, v: number): number {
   return Math.min(max, Math.max(min, Number(snapped.toFixed(2))));
 }
 
-type ColourSettings = {enabled: boolean; strength: number; clahe: boolean; advanced: Advanced};
+/** Restoration presets (API `Preset`), in the order the picker lists them. */
+export const PRESETS = ['faded', 'cast', 'bw', 'sepia', 'dark'] as const;
+export type Preset = (typeof PRESETS)[number];
+/** The preset new photos start from (Settings, an album): a fixed one, or picked per photo. */
+export type DefaultPreset = Preset | 'auto';
+
+/** The automatic choice for a photo and the measurements behind it (API `Pick`). */
+export type AutoPick = {
+  preset: Preset | null;
+  reason: 'dark' | 'toned' | 'grey' | 'cast' | 'faded' | 'drift' | 'fine';
+  keep_tone: boolean;
+  lightness: number;
+  white: number;
+  chroma: number;
+  hue_spread: number;
+  variety: number;
+  tone: number;
+  tone_hue: number;
+  fade: number;
+  limits?: Record<string, number>; // the thresholds the rules used (missing on picks made before)
+};
+
+type ColourSettings = {enabled: boolean; strength: number; clahe: boolean; advanced: Advanced; preset: Preset; keep_tone: boolean | null};
+
+/** Whether the tone is kept: the photo's own choice, else the preset's (only Sepia keeps it). */
+export const keepsTone = (c: Pick<ColourSettings, 'preset' | 'keep_tone'>) => c.keep_tone ?? c.preset === 'sepia';
+
+/** Message key and values for "chosen because …": the reason with the measurements it rests on,
+ * rounded, and the thresholds the API sent with the pick as `limit_<name>` (never typed into
+ * the messages, so tuning a threshold cannot leave a stale number in the UI). */
+export function pickReason(pick: AutoPick): {key: string; values: Record<string, number>} {
+  const r = (v: number, d = 0) => Number(v.toFixed(d));
+  const limits = Object.fromEntries(Object.entries(pick.limits ?? {}).map(([k, v]) => [`limit_${k}`, v]));
+  return {
+    key: `reason_${pick.reason}`,
+    values: {lightness: r(pick.lightness), white: r(pick.white), chroma: r(pick.chroma), tone: r(pick.tone), hue: r(pick.tone_hue), spread: r(pick.hue_spread, 2), fade: r(pick.fade, 2), ...limits},
+  };
+}
+
+/** The settings the automatic pick stands for: its preset applied (a toned print keeps its tone), or off. */
+export function pickSettings(pick: AutoPick, current: Preset): {enabled: boolean; preset: Preset; keep_tone: boolean | null} {
+  return {enabled: pick.preset !== null, preset: pick.preset ?? current, keep_tone: pick.keep_tone ? true : null};
+}
+
+/** An unsaved Advanced draft belongs to the preset and tone it was made on (`gen` counts the
+ * switches): after a switch it is dropped, never saved onto the new preset. */
+export type Draft = {gen: number; values: Partial<Advanced>};
+export const liveDraft = (draft: Draft, gen: number): Partial<Advanced> => (draft.gen === gen ? draft.values : {});
+
+/** Whether the photo still has what the automatic pick chose (the user may have switched). */
+export function pickInEffect(c: Pick<ColourSettings, 'enabled' | 'preset' | 'keep_tone'>, pick: AutoPick): boolean {
+  const auto = pickSettings(pick, c.preset);
+  return c.enabled === auto.enabled && (!auto.enabled || (c.preset === auto.preset && keepsTone(c) === keepsTone(auto)));
+}
 
 /** Same colour settings, whatever the key order (the server's answer and a local copy). */
 export const sameColour = (a: ColourSettings, b: ColourSettings) =>
   a.enabled === b.enabled &&
   a.strength === b.strength &&
   a.clahe === b.clahe &&
+  a.preset === b.preset &&
+  keepsTone(a) === keepsTone(b) &&
   (Object.keys(NO_ADVANCED) as AdvancedKey[]).every((k) => (a.advanced[k] ?? null) === (b.advanced[k] ?? null));
 
-/** Query key part for the colour table: only what changes it (on/off and the Advanced values;
- * strength is blended in the browser, CLAHE is left to the render). */
+/** Query key part for the colour table: only what changes it (on/off, the preset, the tone and
+ * the Advanced values; strength is blended in the browser, CLAHE is left to the render). */
 export const lutKey = (c: ColourSettings) =>
-  c.enabled ? (Object.keys(NO_ADVANCED) as AdvancedKey[]).map((k) => c.advanced[k] ?? null).join(',') : 'off';
+  c.enabled ? [c.preset, keepsTone(c), ...(Object.keys(NO_ADVANCED) as AdvancedKey[]).map((k) => c.advanced[k] ?? null)].join(',') : 'off';

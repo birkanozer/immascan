@@ -29,7 +29,7 @@ from immascan_api import embeddings, imaging, jobs
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, new_id
-from immascan_api.models import ExportHash, Job, JobStatus, Photo, Scan, Setting
+from immascan_api.models import Album, ExportHash, Job, JobStatus, Photo, Scan, Setting
 
 log = logging.getLogger(__name__)
 GAMMA = (0.6, 1.6)  # per-channel midtone correction limits
@@ -62,16 +62,51 @@ class AdvancedIn(BaseModel):
         None  # LAB lightness that becomes white
     )
     clahe_clip: Annotated[float, Field(ge=0.5, le=5)] | None = None  # local contrast clip limit
+    lift: Annotated[float, Field(ge=0.5, le=1)] | None = None  # midtone lift: L gamma, 1 = none
+
+
+Preset = Literal["faded", "bw", "sepia", "cast", "dark"]
+DefaultPreset = Preset | Literal["auto"]  # "auto": picked per photo (`pick_preset`)
 
 
 class ColourIn(BaseModel):
     """Sent whole: a field left out takes its default (`enabled` true), not the stored value."""
 
     model_config = ConfigDict(extra="forbid")
-    enabled: bool = True  # FR-13 on; new photos: on when faded (auto_colour)
+    enabled: bool = True  # FR-13 on; new photos: by the automatic pick when it is on (auto_colour)
     strength: Annotated[int, Field(ge=0, le=100)] = 100
     clahe: bool = False
     advanced: AdvancedIn = Field(default_factory=AdvancedIn)
+    preset: Preset = "faded"
+    keep_tone: bool | None = None  # None: the preset's own (only Sepia keeps its tone)
+
+
+Reason = Literal["dark", "toned", "grey", "cast", "faded", "drift", "fine"]
+
+
+class Pick(BaseModel):
+    """The automatic choice for a print and the measurements behind it (`pick_preset`), so the
+    UI can say why; `preset` None means nothing needed correcting (reason "fine")."""
+
+    preset: Preset | None
+    reason: Reason
+    keep_tone: bool  # a toned monochrome print: whatever the preset, its tone stays
+    lightness: float  # mean LAB L of the picture
+    white: float  # its 99th percentile: how white the whites still are
+    chroma: float  # mean LAB chroma
+    hue_spread: float  # 0: one hue (monochrome or a cast), about 0.5: a normal colour scene
+    variety: float  # mean a*/b* distance from the overall tint: the print's own colours
+    tone: float  # chroma of the mean a*/b*: how strongly the print leans to one hue
+    tone_hue: float  # that hue, degrees (sepia browns are 40-100)
+    fade: float  # the fade score of `colour_params`
+    limits: dict[str, float] = Field(default_factory=lambda: dict(LIMITS))  # thresholds it met
+
+
+class ColourOut(ColourIn):
+    """What is stored and shown: the settings plus the automatic pick, which only the server
+    writes (a client's copy is ignored) and which edits keep."""
+
+    pick: Pick | None = None
 
 
 class DustIn(BaseModel):
@@ -93,6 +128,30 @@ LIFTED_BLACK = (0.025, 0.25)  # darkest channel's 0.5th percentile (0..1) on a f
 MONO_CHROMA = 6.0  # mean Lab chroma after the stretch below which a print is monochrome
 CAST_DEAD_ZONE = 12.0  # chroma of the near-neutral midtones that is the scene, not a cast
 MAX_PAPER_GAIN = 1.5  # a yellowed border lifts blue at most this much
+GENTLE = (0.1, 99.9)  # end points of the newer presets: a faded print's stretch clips 1-3 % an end
+LIFT_TO = 0.45  # Dark: the median lightness is lifted to this (0..1) ...
+MAX_LIFT = 0.5  # ... by an L gamma no stronger than this
+LIFT_TOE = 0.08  # below this lightness (0..1) the lift is a straight line (noise, table)
+
+
+class PresetSpec(BaseModel):
+    pct: tuple[float, float] = PCT  # per-channel stretch end points
+    l_pct: tuple[float, float] = PCT  # lightness levels end points
+    dead_zone: float = CAST_DEAD_ZONE
+    max_ab: float = MAX_AB_SHIFT
+    grey: bool = False  # neutralised means no colour at all (black and white, sepia to neutral)
+    keep_tone: bool = False
+    lift: bool = False  # midtone lift on L (Dark)
+
+
+PRESETS = {
+    "faded": PresetSpec(),  # the original algorithm, unchanged
+    "bw": PresetSpec(pct=GENTLE, l_pct=GENTLE, dead_zone=0, grey=True),
+    "sepia": PresetSpec(pct=GENTLE, l_pct=GENTLE, dead_zone=0, grey=True, keep_tone=True),
+    # gentler channel end points or a smaller dead zone leave more cast (measured on the set)
+    "cast": PresetSpec(l_pct=GENTLE, max_ab=20),
+    "dark": PresetSpec(pct=GENTLE, l_pct=GENTLE, lift=True),
+}
 
 
 def to_unit(img: pyvips.Image) -> pyvips.Image:
@@ -126,20 +185,29 @@ def inset(rgb: NDArray[np.float32]) -> tuple[Box, NDArray[np.float32] | None]:
     return (top, bottom, left, right), edge if paper else None
 
 
-def colour_params(rgb: NDArray[np.float32], adv: AdvancedIn | None = None) -> dict[str, Any]:
+def colour_params(
+    rgb: NDArray[np.float32],
+    adv: AdvancedIn | None = None,
+    preset: Preset = "faded",
+    keep_tone: bool | None = None,
+) -> dict[str, Any]:
     """Correction for a downscaled photo (float 0..1 RGB), applied by `apply_colour`:
     per-channel percentile stretch (lo, hi); neutral balance, a gain that makes the paper
     border white (prints without one get none: grey-world would take a warm pavement or a
     blue sea for a cast); per-channel gamma that makes the near-neutral midtones grey (black
     and white stay put); then LAB levels: L stretch and a residual a/b shift. `adv` overrides
     single steps (end point percentiles, balance share, gamma, L levels); later steps are
-    computed from the overridden earlier ones."""
+    computed from the overridden earlier ones. The preset (PRESETS) sets end points, how much
+    cast is removed, whether colour goes entirely (`grey`) and a midtone lift; keeping the tone
+    stretches all channels alike and skips the neutral steps (balance, gamma, a/b shift)."""
     adv = adv or AdvancedIn()
+    spec = PRESETS[preset]
+    keep = spec.keep_tone if keep_tone is None else keep_tone
     (top, bottom, left, right), paper = inset(rgb)
     h, w = rgb.shape[:2]
     px = rgb[top : h - bottom, left : w - right].reshape(-1, 3)
-    lo = np.percentile(px, PCT[0] if adv.black_pct is None else adv.black_pct, axis=0)
-    hi = np.percentile(px, PCT[1] if adv.white_pct is None else adv.white_pct, axis=0)
+    lo = np.percentile(px, spec.pct[0] if adv.black_pct is None else adv.black_pct, axis=0)
+    hi = np.percentile(px, spec.pct[1] if adv.white_pct is None else adv.white_pct, axis=0)
     # dyes fading unevenly: channel end points drift apart; uniformly low highs are exposure
     drift = max(np.ptp(hi), 2 * np.ptp(lo))
     # fading lightens every dye, so no channel keeps its black; but a print with nothing dark
@@ -148,9 +216,11 @@ def colour_params(rgb: NDArray[np.float32], adv: AdvancedIn | None = None) -> di
     mid = (lo + hi) / 2
     span = np.maximum(hi - lo, 1 / MAX_GAIN)
     lo, hi = np.minimum(lo, mid - span / 2), np.maximum(hi, mid + span / 2)
+    if keep:  # one stretch for all channels: their balance, the tone, stays
+        lo, hi = np.full(3, lo.min()), np.full(3, hi.max())
     x = np.clip((px - lo) / (hi - lo), 0, 1)
     gain = np.ones(3)
-    if paper is not None:
+    if paper is not None and not keep:
         white = np.clip((paper - lo) / (hi - lo), 0.05, 1)
         gain = np.clip(white.max() / white, 1, MAX_PAPER_GAIN)
     yellowed = gain.max() - 1  # a paper border needing a lift is itself a sign of age
@@ -160,20 +230,26 @@ def colour_params(rgb: NDArray[np.float32], adv: AdvancedIn | None = None) -> di
     # toned or black-and-white: the stretch leaves (nearly) no colour, and toning is no fade
     mono = float(np.hypot(*_lab(x[:: max(1, len(x) // 20000)])[:, 1:].T).mean()) < MONO_CHROMA
     fade = 0.0 if mono else max(yellowed, drift if lifted else 0.0)
-    gamma, share = _cast(x)
+    gamma, share = (np.ones(3), 0.0) if keep else _cast(x, spec.dead_zone)
     for c, g in enumerate((adv.gamma_r, adv.gamma_g, adv.gamma_b)):
         if g is not None:
             gamma[c] = g
     lab = _lab(x**gamma)
-    l_lo, l_hi = np.percentile(lab[:, 0], [0.5, 99.5])
+    l_lo, l_hi = np.percentile(lab[:, 0], spec.l_pct)
     l_lo, l_hi = min(l_lo, 50 - 50 / MAX_GAIN), max(l_hi, 50 + 50 / MAX_GAIN)
     l_lo, l_hi = adv.l_black if adv.l_black is not None else l_lo, adv.l_white or l_hi
     grey = _neutral_mask(lab)
-    ab = -share * np.median(lab[grey, 1:], axis=0) if grey.any() else np.zeros(2)
+    sat = 0.0 if spec.grey and not keep else 1.0
+    ab = -share * np.median(lab[grey, 1:], axis=0) if grey.any() and sat else np.zeros(2)
+    lift = 1.0
+    if spec.lift:  # the gamma that takes the median lightness after the levels to LIFT_TO
+        median = np.clip((np.median(lab[:, 0]) - l_lo) / (l_hi - l_lo), 0.01, 0.99)
+        lift = float(np.clip(np.log(LIFT_TO) / np.log(median), MAX_LIFT, 1))
+    lift = lift if adv.lift is None else adv.lift
     return {
         "lo": lo.tolist(), "hi": hi.tolist(), "gain": gain.tolist(), "gamma": gamma.tolist(),
-        "l": [float(l_lo), float(l_hi)], "ab": np.clip(ab, -MAX_AB_SHIFT, MAX_AB_SHIFT).tolist(),
-        "fade": float(fade),
+        "l": [float(l_lo), float(l_hi)], "ab": np.clip(ab, -spec.max_ab, spec.max_ab).tolist(),
+        "fade": float(fade), "lift": lift, "sat": sat, "keep": keep,
     }  # fmt: skip
 
 
@@ -192,21 +268,99 @@ def _neutral_mask(lab: NDArray[np.float32]) -> NDArray[np.bool_]:
     return np.asarray(mid & (chroma <= min(np.percentile(chroma[mid], 20), 30)))
 
 
-def _cast(x: NDArray[np.float32]) -> tuple[NDArray[np.float64], float]:
+def _cast(x: NDArray[Any], dead_zone: float = CAST_DEAD_ZONE) -> tuple[NDArray[np.float64], float]:
     """(Per-channel gamma that makes the near-neutral midtones grey, the share of it to use).
     Scenes have a tint of their own (a warm pavement, the light off a sea), so a cast within
-    CAST_DEAD_ZONE of grey is left alone and only the excess over it is corrected."""
+    `dead_zone` of grey is left alone and only the excess over it is corrected."""
     lab = _lab(x)
     grey = _neutral_mask(lab)
     if not grey.any():
         return np.ones(3), 0.0
     cast = float(np.hypot(*np.median(lab[grey, 1:], axis=0)))
-    share = max(0.0, cast - CAST_DEAD_ZONE) / max(cast, 1e-6)
+    share = max(0.0, cast - dead_zone) / max(cast, 1e-6)
     # least squares over the grey pixels: x_c ** gamma_c ≈ their channel mean
     lx = np.log(np.clip(x[grey], 0.02, 1))
     lg = np.log(np.clip(x[grey].mean(1), 0.02, 1))[:, None]
     gamma = np.clip((lx * lg).sum(0) / (lx * lx).sum(0), *GAMMA)
     return gamma**share, share
+
+
+DARK_L = 32.0  # mean lightness below which a print is dark (underexposed or a dark scene)
+# (user 2026-12-14: on dark prints Faded colour looked better than Dark, which stays manual)
+MONO_SPREAD = 0.1  # hue spread below which the colourful pixels share one hue ...
+MONO_VARIETY = 13.0  # ... and colour variety (mean a*/b* distance from the tint) below which
+# the print has no colours of its own under that hue (a yellowed colour print has)
+SEPIA_TONE = 6.5  # tone (chroma of the mean a*/b*) from which a one-hue print is toned
+SEPIA_HUES = (40.0, 100.0)  # the hue angles of sepia, brown and yellowed prints
+CAST_TONE = 12.0  # a one-hue print this tinted, outside the sepia hues, is a colour cast
+CAST_CHROMA = 40.0  # mean chroma of a one-hue print that is a tinted colour print, not a sepia
+# card (strongly toned cards reach 28 out of sample, yellow-cast colour prints 48-52)
+FADED_WHITE = 87.5  # 99th percentile lightness below which the whites have gone grey ...
+FADED_CHROMA = 20.0  # ... in a print that lost colour too (a vivid scene may lack whites)
+
+
+LIMITS: dict[str, float] = {  # sent with each pick, so the UI quotes the numbers the rules used
+    "dark": DARK_L, "sepia_tone": SEPIA_TONE, "sepia_hue_from": SEPIA_HUES[0],
+    "sepia_hue_to": SEPIA_HUES[1], "cast_tone": CAST_TONE, "cast_chroma": CAST_CHROMA,
+    "faded_white": FADED_WHITE, "faded_chroma": FADED_CHROMA, "fade": FADE_MIN,
+}  # fmt: skip
+
+
+def pick_preset(rgb: NDArray[np.float32]) -> Pick:
+    """The preset for a print (float 0..1 RGB, the measuring copy), decided on the picture
+    inside its paper border, first rule that holds: dark (mean lightness below DARK_L) gets
+    Faded colour, never Dark (that preset is the user's to pick); one
+    hue (hue spread below MONO_SPREAD, little colour variety): mostly colour (CAST_CHROMA)
+    or a strong tint outside the sepia hues (CAST_TONE) is a cast, a sepia hue at least
+    SEPIA_TONE strong is toned, else grey; a colour print leaning to one hue as a whole
+    (CAST_TONE) is a cast; one whose whites went grey while its colours faded (FADED_WHITE,
+    FADED_CHROMA) or with the fade score of `colour_params` is faded; else nothing (a vivid
+    scene has much colour but no overall tone). The README table mirrors these rules.
+    shortcut: thresholds rest on 51 real archive scans (reports/20261214_0357_restore-presets)
+    and synthetic prints, upgrade with more real home scans."""
+    (top, bottom, left, right), _ = inset(rgb)
+    h, w = rgb.shape[:2]
+    px = rgb[top : h - bottom, left : w - right].reshape(-1, 3)
+    lab = _lab(px[:: max(1, len(px) // 200_000)])
+    a, b = lab[:, 1], lab[:, 2]
+    chroma = np.hypot(a, b)
+    hue = np.arctan2(b[chroma > 10], a[chroma > 10])
+    # too few colourful pixels for a hue: grey, as monochrome as it gets
+    spread = 1 - np.hypot(np.cos(hue).mean(), np.sin(hue).mean()) if hue.size >= 100 else 0.0
+    tone_hue = float(np.degrees(np.arctan2(b.mean(), a.mean())) % 360)
+    variety = float(np.hypot(a - a.mean(), b - b.mean()).mean())
+    m = {
+        "lightness": float(lab[:, 0].mean()),
+        "white": float(np.percentile(lab[:, 0], 99)),
+        "chroma": float(chroma.mean()),
+        "hue_spread": float(spread),
+        "variety": variety,
+        "tone": float(np.hypot(a.mean(), b.mean())),
+        "tone_hue": tone_hue,
+        "fade": float(colour_params(rgb)["fade"]),
+    }
+    mono = spread < MONO_SPREAD and variety < MONO_VARIETY
+    sepia_hue = SEPIA_HUES[0] <= tone_hue <= SEPIA_HUES[1]
+    keep = mono and m["chroma"] < CAST_CHROMA and sepia_hue and m["tone"] >= SEPIA_TONE
+    preset: Preset | None
+    reason: Reason
+    if m["lightness"] < DARK_L:  # Faded colour, as it is: no tone kept, nothing lifted
+        preset, reason, keep = "faded", "dark", False
+    elif mono and (m["chroma"] >= CAST_CHROMA or (not sepia_hue and m["tone"] >= CAST_TONE)):
+        preset, reason = "cast", "cast"
+    elif keep:
+        preset, reason = "sepia", "toned"
+    elif mono:
+        preset, reason = "bw", "grey"
+    elif m["tone"] >= CAST_TONE:  # a colour picture pulled to one hue as a whole
+        preset, reason = "cast", "cast"
+    elif m["white"] < FADED_WHITE and m["chroma"] < FADED_CHROMA:
+        preset, reason = "faded", "faded"
+    elif m["fade"] >= FADE_MIN:  # lifted blacks with drifted channels, or a yellowed border
+        preset, reason = "faded", "drift"
+    else:
+        preset, reason = None, "fine"
+    return Pick.model_validate({"preset": preset, "reason": reason, "keep_tone": keep, **m})
 
 
 def apply_colour(
@@ -219,11 +373,23 @@ def apply_colour(
     lab = y.colourspace("lab")
     l_lo, l_hi = p["l"]
     light = ((lab[0] - l_lo) * (100 / (l_hi - l_lo))).clamp(min=0, max=100)
+    if p["lift"] != 1:  # a gamma with a straight toe: x ** 0.5 is too steep at black to tabulate
+        x, g = light / 100, p["lift"]
+        light = (x < LIFT_TOE).ifthenelse(x * LIFT_TOE ** (g - 1), x**g) * 100
+    sat: Any = p["sat"]
+    if p["keep"]:
+        # the tone keeps its full chroma, fading out only in the last lightness unit at black
+        # and white (the look the user chose over a smooth paper envelope, 2026-12-14)
+        # shortcut: strongly toned prints clip a channel at the ends (sepia-07: 16 / 20 % of
+        # pixels) and the preview table misses the edge by up to ~33 levels on a few pixels;
+        # upgrade with a gamut map that keeps this tone strength, if clipped ends show
+        sat = (light < 100 - light).ifthenelse(light, 100 - light).clamp(min=0, max=1) * p["sat"]
     if clahe:  # on L only (per RGB channel it shifts colours); uint8 L of one photo, not a page
         l8 = (light * 2.55).cast("uchar").numpy()
         tiles = cv2.createCLAHE(clipLimit=clip, tileGridSize=(8, 8)).apply(l8)
         light = pyvips.Image.new_from_array(tiles).cast("float") / 2.55
-    lab = light.bandjoin([lab[1] + p["ab"][0], lab[2] + p["ab"][1]]).copy(interpretation="lab")
+    lab = light.bandjoin([lab[1] * sat + p["ab"][0], lab[2] * sat + p["ab"][1]])
+    lab = lab.copy(interpretation="lab")
     return lab.colourspace("srgb")
 
 
@@ -454,8 +620,8 @@ def _stats_copy(path: Path, size: int, mtime_ns: int) -> NDArray[np.float32]:
     return rgb
 
 
-def stats(data: Path, photo: Photo, adv: AdvancedIn | None = None) -> dict[str, Any]:
-    """`colour_params` of the master, from a block-average shrink on a sequential read of its
+def stats_copy(data: Path, photo: Photo) -> NDArray[np.float32]:
+    """The measuring copy of the master: a block-average shrink on a sequential read of its
     own (the cheapest in memory), kept per master file while it is unchanged (every Advanced
     slider move recomputes the parameters from it)."""
     path = data / photo.master_path
@@ -463,8 +629,13 @@ def stats(data: Path, photo: Photo, adv: AdvancedIn | None = None) -> dict[str, 
     with _STATS_LOCKS_GUARD:
         lock = _STATS_LOCKS.setdefault(path, threading.Lock())
     with lock:  # single flight: a burst of slider requests shrinks the master once
-        rgb = _stats_copy(path, st.st_size, st.st_mtime_ns)
-    return colour_params(rgb, adv)
+        return _stats_copy(path, st.st_size, st.st_mtime_ns)
+
+
+def stats(data: Path, photo: Photo, colour: ColourIn | None = None) -> dict[str, Any]:
+    """`colour_params` of the master for these settings (preset, tone, Advanced overrides)."""
+    c = colour or ColourIn()
+    return colour_params(stats_copy(data, photo), c.advanced, c.preset, c.keep_tone)
 
 
 def global_colour(x: pyvips.Image, colour: ColourIn, params: dict[str, Any]) -> pyvips.Image:
@@ -480,6 +651,11 @@ def global_colour(x: pyvips.Image, colour: ColourIn, params: dict[str, Any]) -> 
 
 
 LUT_SIZE = 49  # entries a channel (353 KB): 33 misses the clamp knees by up to 5 levels, 49 by 3
+LUT_FINE = 65  # (824 KB) for a midtone lift, steep near black: 49 misses it by 3 levels, 65 by 1
+
+
+def lut_size(params: dict[str, Any]) -> int:
+    return LUT_FINE if params.get("lift", 1) != 1 else LUT_SIZE
 
 
 def colour_lut(colour: ColourIn, params: dict[str, Any], n: int = LUT_SIZE) -> NDArray[np.uint8]:
@@ -493,10 +669,17 @@ def colour_lut(colour: ColourIn, params: dict[str, Any], n: int = LUT_SIZE) -> N
     return np.asarray(img.numpy(), np.uint8).reshape(n, n, n, 3)
 
 
-def auto_colour(params: dict[str, Any]) -> dict[str, Any]:
-    """The default colour settings: on only for a print that looks faded (an unfaded, toned or
-    low-key one would only lose its own look); the user can still turn it on."""
-    return ColourIn(enabled=params["fade"] >= FADE_MIN).model_dump()
+def auto_colour(rgb: NDArray[np.float32]) -> dict[str, Any]:
+    """The colour settings automatic correction gives a print: the picked preset, applied
+    (a toned print keeps its tone), or off when nothing needs correcting; with the pick, so
+    the UI can say why. The user can switch preset or turn it off."""
+    pick = pick_preset(rgb)
+    return ColourOut(
+        enabled=pick.preset is not None,
+        preset=pick.preset or "faded",
+        keep_tone=True if pick.keep_tone else None,
+        pick=pick,
+    ).model_dump()
 
 
 def auto_colour_on(db: Session, scan: Scan) -> bool:
@@ -508,25 +691,37 @@ def auto_colour_on(db: Session, scan: Scan) -> bool:
     return bool(row and row.value)
 
 
+def default_preset(db: Session, scan: Scan) -> DefaultPreset:
+    """The preset new photos of `scan` start from: its album's, else the setting
+    `colour_preset`; "auto" (the default) lets each photo's measurements pick."""
+    album = db.get(Album, scan.album_id) if scan.album_id else None
+    chosen: DefaultPreset | None = (album.presets or {}).get("colour_preset") if album else None
+    if chosen:  # stored through AlbumPresets / AutoColourIn, so a valid name
+        return chosen
+    row = db.get(Setting, "colour_preset")
+    return row.value if row else "auto"
+
+
 def default_colour(db: Session, scan: Scan) -> dict[str, Any] | None:
-    """Colour settings of a new photo: switched off, or None to let the first render decide by
-    fade (`auto_colour`)."""
-    return None if auto_colour_on(db, scan) else ColourIn(enabled=False).model_dump()
+    """Colour settings of a new photo, or None to let the first render pick a preset
+    (`auto_colour`). Automatic correction on: a fixed default preset is applied as it is;
+    off: nothing is applied, the photo only starts from that preset if the user turns it on."""
+    preset = default_preset(db, scan)
+    if auto_colour_on(db, scan):
+        return None if preset == "auto" else ColourOut(preset=preset).model_dump()
+    return ColourOut(enabled=False, preset="faded" if preset == "auto" else preset).model_dump()
 
 
 def process(data: Path, photo: Photo) -> pyvips.Image:
     """The master with the photo's settings applied: full resolution, 8-bit sRGB, rotated."""
     master = imaging.open_image(data / photo.master_path, access="random")
     x = to_unit(master)
-    params = None
     if photo.colour:
-        colour = ColourIn.model_validate(photo.colour)
+        colour = ColourOut.model_validate(photo.colour)
     else:  # not decided yet (first render pending): the same rule the render job applies
-        params = stats(data, photo)
-        colour = ColourIn.model_validate(auto_colour(params))
-    if colour.enabled and colour.strength and params is None:
-        params = stats(data, photo, colour.advanced)
-    img = global_colour(x, colour, params or {})
+        colour = ColourOut.model_validate(auto_colour(stats_copy(data, photo)))
+    params = stats(data, photo, colour) if colour.enabled and colour.strength else {}
+    img = global_colour(x, colour, params)
     dust = DustOut.model_validate(photo.dust or {})
     if dust.enabled and dust.approved and (path := mask_path(data, photo)).is_file():
         mask = pyvips.Image.new_from_file(str(path)).extract_band(0).numpy()
@@ -554,10 +749,16 @@ def version_key(data: Path, photo: Photo) -> str:
     st = (data / photo.master_path).stat()
     colour: Any = photo.colour
     if colour is not None:
-        c = ColourIn.model_validate(colour)
-        colour = c.model_dump() if c.enabled and c.strength else "off"
+        c = ColourOut.model_validate(colour)
+        colour = c.model_dump(exclude={"pick"}) if c.enabled and c.strength else "off"
         if colour != "off" and not c.clahe:
             colour["advanced"]["clahe_clip"] = None
+        if colour != "off":  # fields m20 added, left at their default, as before: old keys hold
+            for drop, default in (("preset", "faded"), ("keep_tone", None)):
+                if colour[drop] == default:
+                    del colour[drop]
+            if colour["advanced"]["lift"] is None:
+                del colour["advanced"]["lift"]
     dust = DustOut.model_validate(photo.dust or {})
     mask = mask_path(data, photo)
     applied = None
@@ -688,7 +889,7 @@ def photo_render(payload: dict[str, Any]) -> None:
             if (photo := s.get(Photo, payload["photo_id"])) is None:
                 return  # deleted (or re-split away) meanwhile
             if photo.colour is None:  # first render: decide the default once, the UI shows it
-                default = auto_colour(stats(data, photo))
+                default = auto_colour(stats_copy(data, photo))
                 # unless the user set colour meanwhile: the condition keeps their choice
                 s.execute(
                     update(Photo)
@@ -791,20 +992,25 @@ settings_router = APIRouter(
 
 
 class AutoColourIn(BaseModel):
+    """Sent whole: `preset` left out is "auto"."""
+
     model_config = ConfigDict(extra="forbid")
     enabled: bool
+    preset: DefaultPreset = "auto"  # the default preset (an album's comes first)
 
 
 @settings_router.get("/auto_colour")
 def get_auto_colour(db: Db) -> AutoColourIn:
-    row = db.get(Setting, "auto_colour")
-    return AutoColourIn(enabled=bool(row and row.value))
+    row, preset = db.get(Setting, "auto_colour"), db.get(Setting, "colour_preset")
+    return AutoColourIn(enabled=bool(row and row.value), preset=preset.value if preset else "auto")
 
 
 @settings_router.put("/auto_colour")
 def put_auto_colour(body: AutoColourIn, db: Db) -> AutoColourIn:
-    """Correct faded photos automatically: for photos cut after the change (a scan can override)."""
+    """Restore photos automatically, and the preset they start from: for photos cut after the
+    change (a scan can override the switch, an album the preset)."""
     db.merge(Setting(key="auto_colour", value=body.enabled))
+    db.merge(Setting(key="colour_preset", value=body.preset))
     db.commit()
     return body
 
@@ -846,56 +1052,66 @@ def _mask_of(db: Session, photo_id: str) -> tuple[Photo, Path]:
 
 
 class ColourAuto(BaseModel):
-    """What the automatic colour steps compute for one photo, in the units of `AdvancedIn`."""
+    """What the automatic colour steps compute for one photo and preset, in the units of
+    `AdvancedIn`: the preset's starting values for the Advanced controls."""
 
     black_pct: float
     white_pct: float
-    balance: int  # 100: the paper-border white lift in full
+    balance: int  # 100: the paper-border white lift in full (0 when the tone is kept)
     paper: bool  # a paper border was found (without one the balance does nothing)
     gamma: list[float]  # r, g, b
     l_black: float
     l_white: float
     clahe_clip: float
+    lift: float  # 1: no midtone lift
     fade: float
 
 
-def describe_auto(params: dict[str, Any]) -> ColourAuto:
+def describe_auto(params: dict[str, Any], colour: ColourIn | None = None) -> ColourAuto:
+    c = colour or ColourIn()
+    spec = PRESETS[c.preset]
+    keep = spec.keep_tone if c.keep_tone is None else c.keep_tone
     l_black, l_white = params["l"]
     return ColourAuto(
-        black_pct=PCT[0],
-        white_pct=PCT[1],
-        balance=100,
+        black_pct=spec.pct[0],
+        white_pct=spec.pct[1],
+        balance=0 if keep else 100,
         paper=bool(max(params["gain"]) > 1),
         gamma=[float(g) for g in params["gamma"]],
         l_black=float(l_black),
         l_white=float(l_white),
         clahe_clip=CLAHE_CLIP,
+        lift=float(params["lift"]),
         fade=float(params["fade"]),
     )
 
 
 @router.get("/{photo_id}/colour/auto")
-def colour_auto(photo_id: str, db: Db) -> ColourAuto:
-    """The automatic values of the colour steps for this photo (the Advanced panel's defaults),
-    computed from its master with no overrides."""
+def colour_auto(
+    photo_id: str, db: Db, preset: Preset = "faded", keep_tone: bool | None = None
+) -> ColourAuto:
+    """The automatic values of the colour steps for this photo and preset (the Advanced panel's
+    defaults), computed from its master with no overrides."""
     if (photo := db.get(Photo, photo_id)) is None or not photo.master_path:
         raise HTTPException(404, "photo_not_found")
-    return describe_auto(stats(Settings.from_env().data, photo))
+    colour = ColourIn(preset=preset, keep_tone=keep_tone)
+    return describe_auto(stats(Settings.from_env().data, photo, colour), colour)
 
 
 @router.post("/{photo_id}/colour/lut")
-def colour_lut_of(photo_id: str, body: ColourIn, db: Db) -> Response:
+def colour_lut_of(photo_id: str, body: ColourOut, db: Db) -> Response:
     """The table of `colour_lut` for these (unsaved) settings, as raw RGB bytes (r slowest, then
     g, then b; `X-Lut-Size` entries a channel): the browser maps the screen preview through it
     while a slider moves. Changes nothing (POST because the settings are a body)."""
     if (photo := db.get(Photo, photo_id)) is None or not photo.master_path:
         raise HTTPException(404, "photo_not_found")
-    params = stats(Settings.from_env().data, photo, body.advanced) if body.enabled else {}
-    table = colour_lut(body, params)
+    params = stats(Settings.from_env().data, photo, body) if body.enabled else {}
+    n = lut_size(params)
+    table = colour_lut(body, params, n)
     return Response(
         table.tobytes(),
         media_type="application/octet-stream",
-        headers={"X-Lut-Size": str(LUT_SIZE), "Cache-Control": "no-store"},
+        headers={"X-Lut-Size": str(n), "Cache-Control": "no-store"},
     )
 
 

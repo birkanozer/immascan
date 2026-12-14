@@ -10,7 +10,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import photo_meta, photos
+from immascan_api import photo_meta, photos, restore
 from immascan_api.auth import require_session
 from immascan_api.db import Db
 from immascan_api.models import Album, Photo, Scan, Scanner
@@ -31,6 +31,7 @@ class AlbumPresets(BaseModel):
     dpi: Annotated[int, Field(ge=50, le=9600)] | None = None
     mode: Literal["color", "gray", "lineart"] | None = None
     auto_colour: bool | None = None
+    colour_preset: restore.DefaultPreset | None = None  # None follows the global setting
     auto_split: bool | None = None
 
 

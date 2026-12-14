@@ -188,7 +188,9 @@ The raw scan is kept as received until all its photos are exported, so you can a
 
 Optionally pick or create an album at the top of the Scan page before you scan or import. Otherwise photos go to the **Default** album, which always uses the global settings.
 
-- **Presets.** On the Albums page, an album can preset the scanner, resolution, colour mode, automatic colour correction and whether Split opens after a scan. For a scan, the choice made on the Scan page wins, then the album's preset, then the scanner's defaults, then the global setting.
+- **Presets.** On the Albums page, an album can preset the scanner, resolution, colour mode, automatic colour correction, the restoration preset and whether Split opens after a scan.
+  - For a scan, the choice made on the Scan page wins, then the album's preset, then the scanner's defaults, then the global setting.
+  - The restoration preset is either "Picked per photo" or a fixed one, such as Sepia for an album of brown prints. With automatic restoration on, a fixed preset is applied to every new photo instead of the automatic pick. With it off, nothing is applied, and the fixed preset is only where the preset picker starts. Without an album choice, the setting next to "Restore photos automatically" applies.
 - **Date and place.** An album's date and place fill only photos whose date or place is empty. A value you type on a photo is never overwritten. Values that came from the album follow it when you change it; exported photos stay as they were.
 - **Moving photos.** In Review, move the photo (or the ticked ones) to another album while they are still in review. Values from the old album are swapped for the new album's, yours stay, and nothing is processed again.
 - **Deleting.** Deleting an album moves its photos to Default with their dates and places.
@@ -210,13 +212,82 @@ Open **Split** from the recent scans on the Scan page. Boxes show what was found
 - **Orientation.** `[` and `]` (or the buttons) rotate by 90°. An "Orientation unsure" chip means neither the faces nor the orientation model gave a clear answer; check those.
 - **Compare.** The slider compares the original crop with the processed photo; hold `\` to see the original.
 - **Zoom and loupe.** Zoom with the mouse wheel, a pinch, the + and − buttons or the `+`/`-` keys. Drag to pan; `0` or Fit shows the whole photo. The loupe (`L`) shows the processed photo at full resolution around the pointer; with the photo focused, the arrow keys move the loupe point.
-- **Colour.** By default photos stay as scanned. "Restore colour" evens out fading and colour casts, with a strength slider. To let ImmaScan decide for new photos, turn on "Correct faded photos automatically" in Settings: it then switches on only for prints that look faded, and sepia and black-and-white prints keep their tone. The Scan page can override that for one scan or import. "Local contrast" adds punch.
-- **Advanced colour.** This collapsed section shows every restoration step with the value worked out for this photo: black and white point, neutral balance, red/green/blue midtones, lightness levels and the local-contrast limit. Move a slider to override a step, press Auto to hand it back, or "Reset to automatic" for all. Colour sliders preview at once in the browser.
+- **Colour.** By default photos stay as scanned. "Restore colour" restores the photo with a **preset**:
+  - **Faded colour:** evens out fading and the cast it leaves.
+  - **Strong colour cast:** for heavy yellow, red or magenta shifts.
+  - **Black and white:** neutral grey, full contrast.
+  - **Sepia:** restores contrast and keeps the tone.
+  - **Dark or underexposed:** also lifts the midtones. You pick this one yourself; automatic restoration never does.
+
+  "Keep the print's tone" works with every preset: it fixes only the levels and leaves the colour balance alone. Sepia keeps the tone by default; untick it to turn a sepia print neutral grey. There is a strength slider, and "Local contrast" adds punch.
+- **Automatic restoration.** To let ImmaScan decide for new photos, turn on "Restore photos automatically" in Settings. Each newly cut photo then gets the preset that suits it, applied at once, or nothing when it looks fine. Review says which preset was chosen and why, and the Compare slider shows it against the original; switch the preset or turn it off if you prefer. The Scan page can override the setting for one scan or import. See [How automatic restoration chooses a preset](#how-automatic-restoration-chooses-a-preset).
+- **Advanced colour.** This collapsed section shows every restoration step with the value worked out for this photo and its preset: black and white point, neutral balance, red/green/blue midtones, lightness levels, midtone lift and the local-contrast limit. A preset is just a set of starting values for these steps. Move a slider to override a step, press Auto to hand it back, or press "Reset to automatic" for all of them. Colour sliders preview at once in the browser.
 - **Versions.** Recent processed versions are kept, so switching a setting back shows at once. Settings > General, Workflow says how long a finished photo keeps them (default 5 days).
 - **Dust and scratches.** This is off by default. Turn it on and ImmaScan draws a mask of specks and hairs. Brush areas away or add them (mouse, touch or keyboard), then save and approve. Only the approved mask is filled.
 - **Duplicates.** A chip warns when a photo looks like one you already have, here or exported earlier, and says why (same image hash, or a similar picture). Nothing is deleted for you.
 
 All of this is stored as settings and re-rendered from the master crop, so undoing just means changing the setting back.
+
+#### How automatic restoration chooses a preset
+
+When automatic restoration is on, ImmaScan measures each new photo once, on a copy of about one megapixel and only inside its paper border. It then takes the first rule below that holds. The measurements are in CIELAB: lightness L from 0 to 100, and colour as a\*/b\*.
+
+| Measurement | What it means |
+|---|---|
+| Lightness | The mean L of the picture. |
+| Whites | The 99th percentile of L: how white the lightest tones still are. |
+| Colour | The mean chroma: how colourful the picture is. |
+| Tone, tone hue | The chroma and hue angle of the mean a\*/b\*: how strongly the whole print leans to one hue, and to which. |
+| Hue spread | How far apart the hues of the coloured pixels are: 0 for one hue, about 0.5 for a normal colour scene. |
+| Colour variety | The mean a\*/b\* distance from the overall tone: the print's own colours under that tone. |
+
+| # | Rule | Preset | Reason shown |
+|---|---|---|---|
+| 1 | Lightness below 32 | Faded colour (never Dark: nothing is lifted) | "A dark print: faded-colour correction" |
+| 2 | One hue (spread below 0.1 and variety below 13), and either colour from 40 or a tone from 12 outside the sepia hues (40°–100°) | Strong colour cast | "The whole picture leans to one hue" |
+| 3 | One hue, a tone from 6.5, hue between 40° and 100° | Sepia, tone kept | "One brown tone … a sepia or toned print" |
+| 4 | One hue, any other case (almost no colour, or a faint tone) | Black and white | "Almost no colour, or only a faint tone" |
+| 5 | A colour picture with a tone from 12 | Strong colour cast | "The whole picture leans to one hue" |
+| 6 | Whites below 87.5 with colour below 20 | Faded colour | "The colours faded and the whites went grey" |
+| 7 | A fade score from 0.09: blacks lifted and colour channels drifted apart, or a yellowed paper border | Faded colour | "The blacks lifted and the colour channels drifted apart, or the paper border yellowed" |
+| 8 | Anything else | none: the photo stays as scanned | "No correction needed" |
+
+Dark prints get Faded colour because it looked better than the Dark preset on the dark test prints (user review, 2026-12-14). A toned dark print is neutralised the same way. The midtone lift is never applied automatically. Faded colour's levels stretch still brightens a dark picture that has no light tones at all, because it stretches the lightest tones to white. To lift the midtones, pick Dark or move the Midtone lift slider. Review shows the reason with the photo's own numbers.
+
+**How the thresholds were set.** They rest on a small real set: 51 openly licensed archive scans (7 faded colour, 6 strong cast, 5 colour prints in good condition, 12 black and white, 12 sepia, 9 dark), listed in `reports/20261214_0357_restore-presets/`, plus synthetic aged prints in the tests. The thresholds were fitted on that set, so these counts are in-sample and flatter the rules:
+
+- The 5 good colour prints all get no correction.
+- Faded colour prints: 4 of 7 are found. 2 had already been levelled by their uploader and are left alone; 1 strongly magenta slide counts as a cast.
+- Strong casts and sepia prints: all are found.
+- Black-and-white prints: 10 of 12 are found. 2 warm-toned ones count as sepia and keep their warmth.
+- Dark prints: 8 of 9 are recognised as dark and given Faded colour.
+
+**Synthetic aged prints.** These have a ground truth, unlike the real scans. The tests age a test scene and a public-domain photo the way each print type ages, then restore them with the matching preset (`apps/api/tests/aged.py`; numbers in `reports/20261214_0357_restore-presets/synthetic.csv`).
+
+| Print type | Aged | Its preset | Faded colour | What automatic restoration applies |
+|---|---|---|---|---|
+| Faded colour | 9.4, 12.5 | 0.7, 1.5 | 0.7, 1.5 (the same preset) | 0.7, 1.5 |
+| Yellowed (Strong colour cast) | 22.0, 21.5 | 0.6, 1.1 | 0.6, 1.4 | 0.6; the portrait 20.0 (picked as Sepia, tone kept) |
+| Magenta (Strong colour cast) | 27.0, 24.7 | 0.6, 1.2 | 0.6, 1.4 | 0.6, 1.2 |
+| Black and white | 7.8, 12.9 | 4.2, 0.2 (colour left 0.03) | 4.4, 1.2 (colour left 0.5) | 4.2, 0.2 |
+| Sepia, tone kept | 11.5, 15.7 | 5.1, 3.9 | 17.3, 14.6 | 5.1, 3.9 |
+| Sepia to neutral | 12.6, 19.3 | 3.7, 0.2 (colour left 0.04) | 4.5, 1.4 (colour left 2.1, 0.6) | 18.2, 13.4 (automatic keeps the tone) |
+| Dark | 31.1, 26.0 | 4.2, 3.7 | 0.9, 1.7 | 0.9, 1.7 (dark prints get Faded colour) |
+
+Mean CIE76 ΔE to the clean picture, scene and photo, from `synthetic.csv`. Read it honestly:
+
+- **Where a preset beats Faded colour:** only where it does something Faded colour cannot. Black and white and Sepia to neutral take all colour out, Sepia keeps the tone, and the tests check exactly that.
+- **Strong colour cast:** on these casts it is no better than Faded colour (equal on the scene, 0.2–0.3 better on the photo).
+- **Dark:** on its own synthetic print the Dark preset is worse than Faded colour. Its midtone lift overshoots a simple underexposure. That matches the user's choice: automatic restoration never picks Dark.
+- **The automatic miss:** the yellowed portrait is taken for Sepia and stays almost uncorrected (ΔE 20.0). That is the README trade-off for orange or yellow colour prints.
+
+Expect misses on prints unlike these. The known trade-offs:
+
+- **Warm black and white.** A black-and-white print with a warm paper tone may be treated as sepia; its warmth is kept.
+- **Orange or yellow colour prints.** A colour print gone uniformly orange or yellow with little colour left looks like a sepia print, and its tone is kept. Pick Strong colour cast for it.
+- **Cyanotypes and other blue- or green-toned prints.** Strongly toned ones (tone strength from 12) count as a colour cast, faint ones as black and white; either way the tone is neutralised. Tick "Keep the print's tone" to keep the blue.
+
+On 129 more archive scans, mostly 19th-century albumen prints and cards, the rules chose Sepia 103 times, Black and white 13, Faded colour 8 (6 of them as dark prints) and nothing 5. These scans are not labelled; the picks were checked only roughly by eye. One threshold, the colour from which a one-hue print counts as a cast (40), was raised after looking at these scans, so they are not clean evidence either.
 
 ### 4. Date, place and maps
 
@@ -276,7 +347,7 @@ People, named face samples and duplicate hashes always stay. Unnamed faces go wi
 
 - **Jobs** lists background work (splitting, rendering, faces, exports) with its status. A failed job shows what went wrong, with a Retry button.
 - **Settings** has these tabs:
-  - **General:** workflow, automatic colour correction, cleanup after export, life-stage ages, automatic face tags, models, face data.
+  - **General:** workflow, automatic restoration and its default preset, cleanup after export, life-stage ages, automatic face tags, models, face data.
   - **Scanners**, **Places**, **Maps** and **Scanner drivers**.
   - **Platform support:** the support matrix and what this install detects.
 - **Language** (EN/TR) is in the header; the dark theme follows your system.

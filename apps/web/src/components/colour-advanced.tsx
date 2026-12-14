@@ -3,9 +3,8 @@ import {useQuery} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useEffect, useState} from 'react';
 import {api} from '@/lib/api';
-import {type Advanced, type AdvancedKey, autoValue, clampStep, type ColourAuto, NO_ADVANCED, RANGES} from '@/lib/colour';
-
-type Colour = {enabled: boolean; strength: number; clahe: boolean; advanced: Advanced};
+import {type AdvancedKey, autoValue, clampStep, type ColourAuto, type Draft, keepsTone, liveDraft, NO_ADVANCED, RANGES} from '@/lib/colour';
+import type {Colour} from './restore-panel';
 
 const ROWS: {key: AdvancedKey; label: string; unit?: string}[] = [
   {key: 'black_pct', label: 'blackPoint', unit: '%'},
@@ -16,6 +15,7 @@ const ROWS: {key: AdvancedKey; label: string; unit?: string}[] = [
   {key: 'gamma_b', label: 'gammaB'},
   {key: 'l_black', label: 'lBlack'},
   {key: 'l_white', label: 'lWhite'},
+  {key: 'lift', label: 'lift'},
   {key: 'clahe_clip', label: 'claheClip'},
 ];
 
@@ -25,32 +25,37 @@ const ROWS: {key: AdvancedKey; label: string; unit?: string}[] = [
 export function ColourAdvanced({
   photoId,
   colour,
+  gen,
   onChange,
   onLive,
 }: {
   photoId: string;
   colour: Colour;
+  gen: number; // preset/tone switches so far (see liveDraft)
   onChange: (c: Colour) => void;
   onLive?: (c: Colour) => void;
 }) {
   const t = useTranslations('restore.advanced');
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<Partial<Advanced>>({}); // mount with key={photo.id}
+  const [draftState, setDraftState] = useState<Draft>({gen, values: {}}); // mount with key={photo.id}
+  const draft = liveDraft(draftState, gen);
+  const setDraft = (values: Draft['values']) => setDraftState({gen, values});
+  const keep = keepsTone(colour);
   const auto = useQuery({
-    queryKey: ['colour-auto', photoId],
-    queryFn: () => api<ColourAuto>(`/photos/${photoId}/colour/auto`),
+    queryKey: ['colour-auto', photoId, colour.preset, keep],
+    queryFn: () => api<ColourAuto>(`/photos/${photoId}/colour/auto?preset=${colour.preset}&keep_tone=${keep}`),
     enabled: open,
-    staleTime: Infinity, // the automatic values depend on the master only
+    staleTime: Infinity, // the automatic values depend on the master and the preset only
   });
   const adv = colour.advanced;
   useEffect(() => {
     if (!Object.keys(draft).length) return;
     const timer = setTimeout(() => {
       onChange({...colour, advanced: {...adv, ...draft}});
-      setDraft({}); // once: a failed save is not retried, the sliders show the stored values
+      setDraftState((d) => ({...d, values: {}})); // once: a failed save is not retried, the sliders show the stored values
     }, 400);
     return () => clearTimeout(timer);
-  }, [draft, colour, adv, onChange]);
+  }, [draft, colour, adv, onChange]); // a switch changes `draft` to {}: the timer is cleared
 
   const set = (key: AdvancedKey, v: number | null) => {
     const next = {...draft, [key]: v};
@@ -70,7 +75,7 @@ export function ColourAdvanced({
           <p>
             <small>{t('help')}</small>
           </p>
-          {!auto.data.paper && (
+          {!auto.data.paper && !keep && ( // with the tone kept there is no balance step to miss
             <p>
               <small>{t('noPaper')}</small>
             </p>
@@ -79,7 +84,8 @@ export function ColourAdvanced({
             const stored = key in draft ? draft[key] : adv[key];
             const automatic = autoValue(auto.data, key);
             const shown = clampStep(key, stored ?? automatic);
-            const off = !colour.enabled || (key === 'clahe_clip' && !colour.clahe);
+            const unused = key === 'balance' && keep; // keeping the tone skips the neutral balance
+            const off = !colour.enabled || (key === 'clahe_clip' && !colour.clahe) || unused;
             return (
               <div key={key} className="adv-row">
                 <label>
@@ -97,7 +103,7 @@ export function ColourAdvanced({
                   />
                 </label>
                 <small id={`${key}-auto`}>
-                  {stored === null ? t('automatic') : t('automaticWas', {value: Number(automatic.toFixed(2))})}
+                  {unused ? t('balanceKept') : stored === null ? t('automatic') : t('automaticWas', {value: Number(automatic.toFixed(2))})}
                 </small>
                 {stored !== null && (
                   <button type="button" className="btn" disabled={off} onClick={() => set(key, null)}>

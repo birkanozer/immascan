@@ -12,8 +12,8 @@ override; default off). Sepia and B&W prints are detected as "not faded" and lef
 
 ## Decisions (user, 2026-12-14)
 - Auto correction OFF: nothing is suggested or applied. ON: the app suggests a preset automatically
-  per photo (ruling pending confirmation: the suggested preset is also applied, as auto correction is
-  on; the user can switch preset); HOW it picks (the measurements and thresholds) is documented clearly in the README.
+  per photo and applies it (user confirmed 2026-12-14); the result can be checked against the
+  original with the before/after view, and the user can switch preset; HOW it picks (the measurements and thresholds) is documented clearly in the README.
 - "Keep tone" is an option on every preset, not only sepia.
 - Work from real scans: openly licensed raw, uncorrected scans of old prints from the internet.
 

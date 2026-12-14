@@ -714,15 +714,41 @@ def render_default(data_dir: Path, rgb: NDArray[np.float32]) -> tuple[bool, NDAr
     folder.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(folder / "master.tif"), (rgb * 255 + 0.5).astype(np.uint8)[..., ::-1])
     photo = Photo(master_path="photos/p/master.tif", rotation=0, colour=None)
-    on = restore.auto_colour(restore.stats(data_dir, photo))["enabled"]
+    on = restore.auto_colour(restore.stats_copy(data_dir, photo))["enabled"]
     return on, np.asarray(restore.process(data_dir, photo).numpy() / 255, np.float32)
 
 
-@pytest.mark.parametrize("kind", ["good", "sepia", "low-key", "dusk", "sky over sand"])
+@pytest.mark.parametrize("kind", ["good", "sky over sand"])
 def test_defaults_leave_an_unfaded_print_alone(data_dir: Path, kind: str) -> None:
     rgb = unfaded(kind)
     on, shown = render_default(data_dir, rgb)
     assert not on and delta_e(rgb, shown) < 2
+
+
+def test_defaults_keep_a_sepia_print_s_tone(data_dir: Path) -> None:
+    rgb = unfaded("sepia")  # Sepia, tone kept: only the lightness levels move
+
+    def tone(x: NDArray[np.float32]) -> tuple[float, float]:
+        lab = cv2.cvtColor(x, cv2.COLOR_RGB2Lab)
+        a, b = lab[..., 1].mean(), lab[..., 2].mean()
+        return float(np.degrees(np.arctan2(b, a))), float(np.hypot(a, b))
+
+    on, shown = render_default(data_dir, rgb)
+    (h0, c0), (h1, c1) = tone(rgb), tone(shown)
+    assert on and abs(h1 - h0) < 8 and c1 > 0.7 * c0
+
+
+@pytest.mark.parametrize("kind", ["low-key", "dusk"])
+def test_defaults_never_lift_a_dark_scene(data_dir: Path, kind: str) -> None:
+    """Dark prints get Faded colour, with the reason saying so: the Dark preset's midtone lift
+    is never chosen automatically (user 2026-12-14). Its levels stretch still brightens a
+    picture that has no light tones at all, as these synthetic ones."""
+    pick = restore.pick_preset(unfaded(kind))
+    assert (pick.preset, pick.reason, pick.keep_tone) == ("faded", "dark", False)
+    rgb = unfaded(kind)
+    colour = restore.ColourOut.model_validate(restore.auto_colour(rgb))
+    assert colour.enabled and colour.preset == "faded"
+    assert restore.colour_params(rgb, colour.advanced, colour.preset)["lift"] == 1
 
 
 def test_defaults_restore_a_faded_print(data_dir: Path) -> None:
@@ -754,14 +780,14 @@ def test_first_render_keeps_a_colour_set_meanwhile(
     with Session(engine) as s, s.begin():
         s.get_one(Photo, photo.id).colour = None  # not decided yet
     chosen = {"enabled": True, "strength": 30, "clahe": True}
-    stats = restore.stats
+    stats_copy = restore.stats_copy
 
-    def slow_stats(data: Path, p: Photo, adv: object = None) -> dict[str, object]:
+    def slow_stats(data: Path, p: Photo) -> NDArray[np.float32]:
         with Session(engine) as s, s.begin():  # the user's PATCH lands while stats run
             s.get_one(Photo, photo.id).colour = chosen
-        return stats(data, p, adv)  # type: ignore[arg-type]
+        return stats_copy(data, p)
 
-    monkeypatch.setattr(restore, "stats", slow_stats)
+    monkeypatch.setattr(restore, "stats_copy", slow_stats)
     restore.photo_render({"photo_id": photo.id})
     assert row(app_client, photo.id).colour == chosen
 
@@ -773,13 +799,15 @@ def test_a_mask_is_approved_only_once_it_exists(app_client: TestClient, data_dir
     assert res.status_code == 409 and res.json()["detail"] == "dustmask_not_found"
 
 
-def faded_scan(client: TestClient, data: Path, auto_colour: bool | None) -> list[Photo]:
+def faded_scan(
+    client: TestClient, data: Path, auto_colour: bool | None, album_id: str | None = None
+) -> list[Photo]:
     """Split a badly faded page (yellowed, lifted blacks) whose scan carries `auto_colour`."""
     scan_id = add_scan(client, data, THREE[:1])
     engine: Engine = client.app.state.engine  # type: ignore[attr-defined]
     with Session(engine) as s, s.begin():
         scan = s.get_one(Scan, scan_id)
-        scan.auto_colour = auto_colour
+        scan.auto_colour, scan.album_id = auto_colour, album_id
         img = cv2.imread(str(data / scan.path)).astype(np.float32) / 255  # BGR
         faded = img * [0.52, 0.72, 0.78] + [0.06, 0.12, 0.14]
         cv2.imwrite(str(data / scan.path), (faded * 255).astype(np.uint8))
@@ -789,9 +817,10 @@ def faded_scan(client: TestClient, data: Path, auto_colour: bool | None) -> list
 
 
 def test_automatic_colour_is_off_by_default(app_client: TestClient, data_dir: Path) -> None:
-    assert app_client.get("/api/settings/auto_colour").json() == {"enabled": False}
+    off = {"enabled": False, "preset": "auto"}
+    assert app_client.get("/api/settings/auto_colour").json() == off
     [photo] = faded_scan(app_client, data_dir, None)
-    assert photo.colour == restore.ColourIn(enabled=False).model_dump()  # faded, left alone
+    assert photo.colour == restore.ColourOut(enabled=False).model_dump()  # faded, left alone
     assert app_client.get(f"/api/photos/{photo.id}").json()["colour"]["enabled"] is False
 
 
@@ -866,6 +895,8 @@ def test_advanced_values_change_the_render(data_dir: Path) -> None:
         {"l_black": 50},
         {"l_white": 50},
         {"clahe_clip": 9},
+        {"lift": 0.4},
+        {"lift": 1.1},
         {"unknown": 1},
         {"gamma_g": "x"},
     ],
@@ -965,6 +996,13 @@ def trilinear(table: NDArray[np.uint8], img: NDArray[np.uint8]) -> NDArray[np.fl
         ({"advanced": {"black_pct": 3, "gamma_r": 1.3, "l_white": 80}}, False),
         ({}, True),  # a yellowed border: the neutral balance gain is in the table too
         ({"advanced": {"balance": 50}}, True),
+        ({"preset": "dark"}, False),  # the L gamma is steepest near black
+        ({"preset": "sepia"}, False),  # tone kept: chroma shrinks per pixel at the ends
+        ({"preset": "bw"}, False),
+        ({"preset": "cast", "keep_tone": True}, False),
+        ({"advanced": {"lift": 0.5}}, False),  # the strongest manual lift, on Faded
+        ({"advanced": {"lift": 0.7}}, False),
+        ({"preset": "dark", "advanced": {"lift": 0.5}}, False),
     ],
 )
 def test_preview_table_matches_the_render(
@@ -975,6 +1013,11 @@ def test_preview_table_matches_the_render(
     folder = data_dir / "photos" / "p"
     folder.mkdir(parents=True)
     rgb = scene() * [0.78, 0.72, 0.52] + [0.14, 0.12, 0.06]
+    if colour.get("preset") == "dark":
+        rgb = scene() * 0.3  # the darkest tones carry the steepest part of the lift
+    if colour.get("preset") == "sepia":
+        g = scene().mean(2, keepdims=True) * 0.6 + 0.25
+        rgb = np.concatenate([g + 0.04, g * 0.86 + 0.03, g * 0.66 + 0.02], 2).clip(0, 1)
     if paper:
         rgb = np.full((640, 940, 3), (0.93, 0.9, 0.72), np.float32)
         rgb[20:-20, 20:-20] = scene()
@@ -983,16 +1026,20 @@ def test_preview_table_matches_the_render(
     photo = Photo(id="p", master_path="photos/p/master.tif", rotation=0, colour=colour)
     render = restore.process(data_dir, photo).numpy().astype(np.float32)
     c = restore.ColourIn.model_validate(colour)
-    table = restore.colour_lut(
-        c.model_copy(update={"strength": 100}), restore.stats(data_dir, photo, c.advanced)
-    )
-    assert table.shape == (restore.LUT_SIZE,) * 3 + (3,)
+    params = restore.stats(data_dir, photo, c)
+    n = restore.lut_size(params)  # what the endpoint sends: finer for the Dark lift
+    table = restore.colour_lut(c.model_copy(update={"strength": 100}), params, n)
+    assert table.shape == (n,) * 3 + (3,)
     if paper:
         assert max(restore.stats(data_dir, photo)["gain"]) > 1  # the balance step is exercised
     s = c.strength / 100
     preview = np.clip(np.round(master * (1 - s) + trilinear(table, master) * s), 0, 255)
     diff = np.abs(render - preview)
-    assert diff.mean() < 0.5 and np.percentile(diff, 99) <= 2 and diff.max() <= 4
+    # a kept tone keeps its full chroma up to black and white: its colours leave sRGB at the
+    # ends and the table's nodes straddle that edge (see the shortcut in apply_colour)
+    kept = c.keep_tone or (c.preset == "sepia" and c.keep_tone is None)
+    mean, p99, worst = (0.6, 4, 34) if kept else (0.5, 2, 4)
+    assert diff.mean() < mean and np.percentile(diff, 99) <= p99 and diff.max() <= worst
 
 
 def test_preview_table_endpoint(app_client: TestClient, data_dir: Path) -> None:

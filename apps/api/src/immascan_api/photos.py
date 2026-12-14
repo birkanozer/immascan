@@ -30,7 +30,7 @@ class PhotoOut(MetaOut):
     deskew_deg: float
     status: str
     updated_at: str
-    colour: restore.ColourIn
+    colour: restore.ColourOut
     dust: restore.DustOut
     rendered: bool  # a render matches the settings; until then `preview` is the master
     duplicate_of: str | None
@@ -49,7 +49,7 @@ def out(p: Photo) -> PhotoOut:
         status=p.status,
         updated_at=p.updated_at,
         # colour not decided yet (first render pending) shows as off
-        colour=restore.ColourIn.model_validate(p.colour or {"enabled": False}),
+        colour=restore.ColourOut.model_validate(p.colour or {"enabled": False}),
         dust=restore.DustOut.model_validate(p.dust or {}),
         rendered=p.render_path is not None,
         duplicate_of=p.duplicate_of,
@@ -109,7 +109,7 @@ class PhotoPatch(MetaIn):
 
     rotation: Literal[0, 90, 180, 270] | None = None
     status: Literal["review", "ready"] | None = None  # the user's call: never out of exported
-    colour: restore.ColourIn | None = None
+    colour: restore.ColourOut | None = None  # its `pick` is ignored: the stored one stays
     dust: restore.DustIn | None = None
 
 
@@ -123,7 +123,8 @@ def patch_photo(photo_id: str, body: PhotoPatch, db: Db) -> PhotoOut:
         turned = (body.rotation - photo.rotation) % 360
         photo.rotation, photo.orientation_unsure = body.rotation, False
     if body.colour is not None:
-        photo.colour = body.colour.model_dump()
+        pick = (photo.colour or {}).get("pick")
+        photo.colour = body.colour.model_dump() | {"pick": pick}
     if body.dust is not None:
         if body.dust.approved and not restore.DustOut.model_validate(photo.dust or {}).mask:
             raise HTTPException(409, "dustmask_not_found")  # FR-14: approve what was seen
