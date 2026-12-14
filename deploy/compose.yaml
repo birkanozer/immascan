@@ -53,13 +53,14 @@ services:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
 
-  # One-shot, once the app is up: prepares Epson Scan 2 from the official files you added in
-  # Settings > Scanner drivers (nothing to do otherwise) into the `drivers` volume, then exits.
-  # No network; reads only the uploads; holds no Epson files itself. Runs as 10001 whatever user
-  # the app runs as: the app only reads the volume.
+  # Watcher, once the app is up: prepares Epson Scan 2 from the official files you add in
+  # Settings > Scanner drivers into the `drivers` volume within seconds, no compose command needed
+  # (idle otherwise). No network; reads only the uploads; writes only the volume (and /tmp);
+  # holds no Epson files itself. Runs as 10001 whatever user the app runs as: the app only reads
+  # the volume.
   drivers:
     image: ghcr.io/birkanozer/immascan-drivers:${IMMASCAN_TAG:-latest}
-    restart: "no"
+    restart: unless-stopped
     network_mode: none
     volumes: ["./data/drivers/files:/in:ro", "drivers:/drivers"]
     depends_on:
@@ -68,6 +69,9 @@ services:
     tmpfs: ["/tmp:exec"]  # the arm64 source build works in /tmp
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
 
   # Optional model runner, enable it in compose.override.yaml (README, Optional parts: https://github.com/birkanozer/immascan#model-runner-insightface):
   # model-insightface:

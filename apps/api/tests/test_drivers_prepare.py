@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import tarfile
@@ -43,16 +44,17 @@ def tarball(tmp: Path, name: str, members: dict[str, bytes]) -> Path:
     return out
 
 
-def install(data: Path, tmp: Path, path: Path, kind: str, arch: str) -> str:
+def install(data: Path, tmp: Path, path: Path, kind: str, arch: str, version: str = "9.9") -> str:
     """Put `path` into drivers/files/ under its sha256 and on the allowlist."""
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
     files = data / "drivers" / "files"
     files.mkdir(parents=True, exist_ok=True)
     shutil.copy(path, files / sha)
     allow = tmp / "allow.json"
-    entries = json.loads(allow.read_text()) if allow.exists() else []
-    entries.append({"name": path.name, "version": "9.9", "arch": arch, "kind": kind,
-                    "sha256": sha, "size": path.stat().st_size, "page": "x"})  # fmt: skip
+    entries = json.loads(allow.read_text())
+    entries["files"].append({"brand": "epson", "product": "Epson Scan 2", "name": path.name,
+                             "version": version, "arch": arch, "kind": kind, "sha256": sha,
+                             "size": path.stat().st_size})  # fmt: skip
     allow.write_text(json.dumps(entries))
     return sha
 
@@ -60,7 +62,7 @@ def install(data: Path, tmp: Path, path: Path, kind: str, arch: str) -> str:
 @pytest.fixture
 def data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(prep, "ALLOWLIST", tmp_path / "allow.json")
-    (tmp_path / "allow.json").write_text("[]")
+    (tmp_path / "allow.json").write_text('{"models": {}, "releases": {}, "files": []}')
     return tmp_path / "data"
 
 
@@ -96,9 +98,7 @@ def test_bundle_core_then_plugin_after_licence_then_removal(data: Path, tmp_path
         "b/core/epsonscan2.deb": core.read_bytes(), "b/plugins/plugin.deb": plugin.read_bytes(),
         "b/install.sh": b"#!/bin/sh\n",
     })  # fmt: skip
-    lib_dir = data / "out/epsonscan2/lib"
     run_prep(data, "x86_64")  # first start, no files yet: creates the folders
-    inode = lib_dir.stat().st_ino
     sha = install(data, tmp_path, bundle, "bundle", "amd64")
 
     assert run_prep(data, "x86_64") == "prepared 9.9 (amd64)"  # licence missing: core only
@@ -106,6 +106,7 @@ def test_bundle_core_then_plugin_after_licence_then_removal(data: Path, tmp_path
     assert manifest(data) | {"prepared_at": None} == {
         "inputs": [sha], "licence": False, "arch": "amd64", "status": "prepared",
         "plugin": False, "version": "9.9", "prepared_at": None, "image": "dev", "retry": None,
+        "unused": [],
     }  # fmt: skip
     assert run_prep(data, "x86_64") == "nothing to do"
     assert not Path("/tmp/postinst-ran").exists()  # package scripts never run
@@ -117,11 +118,10 @@ def test_bundle_core_then_plugin_after_licence_then_removal(data: Path, tmp_path
         "ocr-engine-getrotate"
     ]
     assert manifest(data)["plugin"] is True
-    assert lib_dir.stat().st_ino == inode  # filled in place
     assert not (data / "out/epsonscan2/.stage").exists()
 
     (data / "drivers/files" / sha).unlink()
-    assert run_prep(data, "x86_64") == "nothing to do"
+    assert run_prep(data, "x86_64") == "removed"
     assert listing(data, "lib") == listing(data, "share") == []
     assert manifest(data)["status"] == "absent"
 
@@ -132,9 +132,10 @@ def test_tampered_file_fails_cleanly_and_is_retried(data: Path, tmp_path: Path) 
     bundle = tarball(tmp_path, "bundle.tar.gz", {"b/core/epsonscan2.deb": core.read_bytes()})
     sha = install(data, tmp_path, bundle, "bundle", "amd64")
     good = (data / "drivers/files" / sha).read_bytes()
-    (data / "drivers/files" / sha).write_bytes(b"tampered")
+    (data / "drivers/files" / sha).write_bytes(bytes(len(good)))  # same size: the hash catches it
     assert run_prep(data, "x86_64") == "failed, see prepare.log"
     assert manifest(data)["status"] == "failed" and listing(data, "lib") == []
+    assert manifest(data)["kept"] is None  # there was no driver to keep
     assert "checksum mismatch" in (data / "out/epsonscan2/prepare.log").read_text()
     (data / "drivers/files" / sha).write_bytes(good)
     assert run_prep(data, "x86_64") == "nothing to do"  # no automatic retry of the same inputs
@@ -143,6 +144,47 @@ def test_tampered_file_fails_cleanly_and_is_retried(data: Path, tmp_path: Path) 
     assert run_prep(data, "x86_64") == "prepared 9.9 (amd64)"
     assert run_prep(data, "x86_64") == "nothing to do"
     assert run_prep(data, "x86_64", image="1.2.0") == "prepared 9.9 (amd64)"  # a new image
+
+
+@needs_dpkg
+def test_newest_release_wins_and_is_not_overlaid(data: Path, tmp_path: Path) -> None:
+    for version in ("6.7.10.0", "6.7.9.0"):  # numeric order: a string compare picks 6.7.9
+        core = deb(tmp_path, f"core-{version}", {
+            f"{LIB}/libsane-epsonscan2.so": version.encode(), f"{LIB}/only-{version}": b"x",
+        })  # fmt: skip
+        bundle = tarball(tmp_path, f"b-{version}.tar.gz", {"b/core/c.deb": core.read_bytes()})
+        install(data, tmp_path, bundle, "bundle", "amd64", version)
+    assert run_prep(data, "x86_64") == "prepared 6.7.10.0 (amd64)"
+    assert listing(data, "lib") == ["libsane-epsonscan2.so", "only-6.7.10.0"]
+    assert manifest(data)["version"] == "6.7.10.0"
+
+
+@needs_dpkg
+def test_inner_core_and_plugin_debs_on_their_own(data: Path, tmp_path: Path) -> None:
+    core = deb(tmp_path, "epsonscan2", {f"{LIB}/libsane-epsonscan2.so": b"so"})
+    plugin = deb(tmp_path, "plugin", {"usr/share/epsonscan2/fw.bin": b"fw"})
+    old_plugin = deb(tmp_path, "old-plugin", {"usr/share/epsonscan2/old.bin": b"fw"})
+    install(data, tmp_path, plugin, "plugin", "amd64", "2.0")
+    assert run_prep(data, "x86_64") == "no driver file for amd64"  # a plugin alone is no driver
+    install(data, tmp_path, core, "core", "amd64", "2.0")
+    install(data, tmp_path, old_plugin, "plugin", "amd64", "1.0")  # another release: unused
+    assert run_prep(data, "x86_64") == "prepared 2.0 (amd64)"
+    assert listing(data, "share") == [] and manifest(data)["plugin"] is False  # no licence yet
+    assert manifest(data)["unused"] == ["old-plugin.deb"]  # the page says why and what to do
+    (data / "drivers/files" / prep.LICENCE).touch()
+    assert run_prep(data, "x86_64") == "prepared 2.0 (amd64)"
+    assert listing(data, "share") == ["fw.bin"] and manifest(data)["plugin"] is True
+
+
+@needs_dpkg
+def test_bundle_wins_over_its_own_inner_debs(data: Path, tmp_path: Path) -> None:
+    core = deb(tmp_path, "epsonscan2", {f"{LIB}/libsane-epsonscan2.so": b"so"})
+    bundle = tarball(tmp_path, "bundle.tar.gz", {"b/core/epsonscan2.deb": core.read_bytes()})
+    install(data, tmp_path, bundle, "bundle", "amd64")
+    install(data, tmp_path, core, "core", "amd64")  # the same release uploaded twice
+    assert run_prep(data, "x86_64") == "prepared 9.9 (amd64)"
+    log = (data / "out/epsonscan2/prepare.log").read_text()
+    assert "preparing bundle.tar.gz" in log and "preparing epsonscan2.deb" not in log
 
 
 @pytest.mark.parametrize("member", ["link-out", "abs-link", "../evil", "/abs"])
@@ -198,9 +240,199 @@ def test_source_is_built_without_the_gui_on_arm64(
     assert manifest(data)["arch"] == "arm64"
 
 
-def test_main_never_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    def boom(*a: Any) -> str:
+class Stop(Exception):
+    pass
+
+
+def test_the_watcher_keeps_going_and_logs_only_changes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    outcomes = iter([OSError("disk full"), "nothing to do", "nothing to do", "prepared 1 (amd64)"])
+
+    def fake(*a: Any, **kw: Any) -> str:
+        out = next(outcomes)
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 4:
+            raise Stop
+
+    monkeypatch.setattr(prep, "prepare", fake)
+    with pytest.raises(Stop):
+        prep.main(sleep)
+    out = capsys.readouterr()
+    assert out.out.splitlines() == ["nothing to do", "prepared 1 (amd64)"]
+    assert "disk full" in out.err and waits == [4.0, 2.0, 2.0, 2.0]  # backs off after an error
+
+
+def test_the_watcher_backs_off_up_to_a_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*a: Any, **kw: Any) -> str:
         raise OSError("disk full")
 
-    monkeypatch.setattr(prep, "prepare", boom)
-    assert prep.main() == 0
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 10:
+            raise Stop
+
+    monkeypatch.setattr(prep, "prepare", broken)
+    with pytest.raises(Stop):
+        prep.main(sleep)
+    assert waits[:3] == [4.0, 8.0, 16.0] and waits[-1] == prep.BACKOFF_SECONDS
+
+
+@needs_dpkg
+def test_an_interrupted_run_prepares_again_on_start(
+    data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    core = deb(tmp_path, "epsonscan2", {f"{LIB}/libsane-epsonscan2.so": b"so"})
+    install(data, tmp_path, core, "core", "amd64")
+    real_run = prep.run
+
+    def stopped(*a: Any, **kw: Any) -> None:
+        raise SystemExit(0)  # docker stop (SIGTERM) in the middle of unpacking
+
+    monkeypatch.setattr(prep, "run", stopped)
+    with pytest.raises(SystemExit):
+        run_prep(data, "x86_64")
+    assert not (data / "out/epsonscan2/manifest.json").exists()  # so the next start runs again
+    monkeypatch.setattr(prep, "run", real_run)
+    assert run_prep(data, "x86_64") == "prepared 9.9 (amd64)"
+    (data / "drivers/files" / prep.LICENCE).touch()  # a change, then stopped again
+    monkeypatch.setattr(prep, "run", stopped)
+    with pytest.raises(SystemExit):
+        run_prep(data, "x86_64")
+    assert listing(data, "lib") == ["libsane-epsonscan2.so"]  # the old driver still works
+    assert manifest(data)["licence"] is False  # the old manifest: its inputs differ, so
+    monkeypatch.setattr(prep, "run", real_run)
+    assert run_prep(data, "x86_64") == "prepared 9.9 (amd64)"  # the next start runs again
+
+
+@needs_dpkg
+def test_only_the_hashed_copy_is_unpacked(
+    data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    core = deb(tmp_path, "epsonscan2", {f"{LIB}/libsane-epsonscan2.so": b"so"})
+    sha = install(data, tmp_path, core, "core", "amd64")
+    real_copy = prep.private_copy
+
+    def copy_then_swap(src: Path, dst: Path, size: int) -> None:
+        real_copy(src, dst, size)
+        src.write_bytes(b"swapped after the copy")  # the app could write the uploads
+
+    monkeypatch.setattr(prep, "private_copy", copy_then_swap)
+    assert run_prep(data, "x86_64") == "prepared 9.9 (amd64)"  # from the private, hashed copy
+    assert (data / "drivers/files" / sha).read_bytes() == b"swapped after the copy"
+    assert listing(data, "lib") == ["libsane-epsonscan2.so"]
+
+
+@needs_dpkg
+def test_a_failed_run_keeps_the_working_driver(data: Path, tmp_path: Path) -> None:
+    core = deb(tmp_path, "epsonscan2", {f"{LIB}/libsane-epsonscan2.so": b"so"})
+    install(data, tmp_path, core, "core", "amd64", "1.0")
+    assert run_prep(data, "x86_64") == "prepared 1.0 (amd64)"
+    out = data / "out/epsonscan2"
+    working = os.readlink(out / "current")
+    broken = deb(tmp_path, "broken", {"usr/share/doc/x": b"no backend"})
+    install(data, tmp_path, broken, "core", "amd64", "2.0")  # newer, but no SANE backend
+    assert run_prep(data, "x86_64") == "failed, see prepare.log"
+    assert os.readlink(out / "current") == working  # never swapped to the half one
+    assert listing(data, "lib") == ["libsane-epsonscan2.so"]
+    assert manifest(data)["status"] == "failed" and manifest(data)["kept"] == "1.0"
+    for name in prep.TREES:  # relative links: the app mounts the volume at another path
+        assert os.readlink(out / name) == f"current/{name}"
+    assert not working.startswith("/") and (out / working / "lib").is_dir()
+    live = working.split("/")[1]
+    before = sorted(p.name for p in (out / "gen").iterdir())
+    half = before[-1]  # this run's, newer than the one in use
+    (data / "drivers/files" / prep.RETRY).write_text("again")
+    assert run_prep(data, "x86_64") == "failed, see prepare.log"
+    assert manifest(data)["kept"] == "1.0"  # still true after a second failure
+    gens = {p.name for p in (out / "gen").iterdir()}
+    assert live in gens and half not in gens  # the last run's half one is gone
+    for f in (data / "drivers/files").iterdir():
+        if f.name not in (prep.RETRY, prep.LICENCE):
+            f.unlink()
+    assert run_prep(data, "x86_64") == "removed"  # the kept driver goes: said so in the log
+
+
+@needs_dpkg
+def test_the_replaced_generation_stays_for_one_more_run(data: Path, tmp_path: Path) -> None:
+    core = deb(tmp_path, "epsonscan2", {f"{LIB}/libsane-epsonscan2.so": b"so"})
+    install(data, tmp_path, core, "core", "amd64", "1.0")
+    out = data / "out/epsonscan2"
+    seen = []
+    for token in ("a", "b", "c", "d"):  # quick preparations while a long scan reads `a`
+        (data / "drivers/files" / prep.RETRY).write_text(token)
+        assert run_prep(data, "x86_64") == "prepared 1.0 (amd64)"
+        seen.append(os.readlink(out / "current").split("/")[1])
+        if token == "c":  # b replaced a, c started while the scan still read a: a must stay
+            assert set(seen) <= {p.name for p in (out / "gen").iterdir()}
+    gens = {p.name for p in (out / "gen").iterdir()}
+    assert gens == {seen[1], seen[2], seen[3]}  # only the one replaced two runs ago is gone
+
+
+def test_the_m12_layout_is_converted(data: Path) -> None:
+    out = data / "out/epsonscan2"
+    for name in prep.TREES:
+        (out / name).mkdir(parents=True)
+        (out / name / "old").write_text("x")  # real folders, filled in place before m18
+    (out / "manifest.json").write_text(json.dumps({"status": "prepared", "inputs": ["x"]}))
+    assert run_prep(data, "x86_64") == "removed"  # no files any more
+    for name in prep.TREES:
+        assert (out / name).is_symlink() and listing(data, name) == []
+
+
+@needs_dpkg
+def test_a_failure_right_after_the_m12_conversion_keeps_nothing(data: Path, tmp_path: Path) -> None:
+    out = data / "out/epsonscan2"
+    for name in prep.TREES:
+        (out / name).mkdir(parents=True)
+    (out / "manifest.json").write_text(json.dumps({"status": "prepared", "version": "1.0"}))
+    broken = deb(tmp_path, "broken", {"usr/share/doc/x": b"no backend"})
+    install(data, tmp_path, broken, "core", "amd64", "2.0")
+    assert run_prep(data, "x86_64") == "failed, see prepare.log"
+    assert manifest(data)["kept"] is None  # the conversion dropped the old folders
+
+
+@pytest.mark.parametrize("bad", ["symlink", "oversize", "fifo"])
+def test_untrusted_uploads_are_refused_before_copying(
+    data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    good = tarball(tmp_path, "b.tar.gz", {"b/core/x.deb": b"x"})
+    sha = install(data, tmp_path, good, "bundle", "amd64")
+    target = data / "drivers/files" / sha
+    target.unlink()
+    if bad == "symlink":
+        target.symlink_to(good)  # the right bytes, but through a link
+    elif bad == "oversize":
+        target.write_bytes(good.read_bytes() + bytes(1 << 20))
+    else:
+        os.mkfifo(target)  # a reader would block forever
+    hashed: list[Path] = []
+    monkeypatch.setattr(prep, "sha256", lambda p: hashed.append(p) or "")
+    assert run_prep(data, "x86_64") == "failed, see prepare.log"
+    assert hashed == [] and not (data / "out/epsonscan2/.stage").exists()
+    log = (data / "out/epsonscan2/prepare.log").read_text()
+    assert ("Too many levels of symbolic links" if bad == "symlink" else "allowlisted size") in log
+
+
+def test_the_retry_token_is_read_bounded(data: Path) -> None:
+    files = data / "drivers/files"
+    files.mkdir(parents=True)
+    (files / prep.RETRY).write_text("x" * 10_000)
+    assert prep.read_token(files / prep.RETRY) == "x" * prep.TOKEN_BYTES
+    (files / prep.RETRY).unlink()
+    os.mkfifo(files / prep.RETRY)
+    assert prep.read_token(files / prep.RETRY) is None  # never blocks
+    (files / prep.RETRY).unlink()
+    (files / prep.RETRY).mkdir()
+    open_fds = len(os.listdir("/proc/self/fd"))
+    assert prep.read_token(files / prep.RETRY) is None
+    assert len(os.listdir("/proc/self/fd")) == open_fds  # refused without leaking a descriptor

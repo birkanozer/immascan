@@ -6,19 +6,38 @@ import {SettingsNav} from '@/components/settings-nav';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {useApi} from '@/lib/geo';
-import type {Drivers, DriverUpload} from '@/lib/scan';
+import {commonFile, fileFor, hasSupporting, newestDownloads, unsupportedBy, type Drivers, type DriverUpload} from '@/lib/scan';
 
 function Err({error}: {error: unknown}) {
   const t = useTranslations();
   return error ? <p role="alert">{t(errorKey(errorCode(error)))}</p> : null;
 }
 
+/** R1: a release that lacks a connected scanner is kept (it may suit others), with this note. */
+function Lacks({version, d}: {version: string | null; d: Drivers}) {
+  const t = useTranslations('settings.drivers');
+  const names = version ? unsupportedBy(version, d.scanners) : [];
+  if (!version || !names.length) return null;
+  const file = commonFile(d.allowlist, d.arch, d.scanners.filter((s) => names.includes(s.name)));
+  return (
+    <p role="status">
+      {t(file ? 'lacks' : 'lacksNoFile', {version, models: names.join(', '), file: file?.name ?? ''})}
+    </p>
+  );
+}
+
 export default function Page() {
   const t = useTranslations('settings.drivers');
   const tr = useTranslations();
-  const drivers = useQuery({queryKey: ['drivers'], queryFn: () => api<Drivers>('/drivers')});
+  const drivers = useQuery({
+    queryKey: ['drivers'],
+    queryFn: () => api<Drivers>('/drivers'),
+    // the drivers watcher prepares within seconds (a source build takes longer): follow it
+    refetchInterval: (q) => (q.state.data?.status.pending ? 2000 : false),
+  });
   const [over, setOver] = useState(false);
   const [results, setResults] = useState<DriverUpload['items']>([]);
+  const [folders, setFolders] = useState<string[]>([]);
   const upload = useApi((files: File[]) => {
     const body = new FormData();
     files.forEach((f) => body.append('files', f));
@@ -34,7 +53,15 @@ export default function Page() {
     'scanners',
   );
   const d = drivers.data;
-  const take = (list: FileList | null) => list?.length && upload.mutate(Array.from(list));
+  const take = (files: File[], dropped: string[] = []) => {
+    setFolders(dropped);
+    setResults([]);
+    upload.reset();
+    if (files.length) upload.mutate(files);
+  };
+  const downloads = d ? newestDownloads(d.allowlist) : [];
+  const mine = downloads.find((e) => e.arch === d?.arch) ?? downloads[0];
+  const site = d?.brands.find((b) => b.id === 'epson')?.site; // each brand links its own site
 
   return (
     <>
@@ -44,17 +71,70 @@ export default function Page() {
       <Err error={drivers.error} />
       {d && (
         <>
+          <section aria-labelledby="br-h">
+            <h2 id="br-h">{t('brands')}</h2>
+            <p>{t('brandsHelp')}</p>
+            <ul>
+              {d.brands.map((b) => (
+                <li key={b.id}>
+                  {b.name} ({b.driver}): {t(`brand.${b.status}`)} (
+                  <a href={b.site} target="_blank" rel="noreferrer noopener">
+                    {t('brandSite', {name: b.name})}
+                  </a>
+                  )
+                </li>
+              ))}
+            </ul>
+          </section>
+
           <section aria-labelledby="dl-h">
             <h2 id="dl-h">{t('download')}</h2>
-            <p>{t('downloadHelp')}</p>
+            <p>{t('downloadHelp', {newest: mine?.version ?? ''})}</p>
             <ul>
-              {d.allowlist.map((e) => (
+              {downloads.map((e) => (
                 <li key={e.sha256}>
-                  {t(`for.${e.arch === 'amd64' ? 'amd64' : 'arm64'}`)}: <code>{e.name}</code> (
-                  <a href={e.page} target="_blank" rel="noreferrer noopener">
+                  {t(`for.${e.arch === 'amd64' ? 'amd64' : 'arm64'}`)}
+                  {e.arch === d.arch && ` (${t('thisSystem')})`}: <code>{e.name}</code> (
+                  <a href={site} target="_blank" rel="noreferrer noopener">
                     {t('epsonPage')}
                   </a>
                   )
+                </li>
+              ))}
+            </ul>
+            <p>{t('windows')}</p>
+            <h3>{t('yourScanners')}</h3>
+            {d.scanners.length ? (
+              <ul>
+                {d.scanners.map((sc) => {
+                  const file = sc.releases && fileFor(d.allowlist, d.arch, sc.releases);
+                  const name = sc.usb && sc.usb !== sc.name ? `${sc.name} (USB ${sc.usb})` : sc.name;
+                  return (
+                    <li key={sc.name}>
+                      {sc.releases === null
+                        ? t('scanner.unknown', {name})
+                        : !sc.releases.length
+                          ? t('scanner.none', {name})
+                          : hasSupporting(d.files, d.arch, sc.releases)
+                            ? t('scanner.added', {name, versions: sc.releases.join(', ')})
+                            : t(file ? 'scanner.supported' : 'scanner.supportedNoFile', {
+                              name,
+                              versions: sc.releases.join(', '),
+                              file: file?.name ?? '',
+                            })}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p>{t('noScanners')}</p>
+            )}
+            <h3>{t('known')}</h3>
+            <ul>
+              {d.releases.map((r) => (
+                <li key={r.version}>
+                  {t('release', {version: r.version, devices: r.devices})}
+                  {r.models.length > 0 && ` ${t('releaseModels', {models: r.models.join(', ')})}`}
                 </li>
               ))}
             </ul>
@@ -72,7 +152,16 @@ export default function Page() {
               onDrop={(e) => {
                 e.preventDefault();
                 setOver(false);
-                take(e.dataTransfer.files);
+                // a dropped folder arrives as a file that cannot be read: name it instead
+                const files: File[] = [];
+                const dropped: string[] = [];
+                for (const item of Array.from(e.dataTransfer.items)) {
+                  const entry = item.kind === 'file' ? item.webkitGetAsEntry() : null;
+                  const file = item.kind === 'file' ? item.getAsFile() : null;
+                  if (entry?.isDirectory) dropped.push(entry.name);
+                  else if (file) files.push(file);
+                }
+                take(files, dropped);
               }}
             >
               <p>{t('drop')}</p>
@@ -84,7 +173,7 @@ export default function Page() {
                   accept=".gz,.deb"
                   disabled={upload.isPending}
                   onChange={(e) => {
-                    take(e.target.files);
+                    take(Array.from(e.target.files ?? []));
                     e.target.value = '';
                   }}
                 />
@@ -92,11 +181,35 @@ export default function Page() {
               {upload.isPending && <p aria-busy="true">{t('uploading')}</p>}
             </div>
             <Err error={upload.error} />
-            {results.length > 0 && (
+            {results.length + folders.length > 0 && (
               <ul aria-live="polite">
+                {folders.map((name) => (
+                  <li key={`folder-${name}`} role="alert">
+                    {name}: {t('reason.driver_folder')}
+                  </li>
+                ))}
                 {results.map((r, i) => (
-                  <li key={i} role={r.result === 'unknown' || r.error ? 'alert' : undefined}>
-                    {r.name}: {r.error ? tr(errorKey(r.error)) : t(`result.${r.result}`)}
+                  <li key={i} role={r.result === 'rejected' || r.error ? 'alert' : undefined}>
+                    {r.name}:{' '}
+                    {r.error
+                      ? tr(errorKey(r.error))
+                      : r.result === 'rejected'
+                        ? t(`reason.${r.reason}`, {
+                            newest: mine?.version ?? '',
+                            file: mine?.name ?? '',
+                            arch: d.arch,
+                            other: r.file?.arch ?? '',
+                          })
+                        : t(`result.${r.result}`)}
+                    {r.file && r.result !== 'rejected' && <Lacks version={r.file.version} d={d} />}
+                    {r.result === 'rejected' && mine && (
+                      <>
+                        {' '}
+                        <a href={site} target="_blank" rel="noreferrer noopener">
+                          {t('epsonPage')}
+                        </a>
+                      </>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -109,6 +222,7 @@ export default function Page() {
                     <button type="button" className="btn danger" onClick={() => remove.mutate(f.sha256)}>
                       {t('remove')}
                     </button>
+                    <Lacks version={f.version} d={d} />
                   </li>
                 ))}
               </ul>
@@ -175,18 +289,28 @@ export default function Page() {
               {t(`state.${d.status.state}`, {version: d.status.version ?? '', arch: d.status.arch ?? ''})}
               {d.status.state === 'prepared' && ` ${t(d.status.plugin ? 'withPlugin' : 'withoutPlugin')}`}
             </p>
+            {d.status.state === 'prepared' && <Lacks version={d.status.version} d={d} />}
+            {d.status.state === 'prepared' && d.status.unused.length > 0 && (
+              <p role="status">{t('unused', {files: d.status.unused.join(', '), version: d.status.version ?? ''})}</p>
+            )}
             {d.status.log_tail.length > 0 && <pre>{d.status.log_tail.join('\n')}</pre>}
-            {d.status.state === 'failed' && !d.status.restart_needed && (
+            {d.status.state === 'failed' && d.status.kept && <p>{t('kept', {version: d.status.kept})}</p>}
+            {d.status.state === 'failed' && !d.status.pending && (
               <button type="button" className="btn" disabled={retry.isPending} onClick={() => retry.mutate(undefined)}>
                 {t('retry')}
               </button>
             )}
             <Err error={retry.error} />
-            {d.status.restart_needed && (
-              <p role="status">
-                {t('restart')} <code>docker compose up -d</code>
-              </p>
-            )}
+            {d.status.pending &&
+              (d.status.stalled ? (
+                <p role="status">
+                  {t('stalled')} <code>docker compose up -d</code>
+                </p>
+              ) : (
+                <p role="status" aria-busy="true">
+                  {t('preparing')}
+                </p>
+              ))}
           </section>
         </>
       )}

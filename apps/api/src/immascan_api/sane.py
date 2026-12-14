@@ -143,6 +143,25 @@ def options(device: str) -> dict[str, Any]:
     return _parse(device)[0]
 
 
+def usb_devices(vendor: str) -> list[tuple[Path, str, str]]:
+    """(sysfs folder, product id, product name or "") of each USB device of `vendor` (lower-case
+    hex). sysfs needs neither a driver nor access to the device nodes."""
+    out = []
+    for d in sorted(SYS_USB.glob("*")):
+        try:
+            if (d / "idVendor").read_text().strip() != vendor:
+                continue
+            pid = (d / "idProduct").read_text().strip()
+        except OSError:
+            continue
+        try:
+            name = (d / "product").read_text(errors="replace").strip()
+        except OSError:
+            name = ""
+        out.append((d, pid, name))
+    return out
+
+
 def usb_reset(device: str) -> bool:
     """Reset the USB device behind an Epson Scan 2 device name (it ends in the decimal USB
     product id), the cure for its known stall ("Unable to send data"). Needs only write access
@@ -150,11 +169,10 @@ def usb_reset(device: str) -> bool:
     product = device.rpartition(":")[2]
     if ":usb:" not in device or not product.isdigit():
         return False
-    for d in SYS_USB.glob("*"):
+    for d, pid, _ in usb_devices("04b8"):
+        if pid != f"{int(product):04x}":
+            continue
         try:
-            ids = ((d / "idVendor").read_text().strip(), (d / "idProduct").read_text().strip())
-            if ids != ("04b8", f"{int(product):04x}"):
-                continue
             bus, num = int((d / "busnum").read_text()), int((d / "devnum").read_text())
             fd = os.open(f"/dev/bus/usb/{bus:03d}/{num:03d}", os.O_WRONLY)
         except OSError:

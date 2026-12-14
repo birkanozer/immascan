@@ -1,4 +1,4 @@
-# Driver preparation (m12): a one-shot container that runs before the app, with no network.
+# Driver preparation (m12, a watcher since m18): runs next to the app, with no network.
 # It holds no Epson files: it unpacks (amd64) or builds (arm64) the files the user uploaded (/in,
 # read-only) into the `drivers` volume (/drivers) at run time (immascan_api/drivers_prepare.py).
 # Build from the repo root: docker buildx bake drivers

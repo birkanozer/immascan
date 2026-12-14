@@ -32,20 +32,65 @@ export type DriverStatus = {
   plugin: boolean;
   prepared_at: string | null;
   log_tail: string[];
-  restart_needed: boolean;
+  pending: boolean; // the watcher has not caught up with a change yet
+  stalled: boolean; // ...for long: the drivers service is not running
+  kept: string | null; // after a failure: the version still in use
+  unused: string[];
 };
 
+type DriverEntry = Drivers['allowlist'][number];
 export type Drivers = {
-  allowlist: {name: string; version: string; arch: string; kind: string; sha256: string; page: string}[];
+  allowlist: {
+    brand: string;
+    product: string;
+    name: string;
+    version: string;
+    arch: string;
+    kind: 'bundle' | 'core' | 'plugin' | 'source';
+    sha256: string;
+    size: number;
+  }[];
   files: {sha256: string; name: string; version: string; arch: string; kind: string}[];
   licence_accepted: boolean;
   status: DriverStatus;
   network: string[];
+  arch: string;
+  releases: {version: string; devices: number; models: string[]}[];
+  scanners: DriverScanner[];
+  brands: {id: string; name: string; driver: string; site: string; status: 'supported' | 'planned'}[];
 };
 
+/** An Epson scanner seen now; `releases`: [] none ImmaScan knows, null cannot tell. */
+export type DriverScanner = {name: string; usb: string | null; releases: string[] | null};
+
 export type DriverUpload = {
-  items: {name: string | null; result: 'accepted' | 'duplicate' | 'unknown' | null; error: string | null}[];
+  items: {
+    name: string | null;
+    result: 'accepted' | 'duplicate' | 'rejected' | null;
+    reason: string | null;
+    file: {arch: string; version: string} | null;
+    error: string | null;
+  }[];
 };
+
+/** Release order, numeric per part: 6.7.10.0 is newer than 6.7.9.0. */
+function newerRelease(a: string, b: string): number {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+  return 0;
+}
+
+/** The file to download per arch: the newest bundle or source ImmaScan knows (inner debs are
+ * accepted too, but Epson publishes the bundle). */
+export function newestDownloads(allowlist: DriverEntry[]): DriverEntry[] {
+  const best = new Map<string, DriverEntry>();
+  for (const e of allowlist) {
+    const cur = best.get(e.arch);
+    if ((e.kind === 'bundle' || e.kind === 'source') && (!cur || newerRelease(e.version, cur.version) > 0)) best.set(e.arch, e);
+  }
+  return [...best.values()].sort((a, b) => a.arch.localeCompare(b.arch));
+}
 
 export const jobActive = (s: JobStatus) => s === 'queued' || s === 'running';
 
@@ -96,3 +141,22 @@ export const importable = (name: string) => /\.(jpe?g|png|tiff?)$/i.test(name);
 export type ColourChoice = '' | 'true' | 'false';
 export const colourValue = (c: ColourChoice): boolean | null => (c === '' ? null : c === 'true');
 export const colourChoice = (v: boolean | null): ColourChoice => (v === null ? '' : v ? 'true' : 'false');
+
+/** The file to get for a scanner: the newest one for `arch` among the releases that support it. */
+export const fileFor = (allowlist: DriverEntry[], arch: string, releases: string[]) =>
+  newestDownloads(allowlist.filter((e) => releases.includes(e.version))).find((e) => e.arch === arch);
+
+/** The one file that serves every given scanner, or undefined when they need different ones. */
+export function commonFile(allowlist: DriverEntry[], arch: string, scanners: DriverScanner[]) {
+  const files = scanners.map((s) => fileFor(allowlist, arch, s.releases ?? []));
+  return files.every((f) => f && f.sha256 === files[0]?.sha256) ? files[0] : undefined;
+}
+
+/** Whether a driver file (not a lone plugin) of a release supporting the scanner is added. */
+export const hasSupporting = (files: Drivers['files'], arch: string, releases: string[]) =>
+  files.some((f) => f.arch === arch && f.kind !== 'plugin' && releases.includes(f.version));
+
+/** The connected scanners a release does not support while another known one does (R1:
+ * accepted, with this warning); a device no known release supports is no reason to warn. */
+export const unsupportedBy = (version: string, scanners: DriverScanner[]) =>
+  scanners.filter((s) => s.releases?.length && !s.releases.includes(version)).map((s) => s.name);

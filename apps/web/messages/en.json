@@ -443,21 +443,53 @@
     "drivers": {
       "title": "Scanner drivers",
       "intro": "Some Epson scanners (for example the EcoTank L3350 over USB) work only with Epson's own driver, Epson Scan 2. ImmaScan cannot ship it, but it can use the official files you download from Epson. Only files ImmaScan knows by their checksum are accepted.",
+      "brands": "Scanner brands",
+      "brandsHelp": "Most scanners need no driver here: network scanners that speak eSCL (AirScan) and USB scanners that the free SANE backends know are added directly under Settings › Scanners. This page is for scanners that work only with their maker's own Linux driver.",
+      "brand": {
+        "supported": "supported: add the files below",
+        "planned": "planned, not supported yet"
+      },
+      "brandSite": "{name}'s driver site",
       "download": "1. Download from Epson",
-      "downloadHelp": "Download the file for your platform from Epson's Linux page. Do not unpack it.",
+      "downloadHelp": "On Epson's download center, search for your scanner model and pick the Linux download of Epson Scan 2. ImmaScan knows versions up to {newest}: get that one, or the file named below. A newer Epson version is added with an ImmaScan update. Do not unpack the file.",
+      "thisSystem": "this system",
+      "windows": "On Windows, Explorer opens a .tar.gz file like a folder. Drag the downloaded file itself from your Downloads folder, not the opened folder or the files inside it.",
+      "yourScanners": "Your scanners",
+      "noScanners": "No Epson scanner found on USB or under Settings › Scanners. Plug it in, or add it there, to see which file it needs.",
+      "scanner": {
+        "supported": "{name}: supported by Epson Scan 2 {versions}. Get {file}.",
+        "supportedNoFile": "{name}: supported by Epson Scan 2 {versions}, but ImmaScan knows no file of it for this system. Check Epson's download center.",
+        "added": "{name}: supported by Epson Scan 2 {versions}; you have added a file of it.",
+        "none": "{name}: no Epson Scan 2 version ImmaScan knows supports this device. It may not be a scanner, or it needs a newer version: check Epson's download center.",
+        "unknown": "{name}: ImmaScan cannot tell which Epson Scan 2 file supports this model. Check Epson's download center."
+      },
+      "known": "Versions ImmaScan knows",
+      "release": "Epson Scan 2 {version}: {devices} USB devices",
+      "releaseModels": "(including {models})",
+      "lacks": "Epson Scan 2 {version} does not support your {models}. It is kept, as it may suit other scanners; for yours get {file}.",
+      "lacksNoFile": "Epson Scan 2 {version} does not support your {models}. It is kept, as it may suit other scanners.",
+      "unused": "Not used: {files}. Only the newest uploaded release ({version}) is prepared, so you can remove these. A plugin file works only with the core of its own release: to get the plugin for {version}, upload its bundle.",
       "for": {
         "amd64": "Linux amd64 (packages, incl. Wi-Fi plugin)",
         "arm64": "Linux arm64, e.g. Raspberry Pi (source code, USB only)"
       },
-      "epsonPage": "Epson's download page",
+      "epsonPage": "Epson's download center",
       "files": "2. Add the files",
       "drop": "Drop the Epson Scan 2 files here",
       "choose": "Choose files",
       "uploading": "Uploading…",
       "result": {
         "accepted": "accepted",
-        "duplicate": "already added",
-        "unknown": "not an official file ImmaScan knows, refused"
+        "duplicate": "already added"
+      },
+      "reason": {
+        "driver_folder": "this is a folder. Upload the downloaded file itself. On Windows, Explorer shows the .tar.gz file like a folder: drag the file from your Downloads folder, not the opened folder.",
+        "driver_unpacked": "this is part of an unpacked download. Upload the downloaded .tar.gz file itself. On Windows, Explorer shows it like a folder: drag the file from your Downloads folder, not what you see inside it.",
+        "driver_unknown_file": "not an Epson Scan 2 file ImmaScan knows, refused. Get {file} (Epson Scan 2 {newest}).",
+        "driver_damaged": "has the name of a file ImmaScan knows but other content, so the download is probably incomplete or damaged. Download it again.",
+        "driver_unknown_version": "this is Epson Scan 2, but a version ImmaScan does not know yet. ImmaScan knows versions up to {newest}: get {file}. Newer versions come with ImmaScan updates.",
+        "driver_wrong_package": "this is Epson Scan 2, but not a package ImmaScan uses (for example the .rpm one). Get {file}.",
+        "driver_wrong_arch": "this official file is for {other}, but this system is {arch}. Get {file}."
       },
       "noFiles": "No driver files added yet.",
       "network": "Wi-Fi scanners",
@@ -468,16 +500,18 @@
       "licence": "3. Epson's plugin licence",
       "licenceText": "The amd64 package contains Epson's non-free plugin, which network (Wi-Fi) scanning needs. Its licence (COPYING.EPSON in the package) allows personal use at one location and forbids redistributing, modifying or reverse-engineering it. ImmaScan installs the plugin only after you accept that licence.",
       "accept": "I accept Epson's licence for the non-free plugin",
-      "status": "4. Restart and status",
+      "status": "4. Status",
       "state": {
         "absent": "No driver is prepared.",
         "prepared": "Epson Scan 2 {version} ({arch}) is prepared.",
         "failed": "Preparing the driver failed. The end of the log:"
       },
+      "kept": "Epson Scan 2 {version}, prepared before, stays in use.",
       "retry": "Retry preparation",
       "withPlugin": "The plugin is installed.",
       "withoutPlugin": "The plugin is not installed.",
-      "restart": "The files, the licence choice or a retry request changed. To prepare the driver, run this in the folder with the compose file (ImmaScan cannot restart its own containers):"
+      "preparing": "Preparing the driver… This takes a few seconds (on arm64, building from source takes tens of minutes). No restart is needed.",
+      "stalled": "The drivers service has not picked up the change. It runs on its own in the background; if it is not running (for example after an update without the new compose file), run this in the folder with the compose file:"
     },
     "title": "Settings",
     "general": "General",

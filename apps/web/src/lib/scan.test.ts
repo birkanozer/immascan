@@ -1,6 +1,6 @@
 import {describe, expect, test} from 'bun:test';
 import {autoSplit} from './albums';
-import {colourChoice, colourValue, importable, jobActive, lossyOnly, lowDpi, pickDpi, startDpi, startMode, startScanner, workerMissing} from './scan';
+import {colourChoice, colourValue, importable, jobActive, lossyOnly, commonFile, fileFor, hasSupporting, lowDpi, newestDownloads, pickDpi, unsupportedBy, startDpi, startMode, startScanner, workerMissing} from './scan';
 
 describe('scanner presets', () => {
   test('preset dpi when offered', () => expect(startDpi([300, 600, 1200], 1200)).toBe(1200));
@@ -75,4 +75,46 @@ test('importable by extension', () => {
 test('jobActive', () => {
   expect([jobActive('queued'), jobActive('running')]).toEqual([true, true]);
   expect([jobActive('done'), jobActive('failed')]).toEqual([false, false]);
+});
+
+describe('newestDownloads', () => {
+  const e = (version: string, arch: string, kind: 'bundle' | 'core' | 'plugin' | 'source') => ({
+    brand: 'epson', product: 'Epson Scan 2', name: `${kind}-${version}`, version, arch, kind,
+    sha256: `${kind}${version}${arch}`, size: 1,
+  });
+  test('the newest bundle or source per arch, numeric order', () =>
+    expect(
+      newestDownloads([e('6.7.9.0', 'amd64', 'bundle'), e('6.7.10.0', 'amd64', 'bundle'), e('6.7.11.0', 'amd64', 'core'),
+        e('6.7.9.0', 'arm64', 'source')]).map((x) => x.name),
+    ).toEqual(['bundle-6.7.10.0', 'source-6.7.9.0']));
+  test('nothing known', () => expect(newestDownloads([])).toEqual([]));
+});
+
+describe('model support', () => {
+  const e = (version: string, arch: string) => ({
+    brand: 'epson', product: 'Epson Scan 2', name: `${arch}-${version}`, version, arch, kind: 'bundle' as const,
+    sha256: `${version}${arch}`, size: 1,
+  });
+  const list = [e('2.0', 'amd64'), e('1.0', 'amd64'), e('1.0', 'arm64')];
+  test('the newest file of a release that supports the scanner', () =>
+    expect(fileFor(list, 'amd64', ['1.0'])?.name).toBe('amd64-1.0')); // 2.0 lacks it
+  test('none for this arch', () => expect(fileFor(list, 'arm64', ['2.0'])).toBeUndefined());
+  test('one file for all lacking scanners, or none', () => {
+    const sc = (releases: string[]) => ({name: 'x', usb: 'x', releases});
+    expect(commonFile(list, 'amd64', [sc(['1.0']), sc(['1.0', '0.5'])])?.name).toBe('amd64-1.0');
+    expect(commonFile(list, 'amd64', [sc(['1.0']), sc(['2.0'])])).toBeUndefined();
+  });
+  test('a supporting release is already added', () => {
+    const f = (version: string, kind: string) => ({sha256: version + kind, name: 'f', version, arch: 'amd64', kind});
+    expect(hasSupporting([f('1.0', 'core')], 'amd64', ['1.0'])).toBe(true);
+    expect(hasSupporting([f('1.0', 'plugin')], 'amd64', ['1.0'])).toBe(false);
+    expect(hasSupporting([f('2.0', 'bundle')], 'amd64', ['1.0'])).toBe(false);
+  });
+  test('a release warns only about scanners it is known not to support', () =>
+    expect(unsupportedBy('1.0', [
+      {name: 'A', usb: 'x', releases: ['2.0']},
+      {name: 'B', usb: 'y', releases: ['1.0', '2.0']},
+      {name: 'C', usb: null, releases: null},
+      {name: 'D', usb: 'z', releases: []}, // a printer or a model newer than the list
+    ])).toEqual(['A']));
 });

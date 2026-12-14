@@ -443,21 +443,53 @@
     "drivers": {
       "title": "Tarayıcı sürücüleri",
       "intro": "Bazı Epson tarayıcılar (örneğin USB ile EcoTank L3350) yalnızca Epson'un kendi sürücüsü Epson Scan 2 ile çalışır. ImmaScan bu sürücüyü dağıtamaz, ama Epson'dan indirdiğiniz resmî dosyaları kullanabilir. Yalnızca ImmaScan'in sağlama toplamından tanıdığı dosyalar kabul edilir.",
+      "brands": "Tarayıcı markaları",
+      "brandsHelp": "Çoğu tarayıcının burada sürücüye ihtiyacı yoktur: eSCL (AirScan) konuşan ağ tarayıcıları ve özgür SANE arka uçlarının tanıdığı USB tarayıcılar doğrudan Ayarlar › Tarayıcılar altında eklenir. Bu sayfa yalnızca üreticisinin kendi Linux sürücüsüyle çalışan tarayıcılar içindir.",
+      "brand": {
+        "supported": "destekleniyor: dosyaları aşağıda ekleyin",
+        "planned": "planlandı, henüz desteklenmiyor"
+      },
+      "brandSite": "{name} sürücü sitesi",
       "download": "1. Epson'dan indirin",
-      "downloadHelp": "Platformunuza uygun dosyayı Epson'un Linux sayfasından indirin. Arşivi açmayın.",
+      "downloadHelp": "Epson'un indirme merkezinde tarayıcınızın modelini arayın ve Epson Scan 2'nin Linux indirmesini seçin. ImmaScan {newest} sürümüne kadar olanları tanır: bu sürümü ya da aşağıda adı geçen dosyayı indirin. Epson'un daha yeni bir sürümü bir ImmaScan güncellemesiyle eklenir. Dosyayı açmayın.",
+      "thisSystem": "bu sistem",
+      "windows": "Windows'ta Gezgin bir .tar.gz dosyasını klasör gibi açar. İndirdiğiniz dosyanın kendisini İndirilenler klasöründen sürükleyin; açılan klasörü ya da içindeki dosyaları değil.",
+      "yourScanners": "Tarayıcılarınız",
+      "noScanners": "USB'de ya da Ayarlar › Tarayıcılar altında Epson tarayıcı bulunamadı. Hangi dosyaya ihtiyaç duyduğunu görmek için tarayıcıyı takın ya da oraya ekleyin.",
+      "scanner": {
+        "supported": "{name}: Epson Scan 2 {versions} tarafından destekleniyor. {file} dosyasını indirin.",
+        "supportedNoFile": "{name}: Epson Scan 2 {versions} tarafından destekleniyor, ama ImmaScan bu sistem için onun bir dosyasını tanımıyor. Epson'un indirme merkezine bakın.",
+        "added": "{name}: Epson Scan 2 {versions} tarafından destekleniyor; bunun bir dosyasını eklediniz.",
+        "none": "{name}: ImmaScan'in tanıdığı hiçbir Epson Scan 2 sürümü bu aygıtı desteklemiyor. Aygıt bir tarayıcı olmayabilir ya da daha yeni bir sürüm gerekiyordur: Epson'un indirme merkezine bakın.",
+        "unknown": "{name}: ImmaScan bu modeli hangi Epson Scan 2 dosyasının desteklediğini bilemiyor. Epson'un indirme merkezine bakın."
+      },
+      "known": "ImmaScan'in tanıdığı sürümler",
+      "release": "Epson Scan 2 {version}: {devices} USB aygıtı",
+      "releaseModels": "({models} dahil)",
+      "lacks": "Epson Scan 2 {version}, {models} tarayıcınızı desteklemiyor. Başka tarayıcılara uyabileceği için saklanıyor; sizinki için {file} dosyasını indirin.",
+      "lacksNoFile": "Epson Scan 2 {version}, {models} tarayıcınızı desteklemiyor. Başka tarayıcılara uyabileceği için saklanıyor.",
+      "unused": "Kullanılmıyor: {files}. Yalnızca yüklenen en yeni sürüm ({version}) hazırlanır, bu dosyaları kaldırabilirsiniz. Eklenti dosyası yalnızca kendi sürümünün çekirdeğiyle çalışır: {version} eklentisi için o sürümün paketini yükleyin.",
       "for": {
         "amd64": "Linux amd64 (paketler, Wi-Fi eklentisi dahil)",
         "arm64": "Linux arm64, ör. Raspberry Pi (kaynak kod, yalnızca USB)"
       },
-      "epsonPage": "Epson'un indirme sayfası",
+      "epsonPage": "Epson'un indirme merkezi",
       "files": "2. Dosyaları ekleyin",
       "drop": "Epson Scan 2 dosyalarını buraya bırakın",
       "choose": "Dosya seçin",
       "uploading": "Yükleniyor…",
       "result": {
         "accepted": "kabul edildi",
-        "duplicate": "zaten eklenmiş",
-        "unknown": "ImmaScan'in tanıdığı resmî bir dosya değil, reddedildi"
+        "duplicate": "zaten eklenmiş"
+      },
+      "reason": {
+        "driver_folder": "bu bir klasör. İndirdiğiniz dosyanın kendisini yükleyin. Windows'ta Gezgin .tar.gz dosyasını klasör gibi gösterir: açılan klasörü değil, İndirilenler klasöründeki dosyayı sürükleyin.",
+        "driver_unpacked": "bu, açılmış bir indirmenin parçası. İndirdiğiniz .tar.gz dosyasının kendisini yükleyin. Windows'ta Gezgin onu klasör gibi gösterir: içinde gördüklerinizi değil, İndirilenler klasöründeki dosyayı sürükleyin.",
+        "driver_unknown_file": "ImmaScan'in tanıdığı bir Epson Scan 2 dosyası değil, reddedildi. {file} dosyasını (Epson Scan 2 {newest}) indirin.",
+        "driver_damaged": "ImmaScan'in tanıdığı bir dosyanın adını taşıyor ama içeriği farklı; indirme büyük olasılıkla eksik ya da bozuk. Yeniden indirin.",
+        "driver_unknown_version": "bu Epson Scan 2, ama ImmaScan'in henüz tanımadığı bir sürüm. ImmaScan {newest} sürümüne kadar olanları tanır: {file} dosyasını indirin. Daha yeni sürümler ImmaScan güncellemeleriyle gelir.",
+        "driver_wrong_package": "bu Epson Scan 2, ama ImmaScan'in kullandığı bir paket değil (örneğin .rpm olanı). {file} dosyasını indirin.",
+        "driver_wrong_arch": "bu resmî dosya {other} için, ama bu sistem {arch}. {file} dosyasını indirin."
       },
       "noFiles": "Henüz sürücü dosyası eklenmedi.",
       "network": "Wi-Fi tarayıcılar",
@@ -468,16 +500,18 @@
       "licence": "3. Epson eklenti lisansı",
       "licenceText": "amd64 paketi, ağ (Wi-Fi) taraması için gereken, Epson'un özgür olmayan eklentisini içerir. Lisansı (paketteki COPYING.EPSON) tek bir konumda kişisel kullanıma izin verir; yeniden dağıtmayı, değiştirmeyi ve tersine mühendisliği yasaklar. ImmaScan eklentiyi yalnızca siz bu lisansı kabul ettikten sonra kurar.",
       "accept": "Özgür olmayan eklenti için Epson'un lisansını kabul ediyorum",
-      "status": "4. Yeniden başlatma ve durum",
+      "status": "4. Durum",
       "state": {
         "absent": "Hazırlanmış bir sürücü yok.",
         "prepared": "Epson Scan 2 {version} ({arch}) hazır.",
         "failed": "Sürücü hazırlanamadı. Günlüğün sonu:"
       },
+      "kept": "Daha önce hazırlanan Epson Scan 2 {version} kullanılmaya devam ediyor.",
       "retry": "Hazırlamayı yeniden dene",
       "withPlugin": "Eklenti kurulu.",
       "withoutPlugin": "Eklenti kurulu değil.",
-      "restart": "Dosyalar, lisans seçimi ya da yeniden deneme isteği değişti. Sürücüyü hazırlamak için compose dosyasının bulunduğu klasörde şunu çalıştırın (ImmaScan kendi konteynerlerini yeniden başlatamaz):"
+      "preparing": "Sürücü hazırlanıyor… Bu birkaç saniye sürer (arm64'te kaynaktan derleme onlarca dakika sürer). Yeniden başlatma gerekmez.",
+      "stalled": "Sürücü servisi değişikliği almadı. Arka planda kendiliğinden çalışır; çalışmıyorsa (örneğin yeni compose dosyası olmadan yapılan bir güncellemeden sonra) compose dosyasının bulunduğu klasörde şunu çalıştırın:"
     },
     "title": "Ayarlar",
     "general": "Genel",

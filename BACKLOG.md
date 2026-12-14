@@ -2,21 +2,10 @@
 
 ## Incoming
 <!-- The user adds anything here, in any form. Claude empties it at every triage. -->
-- Scanners: one record per physical scanner. All entries found for the same device (USB via Epson Scan 2, USB via an open-source SANE backend, Wi-Fi/eSCL) are grouped under one scanner in Settings. Scans always prefer the vendor driver over an open-source backend, and USB over Wi-Fi; the other paths are fallbacks (user decision, 2026-12-14). Today each entry is a separate scanner and the scan uses exactly the one the user added.
 
 ## Milestones
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
 <!-- Agreed order (2026-12-14): Fixes + m18 in parallel, then m20 + m19, then m16 + m17 (m16/m17 start with a mockup discussion once the others ship), m15 last. One release per milestone. Review-screen fixes (loupe, slider, render status, face-box undo) are done inside m16. -->
-
-### m18-scanner-drivers — broader, more automatic driver setup · status: planned
-User review: the driver page rejected `epsonscan2-bundle-6.7.80.0.x86_64.deb.tar.gz` ("not an official file ImmaScan recognises"); it should handle more brands and models and be more automatic. Facts: .tar.gz is accepted, but the allowlist holds only 6.7.94 (bundle + source); 6.7.80 is a genuine Epson bundle (sha256 e403d833…0f01, 28,756,076 bytes) that lacks the L3350. On Windows the downloaded .deb.tar.gz opens as a folder (built-in archive view), so users try to upload a folder.
-- [ ] t01 clearer rejection (user: the reason must be reported clearly, and download links must point to the newest version): tell apart "Epson file, version not supported (and why, e.g. lacks your model)", "unknown file", "folder"; link the right download (Epson: https://download-center.epson.com/search/, the user's choice of entry point); say on Windows to drag the downloaded file itself, not the opened folder
-- [ ] t02 accept the inner packages too (core and plugin .deb from inside the bundle, by allowlisted hash), and several known versions per arch; a script that adds a new Epson release to the allowlist (hash, size, supported model ids read from the package) so updates are a quick reviewed change
-- [ ] t03 per-model support info: which scanner (USB id / model) each driver version supports, shown before upload; detect the connected scanner and say which file to get
-- [ ] t05 no `docker compose up` after an upload: the `drivers` service becomes a long-running watcher (same isolation: no network, uploads read-only, writes only the `drivers` volume) that prepares a new allowlisted upload right away; the app sees it at the next scan (scanimage re-reads its backends per run). Survives container recreation: the prepared driver lives in the volume and is only re-checked by hash.
-- [ ] t04 other brands (HP hplip, Canon, Brother brscan): driver page structure that takes a brand plugin, each brand linking to its own official driver site (user decision); research which are redistributable or user-upload only; real support and tests later with help from users who own those scanners
-- Rulings (main loop, pending user confirmation): official versions that lack the connected model are accepted with a "does not support your <model>" warning (useful for other models); the Epson link goes to the search page and names the newest version ImmaScan knows (Epson blocks automated lookups); a new Epson release becomes a small ImmaScan update via the allowlist script
-
 
 ### m20-restore-presets — more restoration presets · status: planned
 User review: colour restoration has one preset (its Advanced details are good); other photo types need their own. Today there is one colour algorithm (fade correction: levels, neutral balance, gamma, LAB lightness, optional CLAHE) which leaves sepia and black-and-white prints alone, plus dust repair (MI-GAN) as a separate step.
@@ -51,6 +40,12 @@ User review: Scanner drivers and Platform support could be one page; Places and 
 
 
 
+### m21-scanner-records — one record per physical scanner · status: planned
+Source: user request 2026-12-14 (triaged from Incoming).
+- [ ] t01 group every entry found for the same device (USB via Epson Scan 2, USB via an open-source SANE backend, Wi-Fi/eSCL) under one scanner in Settings; today each entry is a separate scanner and a scan uses exactly the one the user added
+- [ ] t02 scans prefer the vendor driver over an open-source backend, and USB over Wi-Fi; the other paths are fallbacks (user decision 2026-12-14); migration of existing scanner rows keeps presets
+
+
 ### m15-orientation-v2 — orientation model v2 on DINOv2 · status: planned (start after the weekly token reset)
 - [ ] t01 compare DINOv2 ViT-S/14 and ViT-B/14 (registers, Apache-2.0) on the orientation held-out set (clean + old-print look) and Pi-relevant timings; pick one or ship S with B optional
 - [ ] t02 frozen backbone + small head trained on the CC BY 2.0 set, four-turn averaging; target ≥ 95 % clean / ≥ 90 % degraded; orientation-v1 stays as the fallback
@@ -63,6 +58,7 @@ User review: Scanner drivers and Platform support could be one page; Places and 
 - [ ] (in m16) Mobile: the before/after slider jumps to wherever the finger touches instead of following a drag of its handle (touch drag should move from the current position).
 - [ ] (in m16) Mobile: the loupe jumps to the touched point and does not follow the finger while it moves.
 - [ ] (in m16) Faces: undo for a face box moved or resized by mistake (at least one step back; keyboard and a visible button).
+- [ ] Scan: when the device sends no image (Epson Scan 2 says "Document feeder out of documents" for any empty first page, seen on an L3350 with no paper/ink while on the flatbed), answer a `scanner_not_ready` code with "check the scanner's panel" instead of the generic `scan_failed`.
 
 ## Later
 - Jobs screen lists the newest 50 jobs only (no paging, no filter); Review lists the first 200 photos of a view.

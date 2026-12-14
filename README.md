@@ -154,14 +154,16 @@ Find the gid with `ls -ln /dev/bus/usb/*/*`. Scanners supported by the free SANE
 
 ### Epson Scan 2
 
+Settings > Scanner drivers lists scanner brands with their own Linux drivers and links each to its official driver site. Epson Scan 2 is supported; HP (HPLIP), Canon (ScanGear MP) and Brother (brscan) are planned and need testing with users who own those scanners. Most network scanners of every brand already work through eSCL, and many USB scanners through the free SANE backends, without any driver from this page.
+
 Some Epson scanners work only with Epson's own driver, for example the EcoTank L3350 over USB. ImmaScan cannot ship that driver, so you add the official files yourself:
 
-1. Download Epson Scan 2 from Epson; Settings > Scanner drivers links the right page. On Linux amd64 use the `.deb` bundle, which also has the Wi-Fi plugin. On arm64 use the source tarball (USB only; arm64 scanning is not yet verified on a real Pi).
-2. Drop the file on Settings > Scanner drivers. Only files on a checksum allowlist are accepted, and they are kept in `./data/drivers/files/`. For Wi-Fi scanning, accept Epson's licence on that page (the non-free plugin is installed only then) and add the scanner's IP address there.
-3. Run `docker compose up -d`. The one-shot `drivers` service (image `immascan-drivers`: no network, no Epson files inside, it sees only the uploads, read-only) unpacks the packages into the `drivers` volume. On arm64 it builds the driver from source instead, once per version, which takes tens of minutes on a Pi. The running app picks the driver up without a restart.
+1. Download Epson Scan 2 from Epson's download center (search for your scanner model, pick the Linux download); Settings > Scanner drivers links it, names the newest version ImmaScan knows, and shows which file your scanner needs: it sees an Epson scanner plugged in over USB (by its USB id, before any driver is installed) or added under Settings > Scanners (by model name, for the models ImmaScan's list knows, such as the L3350), and lists which versions support it. An older version that lacks your scanner is still accepted, with a warning. Do not unpack the file: on Windows, Explorer opens a `.tar.gz` like a folder, so drag the downloaded file itself. On Linux amd64 use the `.deb` bundle, which also has the Wi-Fi plugin. On arm64 use the source tarball (USB only; arm64 scanning is not yet verified on a real Pi).
+2. Drop the file on Settings > Scanner drivers. Only files on a checksum allowlist are accepted (Epson Scan 2 6.7.94.0 and 6.7.80.0; on amd64 also the core and plugin `.deb` from inside the bundle), and they are kept in `./data/drivers/files/`. With files of several versions, the newest is used. For Wi-Fi scanning, accept Epson's licence on that page (the non-free plugin is installed only then) and add the scanner's IP address there.
+3. Wait a few seconds: no command is needed. The `drivers` service (image `immascan-drivers`: no network, no Epson files inside, it sees only the uploads, read-only, and writes only the `drivers` volume) runs next to the app, notices the new file and unpacks the packages into the `drivers` volume; the page follows it. On arm64 it builds the driver from source instead, once per version, which takes tens of minutes on a Pi. The running app uses the driver at the next scan, without a restart. A recreated or updated container keeps the prepared driver; it prepares again only when the files, the licence choice or the image version change.
 4. Add the scanner under Settings > Scanners, where it appears under "Detected scanners".
 
-If preparation fails, the app keeps running. Settings > Scanner drivers shows the end of the log and a "Retry preparation" button. A failure is not retried on its own; a new image version or changed files prepare again.
+If preparation fails, the app keeps running. Settings > Scanner drivers shows the end of the log and a "Retry preparation" button. A failure is not retried on its own; a new image version or changed files prepare again. If the page says the drivers service has not picked up a change, the service is not running (for example after an update that kept an old compose file): run `docker compose up -d`.
 
 ### Resolution and scanning tips
 
@@ -440,7 +442,7 @@ To stop updates: `systemctl --user disable --now immascan-update.timer`. `docker
   - The free SANE backends do not support every scanner; some Epson models need [Epson Scan 2](#epson-scan-2).
 - **"Self-signed certificate" prompt.** This is normal for network scanners. Choose "Trust and add" to trust the certificate for that scanner only.
 - **Epson driver uploaded, scanner missing.**
-  - Run `docker compose up -d` so the `drivers` service prepares it; the app needs no restart.
+  - The `drivers` service prepares it within seconds; if Settings > Scanner drivers says it has not picked up the change, run `docker compose up -d` (the service is not running). The app needs no restart.
   - Settings > Scanner drivers shows whether the driver is prepared and, if preparation failed, the end of its log and "Retry preparation".
   - A Wi-Fi scanner also needs its IP address on that page.
 - **Prints merged or missed.** Fix the boxes in Split, or rescan with a dark sheet and gaps.
