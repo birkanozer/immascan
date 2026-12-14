@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.8.1] - 2026-12-14
+
+### Security
+
+- Faces: a runner address that names the compose runner in another spelling (another letter case, as stored before v1.8.0, a trailing dot, a Unicode full stop or fullwidth letters, or another port) skipped the key proof, so face crops could reach whatever host the LAN's DNS answered for that name while the runner was down. Every spelling of that name now proves the key first, and its licence, pack and weight requests are signed like the default address's.
+
 ## [v1.8.0] - 2026-12-14
 
 ### Added

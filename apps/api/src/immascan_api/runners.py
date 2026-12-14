@@ -175,6 +175,21 @@ def compose_token() -> str | None:
         return None
 
 
+def _host(url: str) -> str:
+    """The host of `url`, lowercased, trailing dot dropped ("" if it does not parse)."""
+    try:
+        host = (urlsplit(url.strip()).hostname or "").encode("idna").decode()  # "。", fullwidth
+    except ValueError, UnicodeError:
+        return ""
+    return host.lower().rstrip(".")
+
+
+def is_compose(url: str | None) -> bool:
+    """`url` names the compose runner, in any spelling (case, trailing dot, port)."""
+    default = default_url()
+    return default is not None and _host(url or "") == _host(default)
+
+
 def check(url: str, memo: dict[Any, Any]) -> Device | None:
     """Before crops go to the compose runner: pin its name to an address and have the runner
     there prove it holds the token, once per address per job or request (`memo` is that
@@ -184,7 +199,7 @@ def check(url: str, memo: dict[Any, Any]) -> Device | None:
     shortcut: proof per address and batch, not per request: an impostor on the same IP, or a
     relay to the real runner, is not caught; upgrade to signed responses if the runner ever
     leaves the compose network."""
-    if url != default_url():
+    if not is_compose(url):  # every spelling of that name must prove itself
         return None
     token = compose_token()
     if token is None:  # e.g. an old override block mounts another folder as its /models

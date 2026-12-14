@@ -54,7 +54,7 @@ def _probe(db: Session, row: Model) -> ModelOut:
     out = ModelOut(
         id=row.id, kind=row.kind, location="runner", url=row.url, licence=row.licence,
         healthy=False, ready=False, state=None, active=faces.active_model(db) == row.id,
-        compose=row.url == runners.default_url(),
+        compose=runners.is_compose(row.url),
     )  # fmt: skip
     try:  # the compose runner: read at the address that proved itself (once per request)
         got = runners.info(row.url or "", runners.check(row.url or "", db.info))
@@ -169,10 +169,10 @@ def add_runner(body: NewRunner, db: Db) -> ModelOut:
         url = runners.normalize_url(body.url)
     except runners.RunnerError as e:
         raise HTTPException(422, str(e)) from e
-    if url == runners.default_url():  # the compose runner typed in: its proof, as when filled in
+    if runners.is_compose(url):  # the compose runner typed in: its proof, as when filled in
         if code := _register_default(db):
             raise HTTPException(502, code)
-        if (row := db.scalar(select(Model).where(Model.url == url))) is None:
+        if (row := db.scalar(select(Model).where(Model.url == runners.default_url()))) is None:
             raise HTTPException(502, "runner_unreachable")
         out = _probe(db, row)
         db.commit()
@@ -234,7 +234,7 @@ def _runner_row(db: Session, model_id: str) -> Model:
 
 def _token_for(row: Model) -> str | None:
     """The compose runner's key, for its address only: a typed address gets no signature."""
-    return runners.compose_token() if row.url == runners.default_url() else None
+    return runners.compose_token() if runners.is_compose(row.url) else None
 
 
 def _refused(e: runners.RunnerError) -> HTTPException:

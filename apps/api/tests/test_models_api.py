@@ -808,3 +808,25 @@ def test_a_pack_whose_id_is_registered_elsewhere_is_never_silent(
         faces.embed(s, "fake-embed", np.zeros((112, 112, 3), np.uint8))
     assert compose_runner.calls == 0
     assert {r.id: r.url for r in rows(app_client, Model)}["fake-s"] == "http://elsewhere:8471"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://Model-Runner:8000",
+        "http://model-runner.:8000",
+        "http://model-runner:9000",
+        "http://model-runner\u3002:8000",  # an ideographic full stop resolves like a dot
+    ],
+)
+def test_every_spelling_of_the_default_name_must_prove_itself(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    """A row stored before m19 lowercased hosts, or with a trailing dot or another port, still
+    names the compose runner (LAN DNS may answer for it): no crop without the proof."""
+    monkeypatch.setattr(runners, "default_url", lambda: "http://model-runner:8000")
+    monkeypatch.setattr(runners, "compose_token", lambda: None)
+    with pytest.raises(runners.RunnerError, match="runner_key_missing"):
+        runners.check(url, {})
+    assert runners.is_compose(url)  # so accept, pack switch and remove are signed for it too
+    assert runners.check("http://192.168.7.9:8000", {}) is None  # leak-scan: allow
