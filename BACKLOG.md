@@ -2,6 +2,7 @@
 
 ## Incoming
 <!-- The user adds anything here, in any form. Claude empties it at every triage. -->
+- Scanners: one record per physical scanner. All entries found for the same device (USB via Epson Scan 2, USB via an open-source SANE backend, Wi-Fi/eSCL) are grouped under one scanner in Settings. Scans always prefer the vendor driver over an open-source backend, and USB over Wi-Fi; the other paths are fallbacks (user decision, 2026-12-14). Today each entry is a separate scanner and the scan uses exactly the one the user added.
 
 ## Milestones
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
