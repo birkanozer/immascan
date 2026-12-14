@@ -49,49 +49,51 @@ export function ModelsSettings() {
     <section>
       <h2>{t('title')}</h2>
       {data.data && (
-        <table>
-          <thead>
-            <tr>
-              <th>{t('model')}</th>
-              <th>{t('kind')}</th>
-              <th>{t('licence')}</th>
-              <th>{t('status')}</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {data.data.models.map((m) => (
-              <tr key={m.id}>
-                <td>
-                  {m.id}
-                  {m.url && <small> {m.url}</small>}
-                </td>
-                <td>{m.kind}</td>
-                <td>{m.licence}</td>
-                <td>{t(`states.${state(m)}`)}</td>
-                <td>
-                  {m.kind === 'embed' && (
-                    <label>
-                      <input
-                        type="radio"
-                        name="embedder"
-                        checked={m.active}
-                        disabled={!m.ready || activate.isPending}
-                        onChange={() => activate.mutate(m.id)}
-                      />{' '}
-                      {t('active')}
-                    </label>
-                  )}
-                  {m.location === 'runner' && (
-                    <button type="button" className="btn" disabled={m.active} onClick={() => remove.mutate(m.id)}>
-                      {t('remove')}
-                    </button>
-                  )}
-                </td>
+        <div className="scroll" role="region" tabIndex={0} aria-label={t('title')}>
+          <table>
+            <thead>
+              <tr>
+                <th>{t('model')}</th>
+                <th>{t('kind')}</th>
+                <th>{t('licence')}</th>
+                <th>{t('status')}</th>
+                <th />
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {data.data.models.map((m) => (
+                <tr key={m.id}>
+                  <td>
+                    {m.id}
+                    {m.url && <small> {m.url}</small>}
+                  </td>
+                  <td>{m.kind}</td>
+                  <td>{m.licence}</td>
+                  <td>{t(`states.${state(m)}`)}</td>
+                  <td>
+                    {m.kind === 'embed' && (
+                      <label>
+                        <input
+                          type="radio"
+                          name="embedder"
+                          checked={m.active}
+                          disabled={!m.ready || activate.isPending}
+                          onChange={() => activate.mutate(m.id)}
+                        />{' '}
+                        {t('active')}
+                      </label>
+                    )}
+                    {m.location === 'runner' && (
+                      <button type="button" className="btn" disabled={m.active} onClick={() => remove.mutate(m.id)}>
+                        {t('remove')}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       {data.data?.reembedding && <p role="status">{t('reembedding', {count: data.data.pending})}</p>}
       {data.data && !data.data.reembedding && data.data.pending > 0 && (

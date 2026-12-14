@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.6.2] - 2026-12-14
+
+### Fixed
+
+- Layout: Gallery uses the same page column and side margins as the other screens; Review keeps the full width until its rebuild (m16), Split keeps it for good.
+- Maps: the country dropdown keeps showing the picked country (it goes back to "–" when the corners are edited or set from the map view).
+- Places: the GeoNames pack dropdown is ordered by the shown name with the UI language's collation (Turkish rules in Turkish).
+- Mobile: the top nav scrolls inside its own row at phone widths, so no screen is wider than the window (e2e checks every screen at 390 px, English and Turkish).
+- Faces: a box you delete stays deleted. The photo remembers rejected boxes (turned with the photo when it is rotated) and detection after a rotation, a re-detect or a person deletion drops any new box that overlaps one. Migration 0008: `rejected_boxes` on photos.
+
 ## [v1.6.1] - 2026-12-11
 
 ### Changed

@@ -58,14 +58,10 @@ User review: Scanner drivers and Platform support could be one page; Places and 
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
 - [ ] (in m16) Loupe (desktop too): when the loupe is on it must magnify right where the mouse/finger is (a lens that follows the pointer over the photo), not open a separate view somewhere else on the page.
 - [ ] (in m16) Review: drop the "Rendered photo is updating…" status line; it flashes for a split second when a cached step (e.g. Dust) is toggled and shifts the layout. Show render progress without moving anything (e.g. a small spinner overlaid on the photo, only if the render takes longer than ~300 ms).
-- [ ] Layout: Review and Gallery page side margins differ from the other pages; use the same page container.
-- [ ] Maps: picking a country now fills the name, but the country dropdown keeps showing "–" instead of the chosen country.
-- [ ] Places: the GeoNames pack dropdown is not in alphabetical order of the shown (localised) names; sort with the UI locale's collation (Intl.Collator, Turkish rules for TR).
-- [ ] Mobile: pages scroll sideways and content is cut off on the left (seen on Albums, iPhone/Brave): the top nav (Review, Gallery, Albums, People, Export, Jobs…) is wider than the screen and pushes the layout; nav should scroll or collapse inside its own row, page width must never exceed the viewport (check every screen at 390 px).
+- [ ] (in m16) Layout: Review still uses the full window width (kept on purpose in v1.6.2, user 2026-12-14); after the rebuild its side margins must match the other screens.
 - [ ] (in m16) Mobile: the before/after slider jumps to wherever the finger touches instead of following a drag of its handle (touch drag should move from the current position).
 - [ ] (in m16) Mobile: the loupe jumps to the touched point and does not follow the finger while it moves.
 - [ ] (in m16) Faces: undo for a face box moved or resized by mistake (at least one step back; keyboard and a visible button).
-- [ ] faces: a box the user deleted comes back on the next detection (rotation, re-detect, person deletion) because rejected boxes are not remembered; store them or compare against deleted boxes
 
 ## Later
 - Jobs screen lists the newest 50 jobs only (no paging, no filter); Review lists the first 200 photos of a view.

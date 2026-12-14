@@ -1,5 +1,5 @@
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import immascan_api.db
@@ -28,6 +28,13 @@ TABLES = {
     "face_embeddings", "photo_faces", "export_targets", "exports", "export_hashes", "geo_packs",
     "geo_names", "tile_regions", "models", "albums",
 }  # fmt: skip
+
+
+def from_revision(first: str) -> Callable[[str, list[str]], list[str]]:
+    """copytree ignore: bytecode and every migration numbered `first` or later."""
+    return lambda _, names: [
+        n for n in names if n == "__pycache__" or (n[:4].isdigit() and n[:4] >= first)
+    ]
 
 
 @pytest.fixture
@@ -167,7 +174,7 @@ def test_0006_keeps_sane_scanners_and_their_model(
     shutil.copytree(
         real.parent / "migrations",
         tmp_path / "migrations",
-        ignore=shutil.ignore_patterns("__pycache__", "0006_*", "0007_*"),
+        ignore=from_revision("0006"),
     )
     engine = make_engine(tmp_path / "old.db")
     monkeypatch.setattr(immascan_api.db, "__file__", str(tmp_path / "db.py"))
@@ -196,7 +203,7 @@ def test_0007_rebuilds_tables_without_losing_rows(
     shutil.copytree(
         real.parent / "migrations",
         tmp_path / "migrations",
-        ignore=shutil.ignore_patterns("__pycache__", "0007_*"),
+        ignore=from_revision("0007"),
     )
     engine = make_engine(tmp_path / "old.db")
     monkeypatch.setattr(immascan_api.db, "__file__", str(tmp_path / "db.py"))

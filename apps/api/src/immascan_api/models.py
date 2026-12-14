@@ -183,6 +183,8 @@ class Photo(Base):
     master_path: Mapped[str] = mapped_column(String)
     rotation: Mapped[int] = mapped_column(Integer, default=0)
     orientation_unsure: Mapped[bool] = mapped_column(Boolean, default=False)
+    # boxes the user deleted, on the oriented photo (turned with it): detection skips them
+    rejected_boxes: Mapped[list[dict[str, float]] | None] = mapped_column(JSON, default=None)
     deskew_deg: Mapped[float] = mapped_column(Float, default=0.0)
     colour: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
     dust: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)

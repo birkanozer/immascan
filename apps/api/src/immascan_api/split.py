@@ -120,6 +120,7 @@ def apply_rects(
                 s.flush()  # assigns the id
             else:
                 crops += faces.drop_boxes(s, photo.id)  # the old boxes sit on the old picture
+                photo.rejected_boxes = None  # as do the deleted ones
             cut.append(photo.id)
             folder = data / "photos" / photo.id
             if new:

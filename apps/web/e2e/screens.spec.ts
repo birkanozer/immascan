@@ -35,6 +35,7 @@ test('every screen passes axe, light and dark', async ({page}) => {
   await page.getByLabel('Choose a country').selectOption({label: 'Germany'});
   await expect(page.getByLabel('West (longitude)')).toHaveValue(/5\.86/);
   await expect(page.getByRole('textbox', {name: 'Name', exact: true})).toHaveValue('Germany');
+  await expect(page.getByLabel('Choose a country')).toHaveValue('DE'); // the pick stays shown
 
   const screens = [split, '/en/scan/', '/en/review/', '/en/people/', '/en/export/', '/en/jobs/', '/en/settings/', '/en/settings/scanners/', '/en/settings/maps/', '/en/settings/places/', '/en/settings/platform/', '/en/albums/', '/en/gallery/'];
   for (const scheme of ['light', 'dark'] as const) {
@@ -46,6 +47,21 @@ test('every screen passes axe, light and dark', async ({page}) => {
       if (url === '/en/review/') await page.getByText('Advanced', {exact: true}).click(); // collapsed by default
       if (url === '/en/review/') await expect(page.getByLabel(/Black point/)).toBeVisible();
       await expectAccessible(page);
+    }
+  }
+
+  // a phone and a tablet: no screen is wider than the window (the nav scrolls inside its own row), in both languages
+  for (const width of [390, 768]) {
+    await page.setViewportSize({width, height: 844});
+    for (const lang of ['en', 'tr']) {
+      for (const url of screens) {
+        await page.goto(url.replace('/en/', `/${lang}/`));
+        await expect(page.locator('header nav')).toBeVisible();
+        await expect(page.locator('main[aria-busy="true"]')).toHaveCount(0, {timeout: 30_000});
+        await page.waitForLoadState('networkidle');
+        const {scrollWidth, innerWidth} = await page.evaluate(() => ({scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth}));
+        expect(scrollWidth, `${width} ${lang} ${url}`).toBeLessThanOrEqual(innerWidth);
+      }
     }
   }
 });

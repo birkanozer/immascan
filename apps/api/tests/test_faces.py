@@ -177,6 +177,30 @@ def test_manual_face_lifecycle(app_client: TestClient, data_dir: Path) -> None:
 
 
 @needs_sface
+def test_a_deleted_box_does_not_come_back_and_follows_rotation(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    photo_id = add_photo(app_client, data_dir)
+    with Session(engine_of(app_client)) as s:
+        photo = s.get_one(Photo, photo_id)
+        assert faces.detect_photo(s, data_dir, photo, fake_rows) == 1
+        face_id, box = s.scalars(select(PhotoFace.id)).one(), s.scalars(select(PhotoFace.box)).one()
+    assert app_client.delete(f"/api/faces/{face_id}").status_code == 204
+    with Session(engine_of(app_client)) as s:
+        photo = s.get_one(Photo, photo_id)
+        assert faces.detect_photo(s, data_dir, photo, fake_rows) == 0  # same box: rejected
+    # the same box deleted again does not pile up a second entry
+    again = app_client.post(f"/api/photos/{photo_id}/faces", json={"box": box}).json()
+    assert app_client.delete(f"/api/faces/{again['id']}").status_code == 204
+    assert len(rows(app_client, Photo, Photo.id == photo_id)[0].rejected_boxes) == 1
+    assert app_client.patch(f"/api/photos/{photo_id}", json={"rotation": 90}).status_code == 200
+    with Session(engine_of(app_client)) as s:
+        assert s.get_one(Photo, photo_id).rejected_boxes == [
+            pytest.approx(faces.rotate_box(box, 90))
+        ]
+
+
+@needs_sface
 def test_deleting_a_box_keeps_a_named_sample(app_client: TestClient, data_dir: Path) -> None:
     photo_id = add_photo(app_client, data_dir)
     face = app_client.post(f"/api/photos/{photo_id}/faces", json={"box": FACE}).json()

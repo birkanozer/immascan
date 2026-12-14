@@ -505,6 +505,7 @@ def detect_photo(db: Session, data: Path, photo: Photo, rows: Rows = imaging.yun
     """Add the faces not yet on the photo (idempotent: a crashed job is simply run again).
     Returns how many were added."""
     stored = [f.box for f in db.scalars(select(PhotoFace).where(PhotoFace.photo_id == photo.id))]
+    stored += photo.rejected_boxes or []  # a box the user deleted stays deleted
     added = 0
     unnamed: list[PhotoFace] = []
     for box, crop in detect(oriented(data, photo), rows):
@@ -541,6 +542,8 @@ def turn_boxes(db: Session, photo_id: str, degrees: int) -> None:
     (a sideways photo finds few faces)."""
     for face in db.scalars(select(PhotoFace).where(PhotoFace.photo_id == photo_id)):
         face.box = rotate_box(face.box, degrees)
+    if (photo := db.get(Photo, photo_id)) is not None and photo.rejected_boxes:
+        photo.rejected_boxes = [rotate_box(b, degrees) for b in photo.rejected_boxes]
     enqueue_detect(db, photo_id)
 
 
@@ -731,6 +734,10 @@ def patch_face(face_id: str, body: FacePatch, db: Db) -> FaceOut:
 @router.delete("/faces/{face_id}", status_code=204)
 def delete_face(face_id: str, db: Db) -> None:
     face, sample = get_face(db, face_id)
+    photo = db.get(Photo, face.photo_id)
+    seen = (photo.rejected_boxes or []) if photo else []
+    if photo is not None and not any(box_iou(face.box, r) >= SAME_FACE_IOU for r in seen):
+        photo.rejected_boxes = [*seen, face.box]  # an overlapping one already covers it
     db.delete(face)
     db.flush()
     if sample.person_id is None:

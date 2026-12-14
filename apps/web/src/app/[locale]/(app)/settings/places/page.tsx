@@ -3,6 +3,7 @@ import {useLocale, useTranslations} from 'next-intl';
 import {useEffect, useState} from 'react';
 import {SettingsNav} from '@/components/settings-nav';
 import {api} from '@/lib/api';
+import {byLabel} from '@/lib/countries';
 import {errorCode, errorKey} from '@/lib/errors';
 import {type Favourite, type Job, useApi, useFavourites, useGeoConfig, useJob} from '@/lib/geo';
 import {useQuery} from '@tanstack/react-query';
@@ -48,7 +49,7 @@ function GeoPacks() {
       <label>
         {t('pack')}
         <select value={pack} onChange={(e) => setPack(e.target.value)}>
-          {packs.data?.available.map((id) => (
+          {packs.data && byLabel(packs.data.available, label, locale).map((id) => (
             <option key={id} value={id}>
               {label(id)}
             </option>

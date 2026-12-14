@@ -5,7 +5,7 @@ import {useEffect, useState} from 'react';
 import {MapView} from '@/components/map-view';
 import {SettingsNav} from '@/components/settings-nav';
 import {api} from '@/lib/api';
-import {countryList, nameAfterPick} from '@/lib/countries';
+import {countryList, countryOf, nameAfterPick, roundBox} from '@/lib/countries';
 import {errorCode, errorKey} from '@/lib/errors';
 import {type Job, useApi, useJob} from '@/lib/geo';
 import type {Bbox, Region} from '@/lib/map-style';
@@ -102,7 +102,7 @@ function NewRegion() {
     'regions',
   );
   const set = (b: number[]) => {
-    setBbox(b.map((v) => String(Number(v.toFixed(4)))));
+    setBbox(roundBox(b));
     estimate.reset();
   };
   const countries = countryList(locale);
@@ -128,7 +128,7 @@ function NewRegion() {
       </button>
       <label>
         {t('useCountry')}
-        <select value="" onChange={(e) => fromCountry(e.target.value)}>
+        <select value={countryOf(countries, bbox)} onChange={(e) => fromCountry(e.target.value)}>
           <option value="">–</option>
           {countries.map((c) => (
             <option key={c.code} value={c.code}>

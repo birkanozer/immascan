@@ -51,28 +51,30 @@ export default function Page() {
             </dd>
           </dl>
           <h2>{t('platform.matrix')}</h2>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">{t('platform.feature')}</th>
-                {p.matrix.platforms.map((id) => (
-                  <th key={id} scope="col">
-                    {t(`platform.platforms.${id}`)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {p.matrix.features.map((f) => (
-                <tr key={f.id}>
-                  <th scope="row">{t(`platform.features.${f.id}`)}</th>
+          <div className="scroll" role="region" tabIndex={0} aria-label={t('platform.matrix')}>
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">{t('platform.feature')}</th>
                   {p.matrix.platforms.map((id) => (
-                    <td key={id}>{t(`platform.values.${f.support[id]}`)}</td>
+                    <th key={id} scope="col">
+                      {t(`platform.platforms.${id}`)}
+                    </th>
                   ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {p.matrix.features.map((f) => (
+                  <tr key={f.id}>
+                    <th scope="row">{t(`platform.features.${f.id}`)}</th>
+                    {p.matrix.platforms.map((id) => (
+                      <td key={id}>{t(`platform.values.${f.support[id]}`)}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           <ul>
             {p.matrix.notes.map((n) => (
               <li key={n}>{t(`platform.notes.${n}`)}</li>

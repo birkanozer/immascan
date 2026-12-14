@@ -49,30 +49,32 @@ export function PeopleList() {
       {error && <p role="alert">{te(errorKey(errorCode(error)))}</p>}
       {people.data && people.data.length === 0 && <p>{t('empty')}</p>}
       {people.data && people.data.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>{t('name')}</th>
-              <th>{t('birthYear')}</th>
-              {stages.map((s) => (
-                <th key={s}>{tf(`stages.${s}`)}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {people.data.map((p) => (
-              <tr key={p.id}>
-                <td>
-                  <Link href={{pathname: '/people', query: {person: p.id}}}>{p.name}</Link>
-                </td>
-                <td>{p.birth_year ?? ''}</td>
+        <div className="scroll" role="region" tabIndex={0} aria-label={t('title')}>
+          <table>
+            <thead>
+              <tr>
+                <th>{t('name')}</th>
+                <th>{t('birthYear')}</th>
                 {stages.map((s) => (
-                  <td key={s}>{p.samples[s]}</td>
+                  <th key={s}>{tf(`stages.${s}`)}</th>
                 ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {people.data.map((p) => (
+                <tr key={p.id}>
+                  <td>
+                    <Link href={{pathname: '/people', query: {person: p.id}}}>{p.name}</Link>
+                  </td>
+                  <td>{p.birth_year ?? ''}</td>
+                  {stages.map((s) => (
+                    <td key={s}>{p.samples[s]}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </section>
   );

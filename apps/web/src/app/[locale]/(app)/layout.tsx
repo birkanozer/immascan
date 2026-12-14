@@ -20,7 +20,7 @@ export default function AppLayout({children}: {children: React.ReactNode}) {
   const passwordSet = setup.data?.password_set;
   const session = useSession(passwordSet === true);
   const [logoutError, setLogoutError] = useState<string | null>(null);
-  const wide = ['/review', '/split', '/gallery'].some((p) => pathname.startsWith(p)); // photo screens use the full width
+  const wide = ['/review', '/split'].some((p) => pathname.startsWith(p)); // photo work screens use the full width; Gallery and the rest share the page column
   const unauthorized = session.error instanceof ApiError && session.error.status === 401;
 
   useEffect(() => {
