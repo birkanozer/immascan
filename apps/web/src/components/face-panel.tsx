@@ -16,11 +16,13 @@ type Props = {
   draw: boolean;
   onDraw: () => void;
   onAdd: () => void;
+  onRedetect: () => void;
+  canUndo: boolean;
+  onUndo: () => void;
   act: <T>(work: () => Promise<T>) => Promise<T | undefined>;
-  photoId: string;
 };
 
-export function FacePanel({faces, people, selected, onSelect, label, error, draw, onDraw, onAdd, act, photoId}: Props) {
+export function FacePanel({faces, people, selected, onSelect, label, error, draw, onDraw, onAdd, onRedetect, canUndo, onUndo, act}: Props) {
   const t = useTranslations('faces');
   const te = useTranslations();
   const face = faces.find((f) => f.id === selected);
@@ -46,7 +48,7 @@ export function FacePanel({faces, people, selected, onSelect, label, error, draw
   const nameOf = (id: string) => people.find((p) => p.id === id)?.name ?? '';
 
   return (
-    <aside className="face-panel panel" aria-label={t('title')}>
+    <div className="face-panel panel">
       <h2>{t('title')}</h2>
       <div className="toolbar">
         <button type="button" className="btn" onClick={onAdd}>
@@ -55,8 +57,19 @@ export function FacePanel({faces, people, selected, onSelect, label, error, draw
         <button type="button" className="btn" aria-pressed={draw} onClick={onDraw}>
           {t('draw')}
         </button>
-        <button type="button" className="btn" onClick={() => act(() => api(`/photos/${photoId}/faces/detect`, 'POST'))}>
+        <button type="button" className="btn" onClick={onRedetect}>
           {t('redetect')}
+        </button>
+        <button
+          type="button"
+          className="btn"
+          aria-disabled={!canUndo || undefined}
+          onClick={() => {
+            if (canUndo) onUndo();
+          }}
+          aria-keyshortcuts="Control+Z"
+        >
+          {t('undo')}
         </button>
       </div>
       {error && <p role="alert">{te(errorKey(error))}</p>}
@@ -180,6 +193,6 @@ export function FacePanel({faces, people, selected, onSelect, label, error, draw
           </button>
         </div>
       )}
-    </aside>
+    </div>
   );
 }

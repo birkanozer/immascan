@@ -237,16 +237,35 @@
     "prev": "Previous",
     "next": "Next",
     "position": "{n} / {total}",
+    "rotate": "Rotation",
     "rotateLeft": "Rotate left",
     "rotateRight": "Rotate right",
     "unsure": "Orientation unsure",
     "editSplit": "Edit split",
+    "cropHint": "To adjust the crop or split, open the scan on the Split screen.",
     "hint": "← → browse, [ ] rotate, hold \\ for the original, Ctrl+Enter ready.",
-    "batch": "Edit several photos at once",
-    "batchHint": "Tick two or more photos to set their date, place or description together.",
     "batchReady": "Mark {count} selected ready ✓",
     "batchUnready": "Move {count} selected back to review",
+    "batchReadyShort": "Ready ({count}) ✓",
+    "batchUnreadyShort": "To review ({count})",
     "pick": "Select photo {n}",
+    "photoN": "Photo {n}",
+    "filmstrip": "Photos",
+    "select": "Select",
+    "doneSelecting": "Done",
+    "clearSelection": "Clear",
+    "selectedCount": "{count} selected",
+    "selectedPhotos": "Selected photos",
+    "tools": "Tools",
+    "tabsLabel": "Editing tools",
+    "tabs": {
+      "colour": "Colour",
+      "dust": "Dust",
+      "details": "Details",
+      "faces": "Faces",
+      "crop": "Crop / Rotate"
+    },
+    "oneAtATime": "One photo at a time",
     "ready": "Ready ✓",
     "unready": "Back to review",
     "readyKey": "Ctrl+Enter",
@@ -450,7 +469,6 @@
   },
   "meta": {
     "fromAlbum": "from the album",
-    "placeFromAlbum": "The place comes from the album.",
     "date": "Date",
     "datePlaceholder": "1975, summer 1975, 12.06.1975, 1970s…",
     "dateInvalid": "Date not recognised.",
@@ -459,7 +477,6 @@
     "dismiss": "Dismiss",
     "mapNotice": "This map loads tiles from OpenFreeMap, which sees the area you look at.",
     "mapNoticeSwitch": "Switch online tiles off",
-    "save": "Save",
     "batch": "Editing {count} photos. Only the fields you change are applied.",
     "place": "Place",
     "placePlaceholder": "Type a place name…",
@@ -472,7 +489,17 @@
     "latitude": "Latitude",
     "longitude": "Longitude",
     "searchOnline": "Search online",
-    "osmCredit": "Online results © OpenStreetMap contributors (Nominatim)."
+    "osmCredit": "Online results © OpenStreetMap contributors (Nominatim).",
+    "saved": "Saved",
+    "undo": "Undo",
+    "savedAnnounce": "{field} saved. Undo available.",
+    "undoneAnnounce": "Change undone.",
+    "currentPlace": "Selected place",
+    "downloadPack": "Download {country} places for offline use",
+    "downloadingPack": "Downloading {country} places…",
+    "packDownloaded": "{country} places downloaded.",
+    "packFailed": "Could not download the place pack.",
+    "coordsInvalid": "Enter a latitude between −90 and 90 and a longitude between −180 and 180."
   },
   "settings": {
     "drivers": {
@@ -598,7 +625,7 @@
       "credit": "Place names from",
       "nominatim": "Nominatim (online search)",
       "nominatimOn": "Use online place search (Nominatim)",
-      "nominatimHelp": "Off by default: place search works offline from your place packs. When on, pressing Enter or “Search online” in the photo panel also asks the server below. The public server allows at most one request per second, no search-as-you-type, and sends an identifying “ImmaScan” user agent with no personal data; only the text you search for is sent.",
+      "nominatimHelp": "Off by default: place search works offline from your place packs. When on, pressing Enter or “Search online” in the photo panel also asks the server below, and clicking the map outside your installed packs looks up the nearest place there. The public server allows at most one request per second, no search-as-you-type, and sends an identifying “ImmaScan” user agent with no personal data; only the text you search for, or the coordinates you click on the map, are sent.",
       "nominatimUrl": "Server address"
     }
   },
@@ -618,6 +645,7 @@
     "add": "Add face",
     "draw": "Draw box",
     "redetect": "Find faces again",
+    "undo": "Undo",
     "faceNamed": "Face {n}: {name}",
     "faceUnnamed": "Face {n}, unnamed",
     "suggestions": "Suggestions",
@@ -638,7 +666,7 @@
       "adulthood": "Adulthood",
       "unknown": "Unknown"
     },
-    "hint": "Click a box to name it. F adds a box, arrows move it, Shift+arrows resize it, Delete removes it."
+    "hint": "Click a box to name it. F adds a box, arrows move it, Shift+arrows resize it, Ctrl+Z undoes, Delete removes it."
   },
   "people": {
     "title": "People",

@@ -18,7 +18,7 @@ ImmaScan is a self-hosted helper for digitizing old printed photos. Put several 
 
 The name comes from Sumerian *imma*, "record, clay tablet".
 
-<p align="center"><img src="docs/screenshots/review.png" alt="Review screen: a scanned portrait with its detected face, before/after slider, colour and dust controls, date and place fields" width="760"></p>
+<p align="center"><img src="docs/screenshots/review.png" alt="Review screen: a scanned portrait with its detected face, before/after slider, tabbed tool panel and filmstrip" width="760"></p>
 
 ## Contents
 
@@ -192,7 +192,7 @@ Optionally pick or create an album at the top of the Scan page before you scan o
   - For a scan, the choice made on the Scan page wins, then the album's preset, then the scanner's defaults, then the global setting.
   - The restoration preset is either "Picked per photo" or a fixed one, such as Sepia for an album of brown prints. With automatic restoration on, a fixed preset is applied to every new photo instead of the automatic pick. With it off, nothing is applied, and the fixed preset is only where the preset picker starts. Without an album choice, the setting next to "Restore photos automatically" applies.
 - **Date and place.** An album's date and place fill only photos whose date or place is empty. A value you type on a photo is never overwritten. Values that came from the album follow it when you change it; exported photos stay as they were.
-- **Moving photos.** In Review, move the photo (or the ticked ones) to another album while they are still in review. Values from the old album are swapped for the new album's, yours stay, and nothing is processed again.
+- **Moving photos.** In Review, move the photo (or the selected ones) to another album from the **Details** tab while they are still in review. Values from the old album are swapped for the new album's, yours stay, and nothing is processed again.
 - **Deleting.** Deleting an album moves its photos to Default with their dates and places.
 
 ### 2. Split
@@ -207,12 +207,12 @@ Open **Split** from the recent scans on the Scan page. Boxes show what was found
 
 ### 3. Review
 
-**Review** shows one photo at a time; move with Previous/Next or the arrow keys.
+**Review** is a single-window photo editor. On desktop, the photo fills the left, a tabbed tool panel (**Colour**, **Dust**, **Details**, **Faces**, **Crop / Rotate**) sits on the right with **Ready ✓** pinned below it, and a filmstrip runs underneath; on a phone, the photo stays pinned at the top above the tabs, panel and `‹ Ready ✓ ›` bar. Move between photos with the filmstrip, `‹`/`›` or the arrow keys.
 
-- **Orientation.** `[` and `]` (or the buttons) rotate by 90°. An "Orientation unsure" chip means neither the faces nor the orientation model gave a clear answer; check those.
-- **Compare.** The slider compares the original crop with the processed photo; hold `\` to see the original.
-- **Zoom and loupe.** Zoom with the mouse wheel, a pinch, the + and − buttons or the `+`/`-` keys. Drag to pan; `0` or Fit shows the whole photo. The loupe (`L`) shows the processed photo at full resolution around the pointer; with the photo focused, the arrow keys move the loupe point.
-- **Colour.** By default photos stay as scanned. "Restore colour" restores the photo with a **preset**:
+- **Orientation and split.** `[` and `]` (or the **Crop / Rotate** tab, which also links to "Edit split") rotate by 90°. An "Orientation unsure" chip overlays the top-left of the photo when neither the faces nor the orientation model gave a clear answer; check those.
+- **Compare.** Drag the handle on the divider to compare the original crop with the processed photo; hold `\` to see the original.
+- **Zoom and loupe.** Zoom with the mouse wheel, a pinch, the + and − buttons or the `+`/`-` keys. Drag to pan; `0` or Fit shows the whole photo. The loupe (`L`) is a lens that follows the mouse or finger over the photo at full resolution; with the photo focused, the arrow keys move the loupe point.
+- **Colour.** In the **Colour** tab, photos stay as scanned by default. "Restore colour" restores the photo with a **preset**:
   - **Faded colour:** evens out fading and the cast it leaves.
   - **Strong colour cast:** for heavy yellow, red or magenta shifts.
   - **Black and white:** neutral grey, full contrast.
@@ -223,8 +223,8 @@ Open **Split** from the recent scans on the Scan page. Boxes show what was found
 - **Automatic restoration.** To let ImmaScan decide for new photos, turn on "Restore photos automatically" in Settings. Each newly cut photo then gets the preset that suits it, applied at once, or nothing when it looks fine. Review says which preset was chosen and why, and the Compare slider shows it against the original; switch the preset or turn it off if you prefer. The Scan page can override the setting for one scan or import. See [How automatic restoration chooses a preset](#how-automatic-restoration-chooses-a-preset).
 - **Advanced colour.** This collapsed section shows every restoration step with the value worked out for this photo and its preset: black and white point, neutral balance, red/green/blue midtones, lightness levels, midtone lift and the local-contrast limit. A preset is just a set of starting values for these steps. Move a slider to override a step, press Auto to hand it back, or press "Reset to automatic" for all of them. Colour sliders preview at once in the browser.
 - **Versions.** Recent processed versions are kept, so switching a setting back shows at once. Settings > General, Workflow says how long a finished photo keeps them (default 5 days).
-- **Dust and scratches.** This is off by default. Turn it on and ImmaScan draws a mask of specks and hairs. Brush areas away or add them (mouse, touch or keyboard), then save and approve. Only the approved mask is filled.
-- **Duplicates.** A chip warns when a photo looks like one you already have, here or exported earlier, and says why (same image hash, or a similar picture). Nothing is deleted for you.
+- **Dust and scratches.** In the **Dust** tab, this is off by default. Turn it on and ImmaScan draws a mask of specks and hairs. Brush areas away or add them (mouse, touch or keyboard), then save and approve. Only the approved mask is filled.
+- **Duplicates.** A chip over the photo warns when it looks like one you already have, here or exported earlier, and says why (same image hash, or a similar picture). Nothing is deleted for you.
 
 All of this is stored as settings and re-rendered from the master crop, so undoing just means changing the setting back.
 
@@ -291,24 +291,24 @@ On 129 more archive scans, mostly 19th-century albumen prints and cards, the rul
 
 ### 4. Date, place and maps
 
-**Date.** In the panel next to the photo, type a date the way you would say it: `1975`, `summer 1975`, `12.06.1975`, `1970s`, `c. 1960`, in English or Turkish. The line below shows how it was understood. Exact dates, months and years become real date tags. Seasons, decades, ranges and "circa" are written as a keyword.
+**Date.** In the **Details** tab, type a date the way you would say it: `1975`, `summer 1975`, `12.06.1975`, `1970s`, `c. 1960`, in English or Turkish. The line below shows how it was understood. Exact dates, months and years become real date tags; seasons, decades, ranges and "circa" are written as a keyword. Date and description save automatically when you leave the field (with an **Undo** button), and an invalid date stays until fixed.
 
-**Place.** Places come from several sources:
+**Place.** The **Details** tab combines place search, suggestions and the map in one panel. Picking a place saves at once with **Undo**. Places come from several sources:
 
-- GeoNames packs you install under Settings > Places (typing searches offline)
-- favourites
-- the map picker
-- Nominatim, if you turn it on
+- favourites (listed first)
+- GeoNames packs you install under Settings > Places (typing filters offline and shows results as markers on the map; arrow keys step through them and pan the map)
+- clicking the map, which looks up the nearest known place (from an installed pack first, then Nominatim if enabled, offering to download that country's pack) or dragging the pin / typing coordinates
+- Nominatim ("Search online"), if you turn it on
 
-**Maps.** The map picker loads online tiles from OpenFreeMap by default. Under Settings > Maps you can download offline regions (by country, a drawn area or coordinates) and switch the online tiles off.
+**Maps.** The map loads online tiles from OpenFreeMap by default. Under Settings > Maps you can download offline regions (by country, a drawn area or coordinates) and switch the online tiles off.
 
-**Several photos at once.** For photos from the same afternoon, tick them under "Edit several photos at once" and set the fields together. Only the fields you change are applied.
+**Several photos at once.** For photos from the same afternoon, select them in the filmstrip (Shift/Ctrl-click on desktop, or **Select** on a phone) and edit them together in the **Details** tab. Only the fields you write are applied, and **Undo** restores each photo's previous value.
 
 ### 5. Faces and people
 
-Faces are found automatically, in Review's face panel and on the **People** page.
+Faces are found automatically, in Review's **Faces** tab and on the **People** page.
 
-- **Naming.** Click a box to name it, or press F to add a box by hand. Boxes can be moved, resized and deleted.
+- **Naming.** Click a box to name it, or press F to add a box by hand. Boxes can be moved, resized and deleted; **Undo** (or Ctrl+Z) reverts a box move or resize.
 - **Life stages.** Give a person a birth year, and each photo's date gives a life stage (childhood, youth, adulthood; the ages are in Settings).
 - **Suggestions.** Once a few faces are named, the others are suggested ("likely", "maybe").
 - **Automatic tags.** A clear match ("likely" or better) is tagged automatically and marked "auto". This happens when a face is found and right after you name someone; their other photos that are not exported yet are searched in the background. Press Confirm, "Not this person" (remembered for that face), or pick another person. Settings > General, "Automatic face tags" changes the bar or turns this off.
@@ -317,7 +317,7 @@ Only names you set or confirm are used to recognise faces. Automatic tags are wr
 
 ### 6. Ready and gallery
 
-**Ready ✓** (Ctrl+Enter) moves the photo to Export. It never waits for a date, place or names. You can also tick several photos in the batch panel and mark them ready together. "Ready" in the view switch lists them again, and "Back to review" undoes it.
+**Ready ✓** (Ctrl+Enter) moves the photo to Export. It never waits for a date, place or names. You can also select several photos in the filmstrip and mark them ready together. "Ready" in the view switch lists them again, and "Back to review" undoes it.
 
 The **Gallery** shows ready and exported photos as they will be sent, by album; click one to see it large. "Back to edit" under a ready photo opens it in Review again. Exported photos stay as they were sent.
 
@@ -430,7 +430,7 @@ To go back to one container: run `docker compose rm -sf worker`, remove the two 
 | What | When | Where |
 |---|---|---|
 | Map tiles | When a map is shown. On by default; switch off under Settings > Maps, ideally after downloading an offline region. | OpenFreeMap |
-| Place search | Only if you turn it on (off by default), and only when you press Enter or "Search online". Only the search text is sent, one request per second at most. | The Nominatim server you set |
+| Place search | Only if you turn it on (off by default), when you press Enter, "Search online", or click the map outside an installed pack. Only the search text or clicked coordinates are sent, one request per second at most. | The Nominatim server you set |
 | Place packs | When you start a download | GeoNames |
 | Offline map regions | When you start a download | Protomaps builds |
 | InsightFace weights | Only in the optional runner, after you accept the licence | Hugging Face |

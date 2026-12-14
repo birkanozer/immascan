@@ -139,40 +139,42 @@ export function DustEditor({
 
   return (
     <figure className="compare-wrap">
-      <div className="compare dust-editor">
-        {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
-        <img src={image} alt={t('original')} onLoad={keepRatio} />
-        {!held && split < 100 && (
-          /* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */
-          <img src={after} alt={tc('after')} className="dust-after" style={{clipPath: `inset(0 0 0 ${split}%)`}} />
-        )}
-        <canvas
-          style={held ? {visibility: 'hidden'} : undefined}
-          ref={canvas}
-          tabIndex={0}
-          role="application"
-          aria-label={t('maskCanvas')}
-          onKeyDown={onKey}
-          onKeyUp={(e) => e.key === ' ' && (keyPainting.current = false)}
-          onBlur={() => (keyPainting.current = false)}
-          onPointerDown={(e) => {
-            drawing.current = true;
-            e.currentTarget.setPointerCapture(e.pointerId);
-            paint(e);
-          }}
-          onPointerMove={paint}
-          onPointerUp={() => {
-            drawing.current = false;
-            last.current = null;
-          }}
-        />
-        {cursor && (
-          <span
-            className="brush-cursor"
-            aria-hidden="true"
-            style={{left: `${(cursor[0] / dims[0]) * 100}%`, top: `${(cursor[1] / dims[1]) * 100}%`, width: size, height: size}}
+      <div className="compare-frame">
+        <div className="compare dust-editor">
+          {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
+          <img src={image} alt={t('original')} onLoad={keepRatio} />
+          {!held && split < 100 && (
+            /* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */
+            <img src={after} alt={tc('after')} className="dust-after" style={{clipPath: `inset(0 0 0 ${split}%)`}} />
+          )}
+          <canvas
+            style={held ? {visibility: 'hidden'} : undefined}
+            ref={canvas}
+            tabIndex={0}
+            role="application"
+            aria-label={t('maskCanvas')}
+            onKeyDown={onKey}
+            onKeyUp={(e) => e.key === ' ' && (keyPainting.current = false)}
+            onBlur={() => (keyPainting.current = false)}
+            onPointerDown={(e) => {
+              drawing.current = true;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              paint(e);
+            }}
+            onPointerMove={paint}
+            onPointerUp={() => {
+              drawing.current = false;
+              last.current = null;
+            }}
           />
-        )}
+          {cursor && (
+            <span
+              className="brush-cursor"
+              aria-hidden="true"
+              style={{left: `${(cursor[0] / dims[0]) * 100}%`, top: `${(cursor[1] / dims[1]) * 100}%`, width: size, height: size}}
+            />
+          )}
+        </div>
       </div>
       <figcaption className="toolbar">
         <button type="button" className="btn" aria-pressed={!erase} onClick={() => setErase(false)}>

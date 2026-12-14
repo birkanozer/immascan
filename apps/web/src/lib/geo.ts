@@ -9,8 +9,17 @@ export type Candidate = {
   source_ref: string | null;
   place_id: string | null;
 };
+export type NearestPlace = {
+  item: Candidate | null;
+  source: 'local' | 'nominatim' | null;
+  offer_pack: string | null;
+};
 export type Favourite = {id: string; name: string; lat: number; lon: number; source: string; source_ref: string | null};
 export type Job = {id: string; status: 'queued' | 'running' | 'done' | 'failed'; error: string | null};
+
+/** Nearest known place within 25 km (installed pack first, then Nominatim reverse if `online`). */
+export const fetchNearestPlace = (lat: number, lon: number, online: boolean): Promise<NearestPlace> =>
+  api<NearestPlace>(`/places/nearest?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}${online ? '&online=true' : ''}`);
 
 /** `online` adds Nominatim; only ever set it for an explicit search, never while typing. */
 export const useGeocode = (q: string, online: boolean) =>

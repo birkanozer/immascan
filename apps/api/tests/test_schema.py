@@ -6,6 +6,7 @@ import immascan_api.db
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from immascan_api import geo
 from immascan_api.db import make_engine, migrate
 from immascan_api.models import (
     Base,
@@ -244,4 +245,47 @@ def test_0007_rebuilds_tables_without_losing_rows(
             1, None,
         )  # fmt: skip
         assert c.execute(text("SELECT count(*) FROM scans")).scalar() == 1
+    engine.dispose()
+
+
+def test_0009_backfills_geo_coords(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Upgrading from 0008 backfills `geo_coords` from existing `geo_names` rows so offline
+    nearest-place lookups work without re-downloading packs."""
+    real = Path(immascan_api.db.__file__)
+    shutil.copytree(
+        real.parent / "migrations",
+        tmp_path / "migrations",
+        ignore=from_revision("0009"),
+    )
+    engine = make_engine(tmp_path / "old.db")
+    monkeypatch.setattr(immascan_api.db, "__file__", str(tmp_path / "db.py"))
+    migrate(engine)  # up to 0008
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO geo_packs(id, downloaded_at, rows) VALUES ('TR', 'now', 1)"))
+        c.execute(
+            text(
+                "INSERT INTO geo_names(name, ascii, alt_names, admin1, country, lat, lon, "
+                "population, geonameid, pack) VALUES ('Bursa', 'Bursa', '', 'Bursa', 'Turkey', "
+                "40.18, 29.06, 1900000, 750269, 'TR')"
+            )
+        )
+    monkeypatch.setattr(immascan_api.db, "__file__", str(real))
+    migrate(engine)
+    with Session(engine) as s:
+        cols = {c["name"] for c in inspect(engine).get_columns("geo_coords")}
+        assert {
+            "pack",
+            "geonameid",
+            "name",
+            "admin1",
+            "country",
+            "lat",
+            "lon",
+            "population",
+        } <= cols
+        assert "geo_rowid" not in cols
+        assert s.execute(text("SELECT count(*) FROM geo_coords")).scalar() == 1
+        hit = geo.nearest_local(s, 40.19, 29.06)
+        assert hit is not None
+        assert hit.name == "Bursa, Turkey"
     engine.dispose()

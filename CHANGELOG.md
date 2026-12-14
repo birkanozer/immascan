@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.10.0] - 2026-12-14
+
+### Added
+
+- Review editor (m16): on a computer the photo fills the left of the window and a panel on the right holds tabs (Colour, Dust, Details, Faces, Crop / Rotate) with only the open tab's controls and Ready pinned at its foot; a filmstrip under the photo moves between photos. On a phone (below 900 px) the photo stays at the top while you work, the tabs stick under it, and a bar at the bottom holds ‹ Ready ›. Review keeps the full window width with the other screens' side padding.
+- Multi-select on the filmstrip (m16): Shift/Ctrl-click on a computer or "Select" on a phone; the photo area shows the chosen photos and the Details tab and Ready apply to all of them. It replaces the separate batch list.
+- Place picking (m16): one panel with the search field, the results and the map; results show on the map too, arrow keys move through them and pan the map. A click on the map names the point after the nearest place in an installed places pack (`GET /api/places/nearest`, within 25 km); with no pack covering it and online search on, it asks Nominatim and offers that country's pack for download; otherwise the point keeps its coordinates as its name.
+- Details save themselves (m16): a picked place saves at once with "Saved · Undo"; date and description save when you leave the field. Undo in a batch gives every photo its own previous value. An invalid date stays in its field with its error and keeps you on the photo; a field emptied in a batch is never written.
+- Faces (m16): Undo for a moved or resized face box (button and Ctrl+Z in the Faces tab).
+
+### Changed
+
+- Loupe (m16): a lens that follows the mouse or finger over the photo (raised above the fingertip on touch) instead of a separate view.
+- Before/after (m16): the divider moves only by dragging its handle, from where it is; a touch elsewhere on the photo leaves it alone.
+- Rendering (m16): the "Rendered photo is updating…" line is gone; a small spinner shows in a corner of the photo only when a render takes longer than 300 ms, and nothing moves.
+- Places packs (m16): a coordinate table (migration 0009, filled from installed packs on upgrade) makes the nearest-place lookup fast on a Raspberry Pi.
+
 ## [v1.9.0] - 2026-12-14
 
 ### Added

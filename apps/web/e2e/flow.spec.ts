@@ -20,18 +20,58 @@ test('import, split, review, ready, export, exiftool read-back', async ({page}) 
   await expect(page.getByRole('button', {name: 'Accept → Review'})).toBeEnabled();
   await page.getByRole('button', {name: 'Accept → Review'}).click();
 
-  // review: wait for the cut, give the first photo a date, mark both ready (batch)
+  // review: wait for the cut, check Colour tab, edit Date/Place (autosave + Undo) on Details tab,
+  // browse via filmstrip, then mark ready (Ctrl+Enter and multi-select batch)
   await expect(page.getByRole('heading', {name: 'Review'})).toBeVisible();
   await expect(page.getByText('1 / 2')).toBeVisible({timeout: 60_000});
+  await expect(page.getByRole('tab', {name: 'Colour'})).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByLabel('Restore colour')).not.toBeChecked(); // originals are kept by default
-  await page.getByLabel('Date').fill('12.06.1975');
-  await page.getByRole('button', {name: 'Save', exact: true}).click();
-  await expect(page.getByLabel('Date')).toHaveValue(/1975/);
-  await page.keyboard.press('Control+Enter'); // Ready ✓ on photo 1
+
+  await page.getByRole('tab', {name: 'Details'}).click();
+  await expect(page.getByRole('combobox', {name: 'Place'})).toBeVisible();
+
+  const dateInput = page.getByLabel('Date');
+  const undoBtn = page.getByRole('button', {name: 'Undo'});
+  await dateInput.fill('12.06.1975');
+  await dateInput.blur();
+  await expect(undoBtn).toBeVisible();
+  await undoBtn.click();
+  await expect(dateInput).toHaveValue('');
+  await dateInput.fill('12.06.1975');
+  await dateInput.press('Enter');
+  await expect(undoBtn).toBeVisible();
+  await expect(dateInput).toHaveValue(/1975/);
+
+  // place picker coordinate entry autosaves and can be undone
+  await page.getByLabel('Latitude').fill('41.01');
+  await page.getByLabel('Longitude').fill('28.97');
+  await page.getByLabel('Longitude').press('Enter');
+  await expect(page.getByRole('group', {name: 'Selected place'})).toBeVisible();
+  await undoBtn.click();
+  await expect(page.getByRole('group', {name: 'Selected place'})).toHaveCount(0);
+
+  // filmstrip switches photos and keeps the saved date
+  const strip = page.getByRole('region', {name: 'Photos'});
+  await strip.getByRole('button', {name: 'Photo 2'}).click();
+  await expect(page.getByText('2 / 2')).toBeVisible();
+  await strip.getByRole('button', {name: 'Photo 1'}).click();
+  await expect(page.getByText('1 / 2')).toBeVisible();
+  await expect(dateInput).toHaveValue(/1975/);
+
+  // Ctrl+Enter marks photo 1 ready; bring it back and batch-ready both via the filmstrip
+  await page.keyboard.press('Control+Enter');
   await expect(page.getByText('1 / 1')).toBeVisible();
-  await page.getByText('Edit several photos at once').click();
-  await page.getByRole('checkbox', {name: 'Select photo 1'}).check();
-  await page.getByRole('button', {name: /Mark 1 selected ready/}).click();
+  await page.getByRole('group', {name: 'Show'}).getByRole('button', {name: 'Ready', exact: true}).click();
+  await expect(page.getByText('1 / 1')).toBeVisible();
+  await page.getByRole('button', {name: /Back to review/}).click();
+  await expect(page.getByText('No photo is marked ready.')).toBeVisible();
+  await page.getByRole('group', {name: 'Show'}).getByRole('button', {name: 'To review', exact: true}).click();
+  await expect(page.getByText('1 / 2')).toBeVisible();
+
+  await strip.getByRole('button', {name: 'Select', exact: true}).click();
+  await strip.getByRole('button', {name: 'Select photo 1'}).click();
+  await strip.getByRole('button', {name: 'Select photo 2'}).click();
+  await page.getByRole('button', {name: /Mark 2 selected ready/}).click();
   await expect(page.getByText('Nothing to review.')).toBeVisible();
 
   // export to a folder target

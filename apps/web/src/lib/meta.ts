@@ -1,4 +1,3 @@
-import {useMutation} from '@tanstack/react-query';
 import {api} from './api';
 import type {PhotoDate} from './dates';
 
@@ -17,11 +16,9 @@ export type PhotoMeta = {
 /** Fields left out are unchanged; `place: null` clears the place. */
 export type MetaPatch = {date?: PhotoDate; place?: PhotoPlace | null; description?: string};
 
-/** One photo, or the same patch applied to every id (batch). */
-export const useSaveMeta = (ids: string[]) =>
-  useMutation({
-    mutationFn: async (patch: MetaPatch): Promise<PhotoMeta[]> =>
-      ids.length === 1
-        ? [await api<PhotoMeta>(`/photos/${ids[0]}`, 'PATCH', patch)]
-        : api<PhotoMeta[]>('/photos', 'PATCH', {ids, ...patch}),
-  });
+/** Apply `patch` to one photo (`PATCH /photos/{id}`) or several (`PATCH /photos`). */
+export async function patchPhotosMeta(ids: string[], patch: MetaPatch): Promise<PhotoMeta[]> {
+  return ids.length === 1
+    ? [await api<PhotoMeta>(`/photos/${ids[0]}`, 'PATCH', patch)]
+    : api<PhotoMeta[]>('/photos', 'PATCH', {ids, ...patch});
+}

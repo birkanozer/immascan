@@ -2,6 +2,7 @@
 import {useTranslations} from 'next-intl';
 import {useEffect, useRef, useState} from 'react';
 import {LivePreview} from '@/components/live-preview';
+import {dividerAfterDrag, hitsHandle} from '@/lib/drag';
 import type {Lut} from '@/lib/lut';
 import {FIT, keepInView, MAX_SCALE, NUDGE, panBy, STEP, toPhoto, type View, wheelFactor, zoomAt} from '@/lib/zoom';
 
@@ -11,25 +12,32 @@ export const keepRatio = (e: React.SyntheticEvent<HTMLImageElement>) => {
   img.closest('figure')?.style.setProperty('--ar', String(img.naturalWidth / img.naturalHeight));
 };
 
-const LOUPE_CSS_PX = 200;
+const LOUPE_CSS_PX = 160;
+const LOUPE_TOUCH_OFFSET_PX = 96;
+const HANDLE_HIT_PX = 30;
 type Point = [number, number];
-type Gesture = {kind: 'pan'; start: Point; view: View} | {kind: 'pinch'; dist: number; view: View};
+type Gesture =
+  | {kind: 'pan'; start: Point; view: View}
+  | {kind: 'pinch'; dist: number; view: View}
+  | {kind: 'divider'; start: number; startX: number; width: number}
+  | {kind: 'loupe'};
 
 const typing = (e: KeyboardEvent) => e.target instanceof HTMLElement && e.target.matches('input:not([type=range]), textarea, select');
 const round = (v: number) => Math.round(v * 500) / 500;
 
-/** Before/after view: drag the split (or use the arrow keys on it); hold `\` or the button to see
- * the whole original. Zoom with the wheel, a pinch, the buttons or `+`/`-`/`0`; drag pans while
- * zoomed. The loupe (`l`) shows the full-resolution render at 100 % around the pointer, or
- * around a point the arrow keys move when the photo has focus. Both images must have the same
- * aspect ratio. `children` are laid over the photo (face boxes); `loupe` is the loupe endpoint;
- * `live` replaces the processed image with the original mapped through a colour table. */
+/** Before/after view: drag the compare handle (or use the arrow keys on it); hold `\` or the button
+ * to see the whole original. Zoom with the wheel, a pinch, the buttons or `+`/`-`/`0`; drag pans
+ * while zoomed. The loupe (`l`) is a circular lens over the photo that follows the pointer or finger
+ * (or arrow keys when focused), showing the full-resolution render at 100 %. Both images must have
+ * the same aspect ratio. `children` are laid over the photo (face boxes); `loupe` is the loupe
+ * endpoint; `live` replaces the processed image with the original mapped through a colour table. */
 export function Compare({
   before,
   after,
   beforeLabel,
   loupe,
   live,
+  overlay,
   children,
 }: {
   before: string;
@@ -37,6 +45,7 @@ export function Compare({
   beforeLabel?: string;
   loupe?: string;
   live?: {base: string; lut: Lut | null; strength: number};
+  overlay?: React.ReactNode;
   children?: React.ReactNode;
 }) {
   const t = useTranslations('compare');
@@ -45,11 +54,13 @@ export function Compare({
   const [held, setHeld] = useState(false);
   const [view, setView] = useState<View>(FIT);
   const [loupeOn, setLoupeOn] = useState(false);
+  const [loupeTouch, setLoupeTouch] = useState(false);
   const [point, setPoint] = useState<Point | null>(null);
   // the loupe image as an object URL; 'pending' while the render is not there (409)
   const [loupeSrc, setLoupeSrc] = useState<string | null>(null);
   const loupeBlob = useRef<string | null>(null);
   const frame = useRef<HTMLDivElement>(null);
+  const handleRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef(view);
   const pointers = useRef(new Map<number, Point>());
   const gesture = useRef<Gesture | null>(null);
@@ -66,8 +77,11 @@ export function Compare({
   const zoom = (factor: number) => update((v, w, h) => zoomAt(v, factor, w / 2, h / 2, w, h));
   const fit = () => update(() => FIT);
   const toggleLoupe = () => {
+    if (!loupeOn && !point) {
+      const r = frame.current?.getBoundingClientRect();
+      setPoint(r && r.width > 0 && r.height > 0 ? toPhoto(viewRef.current, r.width / 2, r.height / 2, r.width, r.height) : [0.5, 0.5]);
+    }
     setLoupeOn((on) => !on);
-    setPoint((p) => p ?? [0.5, 0.5]);
   };
   const keyActions = useRef({zoom, fit, toggleLoupe});
   useEffect(() => {
@@ -139,24 +153,63 @@ export function Compare({
   }, []);
 
   function onPointerDown(e: React.PointerEvent) {
-    pointers.current.set(e.pointerId, local(e));
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const p = local(e);
+    const r = box();
+    if (e.pointerType === 'touch') pointers.current.set(e.pointerId, p);
     const ps = [...pointers.current.values()];
-    if (ps.length === 2) gesture.current = {kind: 'pinch', dist: Math.hypot(ps[0][0] - ps[1][0], ps[0][1] - ps[1][1]), view: viewRef.current};
-    else if (viewRef.current.scale > 1) gesture.current = {kind: 'pan', start: local(e), view: viewRef.current};
-    else return; // at fit the split slider takes the drag
-    frame.current?.setPointerCapture(e.pointerId);
-    e.preventDefault();
+    if (ps.length === 2) {
+      gesture.current = {kind: 'pinch', dist: Math.hypot(ps[0][0] - ps[1][0], ps[0][1] - ps[1][1]), view: viewRef.current};
+      frame.current?.setPointerCapture(e.pointerId);
+      e.preventDefault();
+      return;
+    }
+
+    const stageW = r.width * viewRef.current.scale;
+    const stageX = p[0] - viewRef.current.x;
+    const targetIsHandle = e.target instanceof Element && !!e.target.closest('.compare-handle');
+    if (!held && (targetIsHandle || hitsHandle(pos / 100, stageX, stageW, HANDLE_HIT_PX, p[1], r.height))) {
+      pointers.current.set(e.pointerId, p);
+      gesture.current = {kind: 'divider', start: pos / 100, startX: p[0], width: stageW};
+      frame.current?.setPointerCapture(e.pointerId);
+      handleRef.current?.focus({preventScroll: true});
+      e.preventDefault();
+      return;
+    }
+
+    if (loupe && loupeOn && e.pointerType === 'touch') {
+      pointers.current.set(e.pointerId, p);
+      gesture.current = {kind: 'loupe'};
+      setLoupeTouch(true);
+      setPoint(toPhoto(viewRef.current, p[0], p[1], r.width, r.height));
+      frame.current?.setPointerCapture(e.pointerId);
+      e.preventDefault();
+      return;
+    }
+
+    if (viewRef.current.scale > 1) {
+      pointers.current.set(e.pointerId, p);
+      gesture.current = {kind: 'pan', start: p, view: viewRef.current};
+      frame.current?.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    }
   }
   function onPointerMove(e: React.PointerEvent) {
     const p = local(e);
-    if (loupeOn && e.pointerType !== 'touch') {
+    const g = gesture.current;
+    if (loupe && loupeOn && e.pointerType !== 'touch' && g?.kind !== 'divider') {
       const r = box();
+      setLoupeTouch(false);
       setPoint(toPhoto(viewRef.current, p[0], p[1], r.width, r.height));
     }
     if (!pointers.current.has(e.pointerId)) return;
     pointers.current.set(e.pointerId, p);
-    const g = gesture.current;
-    if (g?.kind === 'pan') update((_, w, h) => panBy(g.view, p[0] - g.start[0], p[1] - g.start[1], w, h));
+    if (g?.kind === 'divider') setPos(dividerAfterDrag(g.start, g.startX, p[0], g.width) * 100);
+    else if (g?.kind === 'loupe') {
+      const r = box();
+      setLoupeTouch(true);
+      setPoint(toPhoto(viewRef.current, p[0], p[1], r.width, r.height));
+    } else if (g?.kind === 'pan') update((_, w, h) => panBy(g.view, p[0] - g.start[0], p[1] - g.start[1], w, h));
     else if (g?.kind === 'pinch') {
       const ps = [...pointers.current.values()];
       if (ps.length < 2) return;
@@ -166,10 +219,24 @@ export function Compare({
   }
   function onPointerUp(e: React.PointerEvent) {
     pointers.current.delete(e.pointerId);
-    gesture.current = null;
+    if (pointers.current.size === 0 || gesture.current?.kind === 'pinch') gesture.current = null;
+  }
+  function onHandleKeyDown(e: React.KeyboardEvent) {
+    const step = e.shiftKey ? 5 : 1;
+    let next: number | null = null;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') next = Math.max(0, pos - step);
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') next = Math.min(100, pos + step);
+    else if (e.key === 'PageDown') next = Math.max(0, pos - 10);
+    else if (e.key === 'PageUp') next = Math.min(100, pos + 10);
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = 100;
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+    setPos(next);
   }
   function onKeyDown(e: React.KeyboardEvent) {
-    if (e.target !== e.currentTarget) return; // the slider and the face boxes have their own keys
+    if (e.target !== e.currentTarget) return; // the handle and the face boxes have their own keys
     const arrows: Record<string, Point> = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]};
     if (!(e.key in arrows)) return;
     e.preventDefault();
@@ -177,56 +244,79 @@ export function Compare({
     const [dx, dy] = arrows[e.key];
     const [x, y] = point ?? [0.5, 0.5];
     const next: Point = [Math.min(1, Math.max(0, x + dx * NUDGE)), Math.min(1, Math.max(0, y + dy * NUDGE))];
+    setLoupeTouch(false);
     setPoint(next);
     update((v, w, h) => keepInView(v, next[0], next[1], w, h));
   }
 
   const split = held ? 100 : pos;
   const zoomed = view.scale > 1;
-  const showLoupe = loupe && loupeOn && point;
+  const showLoupe = Boolean(loupe && loupeOn && point);
+  const splitLeft = `calc(${view.x}px + ${split * view.scale}%)`;
+  const loupeRadius = LOUPE_CSS_PX / 2;
+  const loupeOffsetY = loupeTouch ? LOUPE_TOUCH_OFFSET_PX : 0;
+  const loupeStyle =
+    showLoupe && point
+      ? {
+          left: `clamp(min(50%, ${loupeRadius}px), calc(${view.x}px + ${point[0] * 100 * view.scale}%), max(50%, calc(100% - ${loupeRadius}px)))`,
+          top: `clamp(min(50%, ${loupeRadius}px), calc(${view.y}px + ${point[1] * 100 * view.scale}% - ${loupeOffsetY}px), max(50%, calc(100% - ${loupeRadius}px)))`,
+        }
+      : undefined;
+  const frameClass = ['compare', zoomed && 'zoomed', showLoupe && 'loupe-on'].filter(Boolean).join(' ');
+
   return (
     <figure className="compare-wrap">
-      <div
-        ref={frame}
-        className={zoomed ? 'compare zoomed' : 'compare'}
-        tabIndex={0}
-        role="group"
-        aria-label={t('viewer')}
-        aria-describedby="compare-keys"
-        onKeyDown={onKeyDown}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-      >
-        <div className="stage" style={{transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`}}>
-          {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
-          <img src={before} alt={label} onLoad={keepRatio} draggable={false} />
-          {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
-          <img src={after} alt={live ? '' : t('after')} style={{clipPath: `inset(0 0 0 ${split}%)`}} draggable={false} />
-          {/* drawn over the server's image, which shows until the first frame is ready */}
-          {live && <LivePreview {...live} alt={t('after')} style={{clipPath: `inset(0 0 0 ${split}%)`}} />}
-          <span className="compare-line" style={{left: `${split}%`}} aria-hidden="true" />
-          <input type="range" min={0} max={100} value={pos} onChange={(e) => setPos(Number(e.target.value))} aria-label={t('slider')} />
-          {children}
+      <div className="compare-frame">
+        <div
+          ref={frame}
+          className={frameClass}
+          tabIndex={0}
+          role="group"
+          aria-label={t('viewer')}
+          aria-describedby="compare-keys"
+          onKeyDown={onKeyDown}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+        >
+          <div className="stage" style={{transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`}}>
+            {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
+            <img src={before} alt={label} onLoad={keepRatio} draggable={false} />
+            {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
+            <img src={after} alt={live ? '' : t('after')} style={{clipPath: `inset(0 0 0 ${split}%)`}} draggable={false} />
+            {/* drawn over the server's image, which shows until the first frame is ready */}
+            {live && <LivePreview {...live} alt={t('after')} style={{clipPath: `inset(0 0 0 ${split}%)`}} />}
+            {children}
+          </div>
+          <span className="compare-line" style={{left: splitLeft}} aria-hidden="true" />
+          <div
+            ref={handleRef}
+            className="compare-handle"
+            role="slider"
+            tabIndex={0}
+            aria-label={t('slider')}
+            aria-orientation="horizontal"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(pos)}
+            style={{left: splitLeft}}
+            onKeyDown={onHandleKeyDown}
+          >
+            <span aria-hidden="true">↔</span>
+          </div>
+          {overlay}
           {showLoupe && (
-            <span
-              className="loupe-mark"
-              style={{left: `${point[0] * 100}%`, top: `${point[1] * 100}%`, transform: `translate(-50%, -50%) scale(${1 / view.scale})`}}
-              aria-hidden="true"
-            />
+            <div className="loupe" style={loupeStyle} role="img" aria-label={t('loupeLabel')}>
+              {loupeSrc && loupeSrc !== 'pending' ? (
+                // eslint-disable-next-line @next/next/no-img-element -- static export, API-served image
+                <img src={loupeSrc} alt="" />
+              ) : (
+                <small>{t(loupeSrc ? 'loupePending' : 'loupeHint')}</small>
+              )}
+            </div>
           )}
         </div>
-        {showLoupe && (
-          <div className={point[0] > 0.5 ? 'loupe left' : 'loupe'} role="img" aria-label={t('loupeLabel')}>
-            {loupeSrc && loupeSrc !== 'pending' ? (
-              // eslint-disable-next-line @next/next/no-img-element -- static export, API-served image
-              <img src={loupeSrc} alt="" />
-            ) : (
-              <small>{t(loupeSrc ? 'loupePending' : 'loupeHint')}</small>
-            )}
-          </div>
-        )}
       </div>
       <figcaption>
         <span>{label}</span>

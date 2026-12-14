@@ -338,6 +338,22 @@ class GeoPack(Base):
     rows: Mapped[int] = mapped_column(Integer)
 
 
+class GeoCoord(Base):
+    """Indexed lat/lon side table for offline nearest-place lookup (FTS5 has no numeric index)."""
+
+    __tablename__ = "geo_coords"
+    __table_args__ = (Index("geo_coords_pack_lat_lon", "pack", "lat", "lon"),)
+
+    pack: Mapped[str] = mapped_column(String, primary_key=True)
+    geonameid: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String)
+    admin1: Mapped[str] = mapped_column(String)
+    country: Mapped[str] = mapped_column(String)
+    lat: Mapped[float] = mapped_column(Float)
+    lon: Mapped[float] = mapped_column(Float)
+    population: Mapped[int] = mapped_column(Integer)
+
+
 class TileRegion(Base):
     __tablename__ = "tile_regions"
 

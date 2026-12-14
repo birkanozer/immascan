@@ -1,5 +1,6 @@
 import http.server
 import json
+import shutil
 import threading
 import time
 import zipfile
@@ -7,17 +8,47 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import ClassVar
 
+import immascan_api.db
 import pytest
 from fastapi.testclient import TestClient
 from immascan_api import geo, outbound
+from immascan_api.main import create_app
 from immascan_api.models import Job, Photo, Scan, Setting
-from sqlalchemy import Engine
+from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 from test_jobs import wait_for
+from test_schema import from_revision
 
 
-def row(gid: int, name: str, ascii_: str, alt: str, cls: str, cc: str, adm: str, pop: int) -> str:
-    cols = [str(gid), name, ascii_, alt, "40.18", "29.06", cls, "PPL", cc, "", adm, "", "", "", ""]
+def row(
+    gid: int,
+    name: str,
+    ascii_: str,
+    alt: str,
+    cls: str,
+    cc: str,
+    adm: str,
+    pop: int,
+    lat: float = 40.18,
+    lon: float = 29.06,
+) -> str:
+    cols = [
+        str(gid),
+        name,
+        ascii_,
+        alt,
+        str(lat),
+        str(lon),
+        cls,
+        "PPL",
+        cc,
+        "",
+        adm,
+        "",
+        "",
+        "",
+        "",
+    ]
     cols += [str(pop), "", "", "Europe/Istanbul", "2020-01-01"]
     return "\t".join(cols)
 
@@ -66,6 +97,7 @@ def names(client: TestClient, q: str, online: bool = False) -> list[str]:
 def test_requires_session(anon_client: TestClient) -> None:
     anon_client.headers["X-ImmaScan"] = "1"
     assert anon_client.get("/api/geocode?q=x").status_code == 401
+    assert anon_client.get("/api/places/nearest?lat=40&lon=29").status_code == 401
     assert anon_client.post("/api/geo/packs/TR").status_code == 401
 
 
@@ -180,15 +212,26 @@ def test_deleting_a_favourite_keeps_the_photos_place(app_client: TestClient) -> 
 class Nominatim(http.server.BaseHTTPRequestHandler):
     seen: ClassVar[list[tuple[str, str]]] = []
     times: ClassVar[list[float]] = []  # when each request arrived
+    reverse_body: ClassVar[dict[str, object]] = {
+        "display_name": "Kadıköy, İstanbul, Türkiye",
+        "lat": "40.99",
+        "lon": "29.03",
+        "address": {"country_code": "tr"},
+    }
 
     def do_GET(self) -> None:
         Nominatim.seen.append((self.path, self.headers["User-Agent"]))
         Nominatim.times.append(time.monotonic())
-        body = json.dumps(
-            [{"display_name": "Bursa, Türkiye", "lat": "40.18", "lon": "29.06", "osm_type": "node",
-              "osm_id": 7}]
-        ).encode()  # fmt: skip
-        if "redirect" in self.path:
+        if self.path.startswith("/reverse"):
+            body = json.dumps(Nominatim.reverse_body).encode()
+        else:
+            body = json.dumps(
+                [{"display_name": "Bursa, Türkiye", "lat": "40.18", "lon": "29.06",
+                  "osm_type": "node", "osm_id": 7}]
+            ).encode()  # fmt: skip
+        if "redirect" in self.path or (
+            self.path.startswith("/reverse") and "lat=12.34" in self.path
+        ):
             self.send_response(302)
             self.send_header("Location", "http://169.254.169.254/latest")  # leak-scan: allow
             self.end_headers()
@@ -205,9 +248,17 @@ class Nominatim(http.server.BaseHTTPRequestHandler):
 def nominatim(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     monkeypatch.setattr(outbound, "_blocked", lambda ip: False)  # a local server, for this test
     Nominatim.seen, Nominatim.times = [], []
+    Nominatim.reverse_body = {
+        "display_name": "Kadıköy, İstanbul, Türkiye",
+        "lat": "40.99",
+        "lon": "29.03",
+        "address": {"country_code": "tr"},
+    }
     server = http.server.HTTPServer(("127.0.0.1", 0), Nominatim)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     geo._nom_cache.clear()
+    if hasattr(geo, "_nom_rev_cache"):
+        geo._nom_rev_cache.clear()
     yield f"http://127.0.0.1:{server.server_port}"
     server.shutdown()
 
@@ -296,3 +347,248 @@ def test_nominatim_url_stored_before_the_check_is_refused_on_use(
 
 def test_fold_turkish_i() -> None:
     assert geo.fold("İZMİR Işık") == "izmir isik"
+
+
+def test_nearest_local_within_radius(dump: Path, app_client: TestClient) -> None:
+    near_rows = [
+        # ~3 km north of (40.18, 29.06)
+        row(10, "Mudanya", "Mudanya", "", "P", "TR", "16", 100_000, lat=40.207, lon=29.06),
+        # ~40 km north of (40.18, 29.06)
+        row(11, "Yalova", "Yalova", "", "P", "TR", "16", 120_000, lat=40.54, lon=29.06),
+    ]
+    with zipfile.ZipFile(dump / "TR.zip", "w") as z:
+        z.writestr("TR.txt", "\n".join(near_rows) + "\n")
+    install(app_client)
+
+    r = app_client.get("/api/places/nearest", params={"lat": 40.18, "lon": 29.06})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["source"] == "local"
+    assert body["offer_pack"] is None
+    assert body["item"]["name"] == "Mudanya, Bursa, Turkey"
+    assert body["item"]["source"] == "geonames"
+
+    # outside the 25 km radius: neither place matches
+    far = app_client.get("/api/places/nearest", params={"lat": 41.0, "lon": 29.0})
+    assert far.status_code == 200
+    assert far.json() == {"item": None, "source": None, "offer_pack": None}
+
+    # deleting the pack removes its coordinates from nearest too
+    assert app_client.delete("/api/geo/packs/TR").status_code == 204
+    gone = app_client.get("/api/places/nearest", params={"lat": 40.18, "lon": 29.06})
+    assert gone.json() == {"item": None, "source": None, "offer_pack": None}
+
+
+def test_nearest_no_pack_offline_makes_no_network_call(
+    app_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: object, **_kw: object) -> object:
+        raise AssertionError("outbound.stream must not be called")
+
+    monkeypatch.setattr(outbound, "stream", boom)
+
+    r = app_client.get("/api/places/nearest", params={"lat": 40.99, "lon": 29.03, "online": False})
+    assert r.status_code == 200
+    assert r.json() == {"item": None, "source": None, "offer_pack": None}
+
+    # online=true still makes no outbound request while Nominatim is disabled in settings
+    r2 = app_client.get("/api/places/nearest", params={"lat": 40.99, "lon": 29.03, "online": True})
+    assert r2.status_code == 200
+    assert r2.json() == {"item": None, "source": None, "offer_pack": None}
+
+
+def test_nearest_nominatim_reverse_and_offer_pack(
+    dump: Path, app_client: TestClient, nominatim: str
+) -> None:
+    app_client.put("/api/geo/config", json={"nominatim_url": nominatim, "nominatim_enabled": True})
+
+    # online=false still skips Nominatim even when enabled in settings
+    r_off = app_client.get("/api/places/nearest", params={"lat": 40.99, "lon": 29.03})
+    assert r_off.status_code == 200
+    assert r_off.json() == {"item": None, "source": None, "offer_pack": None}
+    assert Nominatim.seen == []
+
+    r = app_client.get("/api/places/nearest", params={"lat": 40.99, "lon": 29.03, "online": True})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["source"] == "nominatim"
+    assert body["offer_pack"] == "TR"
+    assert body["item"]["name"] == "Kadıköy, İstanbul, Türkiye"
+    assert body["item"]["source"] == "nominatim"
+    assert len(Nominatim.seen) == 1
+    assert Nominatim.seen[0][0].startswith("/reverse?")
+    assert "format=jsonv2" in Nominatim.seen[0][0]
+    assert "zoom=14" in Nominatim.seen[0][0]
+    assert Nominatim.seen[0][1].startswith("ImmaScan/")
+
+    # cached: second call at the same point does not hit Nominatim again
+    r_cached = app_client.get(
+        "/api/places/nearest", params={"lat": 40.99, "lon": 29.03, "online": True}
+    )
+    assert r_cached.json() == body
+    assert len(Nominatim.seen) == 1
+
+    # when TR is already installed (no row near 40.99, 29.03), offer_pack is None
+    install(app_client)
+    r_inst = app_client.get(
+        "/api/places/nearest", params={"lat": 40.99, "lon": 29.03, "online": True}
+    )
+    assert r_inst.json()["source"] == "nominatim"
+    assert r_inst.json()["offer_pack"] is None
+
+
+def test_nearest_out_of_range(app_client: TestClient) -> None:
+    assert (
+        app_client.get("/api/places/nearest", params={"lat": 95.0, "lon": 0.0}).status_code == 422
+    )
+    assert (
+        app_client.get("/api/places/nearest", params={"lat": -91.0, "lon": 0.0}).status_code == 422
+    )
+    assert (
+        app_client.get("/api/places/nearest", params={"lat": 0.0, "lon": 181.0}).status_code == 422
+    )
+
+
+def test_geo_coords_stays_in_step_with_pack_lifecycle(dump: Path, app_client: TestClient) -> None:
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    install(app_client)
+    with engine.connect() as c:
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_coords").scalar() == 5
+
+    # re-import with a smaller pack replaces geo_coords too
+    with zipfile.ZipFile(dump / "TR.zip", "w") as z:
+        z.writestr(
+            "TR.txt",
+            row(20, "İznik", "Iznik", "", "P", "TR", "16", 45_000, lat=40.43, lon=29.72) + "\n",
+        )
+    install(app_client)
+    with engine.connect() as c:
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_coords").scalar() == 1
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_names").scalar() == 1
+    assert (
+        app_client.get("/api/places/nearest", params={"lat": 40.43, "lon": 29.72}).json()["item"][
+            "name"
+        ]
+        == "İznik, Bursa, Turkey"
+    )
+    # old coordinates are gone
+    assert (
+        app_client.get("/api/places/nearest", params={"lat": 40.18, "lon": 29.06}).json()["item"]
+        is None
+    )
+
+    # failed re-import keeps the installed geo_coords intact with no partial rows
+    (dump / "TR.zip").write_bytes(b"corrupt")
+    r = app_client.post("/api/geo/packs/TR")
+    wait_for(app_client, r.json()["id"], "failed")
+    with engine.connect() as c:
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_coords").scalar() == 1
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_names").scalar() == 1
+    assert (
+        app_client.get("/api/places/nearest", params={"lat": 40.43, "lon": 29.72}).json()["item"][
+            "name"
+        ]
+        == "İznik, Bursa, Turkey"
+    )
+
+    # delete removes both geo_names and geo_coords
+    assert app_client.delete("/api/geo/packs/TR").status_code == 204
+    with engine.connect() as c:
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_coords").scalar() == 0
+
+    # re-install after delete (reused FTS5 rowids) and mid-batch failure keeps coords intact
+    rows_3 = [
+        row(30, "İznik", "Iznik", "", "P", "TR", "16", 45_000, lat=40.43, lon=29.72),
+        row(31, "Gemlik", "Gemlik", "", "P", "TR", "16", 110_000, lat=40.43, lon=29.16),
+        row(32, "Orhangazi", "Orhangazi", "", "P", "TR", "16", 80_000, lat=40.49, lon=29.31),
+    ]
+    with zipfile.ZipFile(dump / "TR.zip", "w") as z:
+        z.writestr("TR.txt", "\n".join(rows_3) + "\n")
+    install(app_client)
+    with engine.connect() as c:
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_coords WHERE pack = 'TR'").scalar() == 3
+    # a full first batch commits to staging, then a corrupt row (bad float lat) fails batch 2;
+    # the import runs in a worker process, so BATCH cannot be patched smaller here
+    bad_rows = [
+        row(1000 + i, f"Köy {i}", f"Koy {i}", "", "P", "TR", "16", 100, lat=40.0, lon=29.0)
+        for i in range(geo.BATCH)
+    ] + [
+        "42\tBroken\tBroken\t\tnot-a-float\t29.0\tP\tPPL\tTR\t\t16\t\t\t\t\t0\t\t\tEurope/Istanbul\t2020-01-01",
+    ]
+    with zipfile.ZipFile(dump / "TR.zip", "w") as z:
+        z.writestr("TR.txt", "\n".join(bad_rows) + "\n")
+    r_bad = app_client.post("/api/geo/packs/TR")
+    wait_for(app_client, r_bad.json()["id"], "failed")
+    with engine.connect() as c:
+        # old 3 rows remain intact, zero staging rows leaked
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_coords").scalar() == 3
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_coords WHERE pack = 'TR'").scalar() == 3
+    hit = app_client.get("/api/places/nearest", params={"lat": 40.43, "lon": 29.72}).json()
+    assert hit["item"]["name"] == "İznik, Bursa, Turkey"
+
+
+def test_nearest_after_0009_migration_from_0008(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    real = Path(immascan_api.db.__file__)
+    shutil.copytree(
+        real.parent / "migrations",
+        tmp_path / "migrations",
+        ignore=from_revision("0009"),
+    )
+    engine = immascan_api.db.make_engine(data / "immascan.db")
+    monkeypatch.setattr(immascan_api.db, "__file__", str(tmp_path / "db.py"))
+    immascan_api.db.migrate(engine)  # up to 0008
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO geo_packs(id, downloaded_at, rows) VALUES ('TR', 'now', 1)"))
+        c.execute(
+            text(
+                "INSERT INTO geo_names(name, ascii, alt_names, admin1, country, lat, lon, "
+                "population, geonameid, pack) VALUES ('Bursa', 'Bursa', '', 'Bursa', 'Turkey', "
+                "40.18, 29.06, 1900000, 750269, 'TR')"
+            )
+        )
+    engine.dispose()
+    monkeypatch.setattr(immascan_api.db, "__file__", str(real))
+    monkeypatch.setenv("IMMASCAN_DATA", str(data))
+    monkeypatch.setenv("IMMASCAN_WORKERS", "1")
+    with TestClient(create_app()) as client:
+        client.headers["X-ImmaScan"] = "1"
+        assert client.post("/api/setup", json={"password": "correct horse"}).status_code == 204
+        assert client.post("/api/login", json={"password": "correct horse"}).status_code == 204
+        r = client.get("/api/places/nearest", params={"lat": 40.185, "lon": 29.06})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["source"] == "local"
+        assert body["item"]["name"] == "Bursa, Turkey"
+
+
+def test_nearest_nominatim_refuses_redirect_throttles_and_caps_name(
+    app_client: TestClient, nominatim: str
+) -> None:
+    app_client.put("/api/geo/config", json={"nominatim_url": nominatim, "nominatim_enabled": True})
+
+    # 302 redirect is refused, not followed
+    r_redir = app_client.get(
+        "/api/places/nearest", params={"lat": 12.34, "lon": 56.78, "online": True}
+    )
+    assert r_redir.status_code == 200
+    assert r_redir.json() == {"item": None, "source": None, "offer_pack": None}
+    assert len(Nominatim.seen) == 1
+
+    # display_name > 200 chars is capped to 200 chars AND second request respects 1 req/s lock
+    Nominatim.reverse_body = {
+        "display_name": "A" * 260,
+        "lat": "41.01",
+        "lon": "28.97",
+        "address": {"country_code": "tr"},
+    }
+    r_long = app_client.get(
+        "/api/places/nearest", params={"lat": 41.01, "lon": 28.97, "online": True}
+    )
+    assert r_long.status_code == 200
+    assert len(r_long.json()["item"]["name"]) == 200
+    assert len(Nominatim.seen) == 2
+    assert Nominatim.times[1] - Nominatim.times[0] >= 0.5

@@ -1,0 +1,162 @@
+'use client';
+import {useTranslations} from 'next-intl';
+import {createContext, useContext, useEffect, useId, useRef} from 'react';
+
+export type TabId = 'colour' | 'dust' | 'details' | 'faces' | 'crop';
+export const TAB_IDS: readonly TabId[] = ['colour', 'dust', 'details', 'faces', 'crop'];
+
+export const isTabId = (value: string): value is TabId => (TAB_IDS as readonly string[]).includes(value);
+
+export type BeforeLeaveHandler = () => boolean | Promise<boolean>;
+
+export type EditorContextValue = {
+  /** Runs registered leave guards; returns false if leaving should be blocked (e.g. invalid date). */
+  beforeLeave: () => Promise<boolean>;
+  /** Registers a leave guard (consumed by Details autosave). Returns an unregister callback. */
+  registerBeforeLeave: (fn: BeforeLeaveHandler) => () => void;
+};
+
+export const EditorContext = createContext<EditorContextValue>({
+  beforeLeave: async () => true,
+  registerBeforeLeave: () => () => {},
+});
+
+export function useEditor() {
+  return useContext(EditorContext);
+}
+
+/** Register a beforeLeave handler from any child panel inside the Review shell. */
+export function useBeforeLeave(fn: BeforeLeaveHandler) {
+  const {registerBeforeLeave} = useEditor();
+  const ref = useRef(fn);
+  useEffect(() => {
+    ref.current = fn;
+  });
+  useEffect(() => registerBeforeLeave(() => ref.current()), [registerBeforeLeave]);
+}
+
+/**
+ * Accessible ARIA tablist and tab panels for the Review editor tools.
+ * Supports roving tabindex, ArrowLeft/ArrowRight/Home/End keyboard navigation, and keeps
+ * disabled tabs focusable with aria-disabled so screen readers can reach the one-photo hint.
+ */
+export function EditorTabs({
+  active,
+  onChange,
+  disabled,
+  children,
+}: {
+  active: TabId;
+  onChange: (t: TabId) => void | Promise<boolean | void>;
+  disabled?: TabId[];
+  children: Record<TabId, React.ReactNode>;
+}) {
+  const t = useTranslations('review');
+  const baseId = useId();
+  const hintId = `${baseId}-hint`;
+  const disabledSet = new Set(disabled ?? []);
+  const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
+  const pendingFocus = useRef<TabId | null>(null);
+
+  useEffect(() => {
+    if (pendingFocus.current === active) {
+      tabRefs.current[active]?.focus();
+      pendingFocus.current = null;
+    }
+  }, [active]);
+
+  function activate(target: TabId, moveFocus: boolean) {
+    if (disabledSet.has(target) || target === active) return;
+    pendingFocus.current = moveFocus ? target : null;
+    const res = onChange(target);
+    Promise.resolve(res).then((ok) => {
+      if (ok === false && pendingFocus.current === target) {
+        pendingFocus.current = null;
+      }
+    });
+  }
+
+  function onKeyDown(e: React.KeyboardEvent<HTMLButtonElement>, current: TabId) {
+    const idx = TAB_IDS.indexOf(current);
+    let target: TabId | null = null;
+    if (e.key === 'ArrowRight') target = TAB_IDS[(idx + 1) % TAB_IDS.length];
+    else if (e.key === 'ArrowLeft') target = TAB_IDS[(idx - 1 + TAB_IDS.length) % TAB_IDS.length];
+    else if (e.key === 'Home') target = TAB_IDS[0];
+    else if (e.key === 'End') target = TAB_IDS[TAB_IDS.length - 1];
+    else return;
+
+    e.preventDefault();
+    e.stopPropagation(); // never let tablist arrows browse photos
+    if (disabledSet.has(target)) {
+      // Disabled tabs remain focusable so their aria-disabled and hint are reachable, without activating
+      pendingFocus.current = null;
+      tabRefs.current[target]?.focus();
+    } else if (target === active) {
+      pendingFocus.current = null;
+      tabRefs.current[target]?.focus();
+    } else {
+      activate(target, true);
+    }
+  }
+
+  return (
+    <div className="editor-tabs">
+      <div
+        className="editor-tablist"
+        role="tablist"
+        aria-label={t('tabsLabel')}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) pendingFocus.current = null;
+        }}
+      >
+        {TAB_IDS.map((id) => {
+          const isSelected = active === id;
+          const isDisabled = disabledSet.has(id);
+          return (
+            <button
+              key={id}
+              ref={(el) => {
+                tabRefs.current[id] = el;
+              }}
+              type="button"
+              role="tab"
+              id={`${baseId}-tab-${id}`}
+              aria-selected={isSelected}
+              aria-controls={`${baseId}-panel-${id}`}
+              aria-disabled={isDisabled || undefined}
+              aria-describedby={isDisabled ? hintId : undefined}
+              tabIndex={isSelected ? 0 : -1}
+              title={isDisabled ? t('oneAtATime') : undefined}
+              className="editor-tab"
+              onClick={() => activate(id, false)}
+              onKeyDown={(e) => onKeyDown(e, id)}
+            >
+              {t(`tabs.${id}`)}
+            </button>
+          );
+        })}
+      </div>
+      {disabledSet.size > 0 && (
+        <p id={hintId} className="editor-tabs-hint">
+          <small>{t('oneAtATime')}</small>
+        </p>
+      )}
+      {TAB_IDS.map((id) => {
+        const isActive = active === id;
+        return (
+          <div
+            key={id}
+            role="tabpanel"
+            id={`${baseId}-panel-${id}`}
+            aria-labelledby={`${baseId}-tab-${id}`}
+            hidden={!isActive}
+            tabIndex={isActive ? 0 : undefined}
+            className="editor-tabpanel"
+          >
+            {children[id]}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

@@ -29,14 +29,27 @@ test('screenshots', async ({page}) => {
   await shot('split');
   await page.getByRole('button', {name: 'Accept → Review'}).click();
   await expect(page.getByText('1 / 3')).toBeVisible({timeout: 60_000});
-  await expect(page.getByText('Updating the processed photo…')).toHaveCount(0, {timeout: 60_000});
+  await expect
+    .poll(
+      async () => {
+        const res = await page.request.get('/api/photos?status=review&limit=10');
+        const data = (await res.json()) as {items: {rendered: boolean}[]};
+        return data.items.length === 3 && data.items.every((p) => p.rendered);
+      },
+      {timeout: 60_000},
+    )
+    .toBe(true);
+  await page.getByRole('tab', {name: 'Details'}).click();
   await page.getByLabel('Date').fill('1863');
-  await page.getByRole('button', {name: 'Save', exact: true}).click();
+  await page.getByLabel('Date').press('Enter');
+  await expect(page.getByRole('button', {name: 'Undo'})).toBeVisible();
+  await page.getByRole('tab', {name: 'Faces'}).click();
   await page.waitForTimeout(8000); // face detection job
   await shot('review');
   await page.emulateMedia({colorScheme: 'dark'});
   await shot('review-dark');
   await page.emulateMedia({colorScheme: 'light'});
+  await page.getByRole('tab', {name: 'Colour'}).click();
   await page.getByLabel('Restore colour').check();
   await page.getByText('Advanced', {exact: true}).click();
   await expect(page.getByLabel(/Black point/)).toBeVisible();
@@ -44,8 +57,9 @@ test('screenshots', async ({page}) => {
   await shot('review-advanced');
   await page.getByLabel('Restore colour').uncheck();
   await page.emulateMedia({colorScheme: 'light'});
-  await page.getByText('Edit several photos at once').click();
-  for (const n of [1, 2, 3]) await page.getByRole('checkbox', {name: `Select photo ${n}`}).check();
+  const strip = page.getByRole('region', {name: 'Photos'});
+  await strip.getByRole('button', {name: 'Select', exact: true}).click();
+  for (const n of [1, 2, 3]) await strip.getByRole('button', {name: `Select photo ${n}`}).click();
   await page.getByRole('button', {name: /Mark 3 selected ready/}).click();
   await expect(page.getByText('Nothing to review.')).toBeVisible();
   await page.getByRole('link', {name: 'Export', exact: true}).click();

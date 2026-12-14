@@ -237,16 +237,35 @@
     "prev": "Önceki",
     "next": "Sonraki",
     "position": "{n} / {total}",
+    "rotate": "Döndürme",
     "rotateLeft": "Sola döndür",
     "rotateRight": "Sağa döndür",
     "unsure": "Yön belirsiz",
     "editSplit": "Bölmeyi düzenle",
+    "cropHint": "Kırpmayı veya bölmeyi ayarlamak için taramayı Bölme ekranında açın.",
     "hint": "← → gez, [ ] döndür, orijinal için \\ basılı tut, hazır için Ctrl+Enter.",
-    "batch": "Birden çok fotoğrafı birlikte düzenle",
-    "batchHint": "Tarih, yer veya açıklamayı birlikte ayarlamak için iki veya daha fazla fotoğraf seçin.",
     "batchReady": "Seçili {count} fotoğrafı hazır işaretle ✓",
     "batchUnready": "Seçili {count} fotoğrafı incelemeye geri al",
+    "batchReadyShort": "Hazır ({count}) ✓",
+    "batchUnreadyShort": "İncelemeye al ({count})",
     "pick": "{n}. fotoğrafı seç",
+    "photoN": "{n}. fotoğraf",
+    "filmstrip": "Fotoğraflar",
+    "select": "Seç",
+    "doneSelecting": "Bitti",
+    "clearSelection": "Temizle",
+    "selectedCount": "{count} seçili",
+    "selectedPhotos": "Seçili fotoğraflar",
+    "tools": "Araçlar",
+    "tabsLabel": "Düzenleme araçları",
+    "tabs": {
+      "colour": "Renk",
+      "dust": "Toz",
+      "details": "Ayrıntılar",
+      "faces": "Yüzler",
+      "crop": "Kırp / Döndür"
+    },
+    "oneAtATime": "Bir seferde tek fotoğraf",
     "ready": "Hazır ✓",
     "unready": "İncelemeye geri al",
     "readyKey": "Ctrl+Enter",
@@ -450,7 +469,6 @@
   },
   "meta": {
     "fromAlbum": "albümden",
-    "placeFromAlbum": "Yer albümden geliyor.",
     "date": "Tarih",
     "datePlaceholder": "1975, yaz 1975, 12.06.1975, 1970'ler…",
     "dateInvalid": "Tarih anlaşılamadı.",
@@ -459,7 +477,6 @@
     "dismiss": "Kapat",
     "mapNotice": "Bu harita karoları, baktığınız alanı gören OpenFreeMap'ten yükler.",
     "mapNoticeSwitch": "Çevrimiçi karoları kapat",
-    "save": "Kaydet",
     "batch": "{count} fotoğraf düzenleniyor. Yalnızca değiştirdiğiniz alanlar uygulanır.",
     "place": "Yer",
     "placePlaceholder": "Bir yer adı yazın…",
@@ -472,7 +489,17 @@
     "latitude": "Enlem",
     "longitude": "Boylam",
     "searchOnline": "Çevrimiçi ara",
-    "osmCredit": "Çevrimiçi sonuçlar © OpenStreetMap katkıcıları (Nominatim)."
+    "osmCredit": "Çevrimiçi sonuçlar © OpenStreetMap katkıcıları (Nominatim).",
+    "saved": "Kaydedildi",
+    "undo": "Geri al",
+    "savedAnnounce": "{field} kaydedildi. Geri alabilirsiniz.",
+    "undoneAnnounce": "Değişiklik geri alındı.",
+    "currentPlace": "Seçili yer",
+    "downloadPack": "Çevrimdışı kullanım için {country} yerlerini indir",
+    "downloadingPack": "{country} yerleri indiriliyor…",
+    "packDownloaded": "{country} yerleri indirildi.",
+    "packFailed": "Yer paketi indirilemedi.",
+    "coordsInvalid": "Enlem −90 ile 90, boylam −180 ile 180 arasında olmalıdır."
   },
   "settings": {
     "drivers": {
@@ -598,7 +625,7 @@
       "credit": "Yer adları kaynağı:",
       "nominatim": "Nominatim (çevrimiçi arama)",
       "nominatimOn": "Çevrimiçi yer aramasını kullan (Nominatim)",
-      "nominatimHelp": "Varsayılan olarak kapalıdır: yer araması yer paketlerinizle çevrimdışı çalışır. Açıkken fotoğraf panelinde Enter veya “Çevrimiçi ara” aşağıdaki sunucuya da sorar. Genel sunucu saniyede en fazla bir isteğe izin verir, yazarken arama yapılmaz ve kişisel veri içermeyen “ImmaScan” kullanıcı aracısı gönderilir; yalnızca aradığınız metin iletilir.",
+      "nominatimHelp": "Varsayılan olarak kapalıdır: yer araması yer paketlerinizle çevrimdışı çalışır. Açıkken fotoğraf panelinde Enter veya “Çevrimiçi ara” aşağıdaki sunucuya da sorar; kurulu paketlerinizin dışında haritaya tıkladığınızda da en yakın yer oradan sorulur. Genel sunucu saniyede en fazla bir isteğe izin verir, yazarken arama yapılmaz ve kişisel veri içermeyen “ImmaScan” kullanıcı aracısı gönderilir; yalnızca aradığınız metin ya da haritada tıkladığınız koordinatlar iletilir.",
       "nominatimUrl": "Sunucu adresi"
     }
   },
@@ -618,6 +645,7 @@
     "add": "Yüz ekle",
     "draw": "Kutu çiz",
     "redetect": "Yüzleri yeniden bul",
+    "undo": "Geri al",
     "faceNamed": "Yüz {n}: {name}",
     "faceUnnamed": "Yüz {n}, adsız",
     "suggestions": "Öneriler",
@@ -638,7 +666,7 @@
       "adulthood": "Yetişkinlik",
       "unknown": "Bilinmiyor"
     },
-    "hint": "Adlandırmak için kutuya tıklayın. F kutu ekler, oklar taşır, Shift+oklar boyutlandırır, Delete siler."
+    "hint": "Adlandırmak için kutuya tıklayın. F kutu ekler, oklar taşır, Shift+oklar boyutlandırır, Ctrl+Z geri alır, Delete siler."
   },
   "people": {
     "title": "Kişiler",

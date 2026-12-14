@@ -7,14 +7,6 @@
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
 <!-- Agreed order (2026-12-14): Fixes + m18 in parallel, then m20 + m19, then m16 + m17 (m16/m17 start with a mockup discussion once the others ship), m15 last. One release per milestone. Review-screen fixes (loupe, slider, render status, face-box undo) are done inside m16. -->
 
-### m16-editor-layout — Instagram-style photo editor layout · status: planned
-User request: on mobile the photo settings sit far below the photo; an Instagram-like editor would be better, and the desktop version could work the same way.
-- [ ] t01 mockups first (mobile and desktop, EN/TR) for the user to pick from: photo stays in view at the top (sticky), a horizontal strip of tool tabs under it (Crop/Rotate, Colour, Dust, Details: date/place/album, Faces), the active tool's controls (sliders, toggles) in a short panel below; before/after and zoom/loupe work by touch on the photo
-- [ ] t02 Review screen rebuilt on the chosen layout (mobile first; desktop the same model or a side-panel variant, decided at t01), keyboard and screen-reader access kept
-- [ ] t03 visual pass at 390 px and 1440 px, axe clean, light and dark
-- [ ] t04 place picking in Review redesigned (user did not like it): offline search and map pick in one integrated control (search results and the map in the same panel, pick from either), consistent button spacing; no separate "Save" step that is easy to miss: a place picked from search or the map is applied (autosave, with undo) or the pending change is made obvious
-
-
 ### m17-settings-redesign — fewer, clearer Settings pages · status: planned
 User review: Scanner drivers and Platform support could be one page; Places and Maps could be one page; help texts sit too far from their fields.
 - [ ] t01 mockups for the merged pages before building: "Scanners & platform" (drivers + platform support) and "Places & maps" (GeoNames packs + offline map regions + Nominatim)
@@ -38,12 +30,8 @@ Source: user request 2026-12-14 (triaged from Incoming).
 
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
-- [ ] (in m16) Loupe (desktop too): when the loupe is on it must magnify right where the mouse/finger is (a lens that follows the pointer over the photo), not open a separate view somewhere else on the page.
-- [ ] (in m16) Review: drop the "Rendered photo is updating…" status line; it flashes for a split second when a cached step (e.g. Dust) is toggled and shifts the layout. Show render progress without moving anything (e.g. a small spinner overlaid on the photo, only if the render takes longer than ~300 ms).
-- [ ] (in m16) Layout: Review still uses the full window width (kept on purpose in v1.6.2, user 2026-12-14); after the rebuild its side margins must match the other screens.
-- [ ] (in m16) Mobile: the before/after slider jumps to wherever the finger touches instead of following a drag of its handle (touch drag should move from the current position).
-- [ ] (in m16) Mobile: the loupe jumps to the touched point and does not follow the finger while it moves.
-- [ ] (in m16) Faces: undo for a face box moved or resized by mistake (at least one step back; keyboard and a visible button).
+- [ ] Whole-branch Opus review of m16 (shipped as v1.10.0 without it: the agy Claude quota ran out and the user chose to review once all milestones are done). Review the v1.9.0..v1.10.0 range together with the later milestones' final reviews; m16 per-task reviews (Sonnet, Gemini) and a Gemini Neon whole-branch review did run.
+- [ ] Places packs: when a pack import fails, its new `geo_names` rows are removed by rowid (`rowid > last_old`), but FTS5 can reuse rowids after a pack delete, so the cleanup can miss or remove the wrong rows. Remove them by pack (as `geo_coords` does since m16) instead. Found in the m16 review; older than m16.
 - [ ] Scan: when the device sends no image (Epson Scan 2 says "Document feeder out of documents" for any empty first page, seen on an L3350 with no paper/ink while on the flatbed), answer a `scanner_not_ready` code with "check the scanner's panel" instead of the generic `scan_failed`.
 
 ## Later

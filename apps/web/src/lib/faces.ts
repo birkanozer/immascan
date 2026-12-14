@@ -31,3 +31,209 @@ export const resize = (b: Box, dw: number, dh: number): Box =>
   fit({x: b.x - dw / 2, y: b.y - dh / 2, w: b.w + dw, h: b.h + dh});
 
 export const percent = (score: number) => Math.round(score * 100);
+
+export const sameBox = (a: Box, b: Box) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+
+/** Session key for per-photo face editing state; changes on photo switch or rotation. */
+export const faceSessionKey = (photoId: string | null, rotation: number): string | null =>
+  photoId ? `${photoId}:${rotation}` : null;
+
+/** Reset per-photo state whenever the session key changes (including A -> B -> A and rotation). */
+export function reconcileSession<S extends {key: string | null}>(
+  prev: S,
+  nextKey: string | null,
+  makeEmpty: (key: string | null) => S,
+): S {
+  return prev.key === nextKey ? prev : makeEmpty(nextKey);
+}
+
+/** Decide what pointer-up on a face box should do, preserving any pending debounced key nudge. */
+export function pointerUpBoxAction(
+  dragStartBox: Box,
+  draftBox: Box | undefined,
+  storedBox: Box,
+  hadPendingKeySave: boolean,
+): 'save_drag' | 'keep_pending' | 'clear_draft' {
+  if (draftBox && !sameBox(draftBox, dragStartBox)) return 'save_drag';
+  if (hadPendingKeySave || (draftBox && !sameBox(draftBox, storedBox))) return 'keep_pending';
+  return 'clear_draft';
+}
+
+/**
+ * True when server-returned face boxes differ from `prev` in a way not explained by our own
+ * recorded writes in `expected` (e.g. server-side rotation or face re-detection).
+ */
+export function hasExternalBoxChange(
+  prev: ReadonlyMap<string, Box>,
+  next: readonly Pick<Face, 'id' | 'box'>[],
+  expected: ReadonlyMap<string, readonly Box[]>,
+): boolean {
+  const nextMap = new Map(next.map((f) => [f.id, f.box]));
+  for (const [id, oldBox] of prev) {
+    const newBox = nextMap.get(id);
+    if (!newBox || sameBox(oldBox, newBox)) continue;
+    const exp = expected.get(id);
+    if (!exp || !exp.some((b) => sameBox(b, newBox))) return true;
+  }
+  return false;
+}
+
+export type FaceBoxQueue = {
+  /** Schedule a debounced save for `id` after `delayMs` (used for arrow-key nudges). */
+  schedule: (id: string) => void;
+  /** Cancel any unsent timer and failed-retry state for `id` (or all ids when omitted). */
+  cancel: (id?: string) => void;
+  /** Enqueue a save on `id`'s serial lane (runs strictly after any in-flight PATCH for `id`;
+   *  coalesces concurrent writes so `send(id)` reads the latest draft when it starts). */
+  enqueue: (id: string) => Promise<boolean>;
+  /** Flush any pending timer, retry previously failed lanes, and await every lane; returns
+   *  `false` if any save in the flush failed. */
+  flush: () => Promise<boolean>;
+  /** The id currently waiting in a debounce timer, if any. */
+  pendingTimerId: () => string | null;
+};
+
+/** One serial queue per face id for box PATCHes, with keyboard debounce and failure retention. */
+export function createFaceBoxQueue(
+  delayMs: number,
+  send: (id: string) => Promise<boolean>,
+): FaceBoxQueue {
+  type Lane = {
+    running: Promise<boolean> | null;
+    dirty: boolean;
+    failed: boolean;
+    spanOk: boolean;
+    drainResolve: ((ok: boolean) => void) | null;
+    drainPromise: Promise<boolean> | null;
+  };
+  const lanes = new Map<string, Lane>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timerId: string | null = null;
+
+  const getLane = (id: string): Lane => {
+    let lane = lanes.get(id);
+    if (!lane) {
+      lane = {running: null, dirty: false, failed: false, spanOk: true, drainResolve: null, drainPromise: null};
+      lanes.set(id, lane);
+    }
+    return lane;
+  };
+
+  function runLane(id: string, lane: Lane): void {
+    lane.dirty = false;
+    lane.failed = false;
+    let raw: Promise<boolean>;
+    try {
+      raw = send(id);
+    } catch {
+      raw = Promise.resolve(false);
+    }
+    const p = raw
+      .catch(() => false)
+      .then((ok) => {
+        if (!ok) {
+          lane.spanOk = false;
+          lane.failed = true;
+        }
+        if (lane.running === p) lane.running = null;
+        if (lane.dirty) {
+          runLane(id, lane);
+        } else {
+          const finalOk = lane.spanOk;
+          lane.spanOk = true;
+          const r = lane.drainResolve;
+          lane.drainResolve = null;
+          lane.drainPromise = null;
+          if (!lane.failed) lanes.delete(id);
+          r?.(finalOk);
+        }
+        return ok;
+      });
+    lane.running = p;
+  }
+
+  function enqueue(id: string): Promise<boolean> {
+    if (timerId === id) {
+      clearTimeout(timer);
+      timer = undefined;
+      timerId = null;
+    }
+    const lane = getLane(id);
+    if (!lane.drainPromise) {
+      lane.spanOk = true;
+      lane.drainPromise = new Promise<boolean>((r) => {
+        lane.drainResolve = r;
+      });
+    }
+    if (lane.running) {
+      lane.dirty = true;
+    } else {
+      runLane(id, lane);
+    }
+    return lane.drainPromise;
+  }
+
+  return {
+    schedule(id) {
+      clearTimeout(timer);
+      timerId = id;
+      timer = setTimeout(() => {
+        timer = undefined;
+        const target = timerId;
+        timerId = null;
+        if (target !== null) void enqueue(target);
+      }, delayMs);
+    },
+    cancel(id) {
+      if (id === undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+        timerId = null;
+        for (const lane of lanes.values()) {
+          lane.dirty = false;
+          lane.failed = false;
+        }
+        return;
+      }
+      if (timerId === id) {
+        clearTimeout(timer);
+        timer = undefined;
+        timerId = null;
+      }
+      const lane = lanes.get(id);
+      if (lane) {
+        lane.dirty = false;
+        lane.failed = false;
+        if (!lane.running) lanes.delete(id);
+      }
+    },
+    enqueue,
+    async flush() {
+      let ok = true;
+      if (timerId !== null) {
+        const target = timerId;
+        clearTimeout(timer);
+        timer = undefined;
+        timerId = null;
+        void enqueue(target);
+      }
+      for (const [id, lane] of [...lanes.entries()]) {
+        if (lane.failed && !lane.running) {
+          void enqueue(id);
+        }
+      }
+      while (true) {
+        const active = [...lanes.values()]
+          .map((l) => l.drainPromise)
+          .filter((p): p is Promise<boolean> => p !== null);
+        if (active.length === 0) break;
+        const results = await Promise.all(active);
+        if (!results.every(Boolean)) ok = false;
+      }
+      return ok;
+    },
+    pendingTimerId() {
+      return timerId;
+    },
+  };
+}

@@ -17,5 +17,5 @@ Next.js 16 static export (`output: 'export'`, `trailingSlash: true`) on Bun, Rea
 
 ## End-to-end tests (outside the gate)
 
-- `bun run build && bun run e2e` (Playwright with system Chrome, `uv`, the Python deps and `exiftool`; `scripts/dev_exiftool.sh` provides it). `playwright.config.ts` starts the API on a throw-away data dir and serves `out/`; `e2e/flow.spec.ts` is the whole flow, `e2e/screens.spec.ts` runs axe on every screen in both colour schemes.
+- `bun run build && bun run e2e` (Playwright with system Chrome, `uv`, the Python deps and `exiftool`; `scripts/dev_exiftool.sh` provides it). `playwright.config.ts` starts the API on a throw-away data dir and serves `out/`; `e2e/flow.spec.ts` is the whole flow, `e2e/screens.spec.ts` runs axe on every screen in both colour schemes plus Review's tabs, multi-select, layout/overflow and compare-handle drag at 390 px and 1440 px (EN/TR).
 - Docs screenshots: `E2E_SHOTS=1 E2E_FACES="a.jpg b.jpg c.jpg" bun run e2e shots` (public-domain portraits only, listed in `docs/screenshots/SOURCES.md`).

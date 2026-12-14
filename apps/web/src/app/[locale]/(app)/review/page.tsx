@@ -2,10 +2,13 @@
 import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {useSearchParams} from 'next/navigation';
 import {useTranslations} from 'next-intl';
-import {Suspense, useEffect, useRef, useState} from 'react';
+import {Suspense, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AlbumMove} from '@/components/album-move';
+import {Compare} from '@/components/compare';
 import {DustEditor} from '@/components/dust-editor';
-import {FaceEditor} from '@/components/face-editor';
+import {type BeforeLeaveHandler, EditorContext, EditorTabs, isTabId, type TabId} from '@/components/editor-tabs';
+import {useFaceEditor} from '@/components/face-editor';
+import {Filmstrip} from '@/components/filmstrip';
 import {MetadataPanel} from '@/components/metadata-panel';
 import {type Colour, ColourControls, type Dust, DustControls, DuplicateChip} from '@/components/restore-panel';
 import {Link} from '@/i18n/navigation';
@@ -13,6 +16,7 @@ import {api, apiBytes} from '@/lib/api';
 import {lutKey, sameColour} from '@/lib/colour';
 import {errorCode, errorKey} from '@/lib/errors';
 import type {PhotoMeta} from '@/lib/meta';
+import {isBatchSelection, nextPhotoAfterReady} from '@/lib/selection';
 
 type Photo = PhotoMeta & {
   scan_id: string;
@@ -29,6 +33,18 @@ type Photo = PhotoMeta & {
 };
 
 const POLL_MS = 10 * 60_000; // a render on a Pi takes seconds to a minute; a long queue more
+const RENDER_SPINNER_DELAY_MS = 300;
+const TAB_STORAGE_KEY = 'immascan:review:tab';
+const MULTI_DISABLED_TABS: TabId[] = ['colour', 'dust', 'faces', 'crop'];
+
+function readSavedTab(): TabId {
+  try {
+    const saved = typeof window !== 'undefined' ? window.sessionStorage.getItem(TAB_STORAGE_KEY) : null;
+    return saved && isTabId(saved) ? saved : 'colour';
+  } catch {
+    return 'colour';
+  }
+}
 
 export default function Page() {
   return (
@@ -41,10 +57,11 @@ export default function Page() {
 function Review() {
   const t = useTranslations();
   const qc = useQueryClient();
+  const searchParams = useSearchParams();
   // polling for pending renders and dust masks: from the page's open or the last change, for
   // a while (a failed job would otherwise leave it polling for good)
   const [pendingSince, setPendingSince] = useState(() => Date.now());
-  const touched = () => setPendingSince(Date.now());
+  const touched = useCallback(() => setPendingSince(Date.now()), []);
   const [view, setView] = useState<'review' | 'ready'>('review'); // which photos the list shows
   // shortcut: first 200 photos of the view only, add paging when a session holds more
   const photos = useQuery({
@@ -53,22 +70,61 @@ function Review() {
     refetchInterval: (q) =>
       Date.now() - pendingSince < POLL_MS && q.state.data?.items.some((p) => !p.rendered || (p.dust.enabled && !p.dust.mask)) ? 1000 : false,
   });
-  const items = photos.data?.items ?? [];
+  const items = useMemo(() => photos.data?.items ?? [], [photos.data?.items]);
+
   // `?photo=` (the Gallery's "Back to edit") opens on that photo until the user moves on
-  const [pinned, setPinned] = useState(useSearchParams().get('photo'));
-  const [index, setIndex] = useState(0);
-  const pinnedAt = pinned ? items.findIndex((p) => p.id === pinned) : -1;
-  const at = pinnedAt >= 0 ? pinnedAt : index;
-  const setAt = (n: number) => {
-    setPinned(null);
-    setIndex(n);
-  };
+  const [currentId, setCurrentId] = useState<string | null>(() => searchParams.get('photo'));
+  const foundAt = currentId ? items.findIndex((p) => p.id === currentId) : -1;
+  const i = foundAt >= 0 ? foundAt : 0;
+  const photo = items[i];
+
+  const [tab, setTab] = useState<TabId>(readSavedTab);
   const [error, setError] = useState<string | null>(null);
-  const [picked, setPicked] = useState<string[]>([]); // batch edit selection
+  const [selected, setSelected] = useState<string[]>([]);
+  const [selectMode, setSelectMode] = useState(false);
   const [editing, setEditing] = useState<string | null>(null); // photo id whose dust mask is open
   const [against, setAgainst] = useState<string | null>(null); // photo id compared with its duplicate
-  const i = Math.min(at, Math.max(0, items.length - 1));
-  const photo = items[i];
+  const [spinnerState, setSpinnerState] = useState<{key: string | null; shown: boolean}>({key: null, shown: false});
+
+  // Drop stale selection ids after Ready or view switch
+  const itemIds = useMemo(() => new Set(items.map((p) => p.id)), [items]);
+  const activeSelected = useMemo(() => selected.filter((id) => itemIds.has(id)), [selected, itemIds]);
+  const batchMode = isBatchSelection(activeSelected);
+  const selectedPhotos = useMemo(
+    () => (batchMode ? items.filter((p) => activeSelected.includes(p.id)) : []),
+    [batchMode, items, activeSelected],
+  );
+  const effectiveTab: TabId = batchMode ? 'details' : tab;
+
+  // EditorContext: child panels (e.g. Details autosave) register guards checked before leaving
+  const guardsRef = useRef(new Set<BeforeLeaveHandler>());
+  const leavingRef = useRef(false);
+  const registerBeforeLeave = useCallback((fn: BeforeLeaveHandler) => {
+    guardsRef.current.add(fn);
+    return () => {
+      guardsRef.current.delete(fn);
+    };
+  }, []);
+  const beforeLeave = useCallback(async (): Promise<boolean> => {
+    for (const fn of guardsRef.current) {
+      if (!(await fn())) return false;
+    }
+    return true;
+  }, []);
+  const editorCtx = useMemo(() => ({beforeLeave, registerBeforeLeave}), [beforeLeave, registerBeforeLeave]);
+
+  async function guardLeave(action: () => void | Promise<void>): Promise<boolean> {
+    if (leavingRef.current) return false;
+    leavingRef.current = true;
+    try {
+      if (!(await beforeLeave())) return false;
+      await action();
+      return true;
+    } finally {
+      leavingRef.current = false;
+    }
+  }
+
   // instant preview: unsaved (or saved, not yet rendered) colour settings drawn in the browser
   // from the server's colour table, until the render of those settings is there
   const [live, setLive] = useState<{id: string; colour: Colour} | null>(null);
@@ -101,8 +157,85 @@ function Review() {
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === photo?.id ? prev : undefined),
   });
 
+  const faces = useFaceEditor(photo?.id ?? null, !batchMode && effectiveTab === 'faces' && !editing, photo?.rotation ?? 0);
+
+  const renderKey = !batchMode && photo && !photo.rendered && editing !== photo.id ? `${photo.id}:${pendingSince}` : null;
+  if (spinnerState.key !== renderKey) {
+    setSpinnerState({key: renderKey, shown: false});
+  }
+  useEffect(() => {
+    if (!renderKey) return;
+    const timer = setTimeout(() => setSpinnerState({key: renderKey, shown: true}), RENDER_SPINNER_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [renderKey]);
+  const showSpinner = renderKey !== null && spinnerState.key === renderKey && spinnerState.shown;
+
+  function goToIndex(nextIdx: number) {
+    if (editing || nextIdx < 0 || nextIdx >= items.length) return;
+    const nextPhoto = items[nextIdx];
+    if (!nextPhoto || nextPhoto.id === photo?.id) return;
+    void guardLeave(() => {
+      setSelected([]);
+      setSelectMode(false);
+      setCurrentId(nextPhoto.id);
+    });
+  }
+
+  function handleFilmstripOpen(id: string) {
+    if (editing) return;
+    if (!itemIds.has(id)) return;
+    void guardLeave(() => {
+      setSelected([]);
+      setSelectMode(false);
+      setCurrentId(id);
+    });
+  }
+
+  function handleFilmstripSelect(ids: string[], exitMode = false) {
+    if (editing) return;
+    void guardLeave(() => {
+      setSelected(ids);
+      if (exitMode) setSelectMode(false);
+    });
+  }
+
+  function handleSelectModeChange(on: boolean) {
+    if (editing) return;
+    if (on) {
+      setSelectMode(true);
+      return;
+    }
+    if (activeSelected.length > 0) handleFilmstripSelect([], true);
+    else setSelectMode(false);
+  }
+
+  async function handleTabChange(nextTab: TabId): Promise<boolean> {
+    if (editing) return false;
+    if (batchMode && MULTI_DISABLED_TABS.includes(nextTab)) return false;
+    if (nextTab === effectiveTab) return true;
+    return guardLeave(() => {
+      setTab(nextTab);
+      try {
+        window.sessionStorage.setItem(TAB_STORAGE_KEY, nextTab);
+      } catch {
+        // storage unavailable
+      }
+    });
+  }
+
+  function switchView(nextView: 'review' | 'ready') {
+    if (editing || nextView === view) return;
+    void guardLeave(() => {
+      setView(nextView);
+      setSelected([]);
+      setSelectMode(false);
+      setCurrentId(null);
+    });
+  }
+
   async function rotate(by: number) {
-    if (!photo) return;
+    if (!photo || batchMode || editing) return;
+    if (!(await faces.flushPending())) return;
     setError(null);
     const rotation = (photo.rotation + by + 360) % 360;
     touched();
@@ -140,29 +273,51 @@ function Review() {
   }
 
   /** Ready ✓ (or back to review): the photo leaves this view and the next one shows. Never
-   * waits for a date, place or names. */
+   * waits for a date, place or names (unless a leave guard blocks an invalid field). */
   async function toggleReady() {
-    if (!photo) return;
-    setError(null);
-    try {
-      await api(`/photos/${photo.id}`, 'PATCH', {status: view === 'review' ? 'ready' : 'review'});
-      setPicked([]);
-      await qc.invalidateQueries({queryKey: ['photos']});
-    } catch (err) {
-      setError(errorCode(err));
-    }
+    if (!photo || editing) return;
+    await guardLeave(async () => {
+      setError(null);
+      const nextId = nextPhotoAfterReady(
+        items.map((p) => p.id),
+        [photo.id],
+        photo.id,
+      );
+      try {
+        await api(`/photos/${photo.id}`, 'PATCH', {status: view === 'review' ? 'ready' : 'review'});
+        setSelected([]);
+        setSelectMode(false);
+        setCurrentId(nextId);
+        qc.setQueryData<{items: Photo[]}>(['photos', view], (d) => d && {items: d.items.filter((p) => p.id !== photo.id)});
+        await qc.invalidateQueries({queryKey: ['photos']});
+      } catch (err) {
+        setError(errorCode(err));
+      }
+    });
   }
 
-  /** Batch ready / back to review for the ticked photos; all or nothing (the API refuses the lot). */
+  /** Batch ready / back to review for the selected photos; all or nothing (the API refuses the lot). */
   async function batchReady() {
-    setError(null);
-    try {
-      await api('/photos', 'PATCH', {ids: picked, status: view === 'review' ? 'ready' : 'review'});
-      setPicked([]);
-      await qc.invalidateQueries({queryKey: ['photos']});
-    } catch (err) {
-      setError(errorCode(err));
-    }
+    if (activeSelected.length === 0 || editing) return;
+    await guardLeave(async () => {
+      setError(null);
+      const nextId = nextPhotoAfterReady(
+        items.map((p) => p.id),
+        activeSelected,
+        photo?.id ?? null,
+      );
+      const gone = new Set(activeSelected);
+      try {
+        await api('/photos', 'PATCH', {ids: activeSelected, status: view === 'review' ? 'ready' : 'review'});
+        setSelected([]);
+        setSelectMode(false);
+        setCurrentId(nextId);
+        qc.setQueryData<{items: Photo[]}>(['photos', view], (d) => d && {items: d.items.filter((p) => !gone.has(p.id))});
+        await qc.invalidateQueries({queryKey: ['photos']});
+      } catch (err) {
+        setError(errorCode(err));
+      }
+    });
   }
 
   useEffect(() => {
@@ -170,14 +325,25 @@ function Review() {
       if (editing) return; // the dust editor is open: leaving it would drop the edits
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
-        toggleReady();
+        if (batchMode) void batchReady();
+        else void toggleReady();
         return;
       }
       if (e.target instanceof HTMLElement && e.target.matches('input:not([type=range]), textarea, select')) return;
-      if (e.target instanceof HTMLInputElement && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return; // the slider owns them
-      if (e.key === 'ArrowLeft') setAt(Math.max(0, i - 1));
-      else if (e.key === 'ArrowRight') setAt(Math.min(items.length - 1, i + 1));
-      else if (e.key === '[' || e.key === ']') rotate(e.key === ']' ? 90 : -90);
+      if (e.key === 'Escape' && (activeSelected.length > 0 || selectMode)) {
+        handleFilmstripSelect([], true);
+        return;
+      }
+      if (batchMode) return;
+      if (
+        e.target instanceof HTMLElement &&
+        (e.target instanceof HTMLInputElement || e.target.getAttribute('role') === 'slider') &&
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+      )
+        return; // the slider owns them
+      if (e.key === 'ArrowLeft') goToIndex(i - 1);
+      else if (e.key === 'ArrowRight') goToIndex(i + 1);
+      else if (e.key === '[' || e.key === ']') void rotate(e.key === ']' ? 90 : -90);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -185,47 +351,38 @@ function Review() {
 
   if (photos.isError) return <p role="alert">{t(errorKey(errorCode(photos.error)))}</p>;
   if (!photos.data) return <p aria-busy="true">{t('app.loading')}</p>;
+
   const views = (
     <div className="toolbar" role="group" aria-label={t('review.show')}>
       {(['review', 'ready'] as const).map((v) => (
-        <button key={v} type="button" className="btn" aria-pressed={view === v} onClick={() => {
-            setView(v);
-            setPicked([]);
-          }}>
+        <button key={v} type="button" className="btn" aria-pressed={view === v} disabled={!!editing} onClick={() => switchView(v)}>
           {t(v === 'review' ? 'review.showReview' : 'review.showReady')}
         </button>
       ))}
     </div>
   );
+
   if (!photo)
     return (
-      <section>
-        <h1>{t('review.title')}</h1>
-        {views}
+      <section className="editor">
+        <div className="editor-top">
+          <h1>{t('review.title')}</h1>
+          {views}
+        </div>
         <p>{t(view === 'review' ? 'review.empty' : 'review.emptyReady')}</p>
       </section>
     );
 
   const src = (variant: string) => `/api/photos/${photo.id}/image?variant=${variant}&r=${photo.rotation}`;
   const comparing = against === photo.id && photo.duplicate_of;
-  return (
-    <section>
-      <h1>{t('review.title')}</h1>
-      <div className="toolbar">
-        {views}
-        <button type="button" className="btn" disabled={i === 0 || !!editing} onClick={() => setAt(i - 1)}>
-          ◀ {t('review.prev')}
-        </button>
-        <span aria-live="polite">{t('review.position', {n: i + 1, total: items.length})}</span>
-        <button type="button" className="btn" disabled={i === items.length - 1 || !!editing} onClick={() => setAt(i + 1)}>
-          {t('review.next')} ▶
-        </button>
-        <button type="button" className="btn" onClick={() => rotate(-90)} aria-label={t('review.rotateLeft')}>
-          ⟲
-        </button>
-        <button type="button" className="btn" onClick={() => rotate(90)} aria-label={t('review.rotateRight')}>
-          ⟳
-        </button>
+  const stripItems = items.map((p) => ({
+    id: p.id,
+    thumb: `/api/photos/${p.id}/image?variant=preview&r=${p.rotation}&v=${p.updated_at}`,
+  }));
+
+  const overlayChips =
+    photo.orientation_unsure || (photo.duplicate_of && photo.duplicate_level) ? (
+      <div className="editor-overlay-chips" onPointerDown={(e) => e.stopPropagation()}>
         {photo.orientation_unsure && <span className="chip">⚠ {t('review.unsure')}</span>}
         {photo.duplicate_of && photo.duplicate_level && (
           <DuplicateChip
@@ -236,92 +393,225 @@ function Review() {
             onCompare={() => setAgainst(against === photo.id ? null : photo.id)}
           />
         )}
-        <span className="spacer" />
-        <Link href={{pathname: '/split', query: {scan: photo.scan_id}}}>{t('review.editSplit')}</Link>
       </div>
-      {error && <p role="alert">{t(errorKey(error))}</p>}
-      <div className="review">
-        {editing === photo.id ? (
-          <DustEditor
-            photoId={photo.id}
-            version={`${photo.updated_at}-${photo.rotation}`}
-            image={src('original')}
-            after={`${src('preview')}&v=${photo.updated_at}`}
-            onDone={(saved) => {
-              setEditing(null);
-              if (saved) {
-                touched();
-                qc.invalidateQueries({queryKey: ['photos']});
+    ) : null;
+
+  const photoOverlay =
+    overlayChips || showSpinner ? (
+      <>
+        {overlayChips}
+        {showSpinner && (
+          <span className="editor-spinner" aria-hidden="true">
+            <span className="editor-spinner-ring" />
+          </span>
+        )}
+      </>
+    ) : null;
+
+  return (
+    <EditorContext.Provider value={editorCtx}>
+      <section className="editor">
+        <span className="sr-only" role="status">
+          {showSpinner ? t('restore.rendering') : ''}
+        </span>
+        <div className="editor-top">
+          <h1>{t('review.title')}</h1>
+          {views}
+          <span className="editor-pos" aria-live="polite">
+            {batchMode ? t('review.selectedCount', {count: activeSelected.length}) : t('review.position', {n: i + 1, total: items.length})}
+          </span>
+          <span className="spacer" />
+          <small className="editor-hint">{t('review.hint')}</small>
+        </div>
+        {error && (
+          <p role="alert" className="error">
+            {t(errorKey(error))}
+          </p>
+        )}
+        <div className={batchMode ? 'editor-workspace is-multi' : 'editor-workspace'}>
+          <div className="editor-stage">
+            {batchMode ? (
+              <ul className="editor-selection-grid" tabIndex={0} aria-label={t('review.selectedPhotos')}>
+                {selectedPhotos.map((p) => {
+                  const pos = items.findIndex((it) => it.id === p.id) + 1;
+                  return (
+                    <li key={p.id}>
+                      {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
+                      <img
+                        src={`/api/photos/${p.id}/image?variant=preview&r=${p.rotation}&v=${p.updated_at}`}
+                        alt={t('review.photoN', {n: pos})}
+                        loading="lazy"
+                        decoding="async"
+                      />
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <div className="editor-photo">
+                {editing === photo.id ? (
+                  <DustEditor
+                    photoId={photo.id}
+                    version={`${photo.updated_at}-${photo.rotation}`}
+                    image={src('original')}
+                    after={`${src('preview')}&v=${photo.updated_at}`}
+                    onDone={(saved) => {
+                      setEditing(null);
+                      if (saved) {
+                        touched();
+                        qc.invalidateQueries({queryKey: ['photos']});
+                      }
+                    }}
+                  />
+                ) : (
+                  <Compare
+                    key={photo.id}
+                    before={comparing ? `/api/photos/${photo.duplicate_of}/image?variant=preview` : src('original')}
+                    beforeLabel={comparing ? t('restore.duplicateSide') : undefined}
+                    after={`${src('preview')}&v=${photo.updated_at}`}
+                    loupe={`/api/photos/${photo.id}/loupe?v=${photo.updated_at}-${photo.rendered}`}
+                    overlay={photoOverlay}
+                    live={
+                      liveColour && (!liveColour.enabled || lut.data)
+                        ? {base: src('original'), lut: liveColour.enabled ? (lut.data ?? null) : null, strength: liveColour.enabled ? liveColour.strength / 100 : 0}
+                        : undefined
+                    }
+                  >
+                    {effectiveTab === 'faces' ? faces.overlay : null}
+                  </Compare>
+                )}
+              </div>
+            )}
+          </div>
+
+          <aside className="editor-panel" aria-label={t('review.tools')}>
+            <EditorTabs active={effectiveTab} onChange={handleTabChange} disabled={batchMode ? MULTI_DISABLED_TABS : undefined}>
+              {{
+                colour: batchMode ? null : (
+                  <ColourControls
+                    key={photo.id}
+                    photoId={photo.id}
+                    colour={photo.colour}
+                    onChange={(colour) => patch({colour})}
+                    onLive={(colour) => setLive({id: photo.id, colour})}
+                  />
+                ),
+                dust: batchMode ? null : (
+                  <DustControls dust={photo.dust} editing={editing === photo.id} onChange={(dust) => patch({dust})} onEdit={() => setEditing(photo.id)} />
+                ),
+                details: (
+                  <div className="editor-details">
+                    <MetadataPanel
+                      photos={batchMode ? selectedPhotos : [photo]}
+                      mapVisible={effectiveTab === 'details'}
+                      onSaved={(saved) => {
+                        const byId = new Map(saved.map((m) => [m.id, m]));
+                        qc.setQueryData<{items: Photo[]}>(['photos', view], (d) =>
+                          d && {items: d.items.map((p) => (byId.has(p.id) ? {...p, ...byId.get(p.id)!} : p))},
+                        );
+                        void qc.invalidateQueries({queryKey: ['photos']});
+                      }}
+                    />
+                    {view === 'review' &&
+                      (batchMode ? (
+                        <AlbumMove
+                          key={`move-${activeSelected.join(',')}`}
+                          ids={activeSelected}
+                          current={selectedPhotos.length === 1 ? selectedPhotos[0].album_id : undefined}
+                        />
+                      ) : (
+                        <AlbumMove key={`move-${photo.id}`} ids={[photo.id]} current={photo.album_id} />
+                      ))}
+                  </div>
+                ),
+                faces: batchMode ? null : faces.panel,
+                crop: batchMode ? null : (
+                  <div className="editor-crop">
+                    <fieldset className="panel">
+                      <legend>{t('review.rotate')}</legend>
+                      <div className="toolbar">
+                        <button type="button" className="btn" disabled={!!editing} onClick={() => rotate(-90)} aria-keyshortcuts="[">
+                          ⟲ {t('review.rotateLeft')}
+                        </button>
+                        <button type="button" className="btn" disabled={!!editing} onClick={() => rotate(90)} aria-keyshortcuts="]">
+                          ⟳ {t('review.rotateRight')}
+                        </button>
+                      </div>
+                    </fieldset>
+                    <p className="editor-subhint">
+                      <small>{t('review.cropHint')}</small>
+                    </p>
+                    <Link className="btn" href={{pathname: '/split', query: {scan: photo.scan_id}}}>
+                      {t('review.editSplit')}
+                    </Link>
+                  </div>
+                ),
+              }}
+            </EditorTabs>
+          </aside>
+
+          <div className="editor-strip">
+            <Filmstrip
+              items={stripItems}
+              current={photo.id}
+              selected={activeSelected}
+              selectMode={selectMode}
+              onSelectModeChange={handleSelectModeChange}
+              onOpen={handleFilmstripOpen}
+              onSelect={(ids) => handleFilmstripSelect(ids)}
+            />
+          </div>
+
+          <div className="editor-actions">
+            <button
+              type="button"
+              className="btn editor-nav-btn"
+              disabled={batchMode || i === 0 || !!editing}
+              onClick={() => goToIndex(i - 1)}
+              aria-label={t('review.prev')}
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              className="btn primary editor-ready-btn"
+              disabled={!!editing}
+              onClick={batchMode ? batchReady : toggleReady}
+              aria-label={
+                batchMode
+                  ? t(view === 'review' ? 'review.batchReady' : 'review.batchUnready', {count: activeSelected.length})
+                  : undefined
               }
-            }}
-          />
-        ) : (
-          <FaceEditor
-            key={photo.id}
-            photoId={photo.id}
-            before={comparing ? `/api/photos/${photo.duplicate_of}/image?variant=preview` : src('original')}
-            beforeLabel={comparing ? t('restore.duplicateSide') : undefined}
-            after={`${src('preview')}&v=${photo.updated_at}`}
-            loupe={`/api/photos/${photo.id}/loupe?v=${photo.updated_at}-${photo.rendered}`}
-            live={
-              liveColour && (!liveColour.enabled || lut.data)
-                ? {base: src('original'), lut: liveColour.enabled ? (lut.data ?? null) : null, strength: liveColour.enabled ? liveColour.strength / 100 : 0}
-                : undefined
-            }
-          />
-        )}
-        <aside>
-          {!photo.rendered && <p aria-live="polite">{t('restore.rendering')}</p>}
-          <ColourControls
-            key={photo.id}
-            photoId={photo.id}
-            colour={photo.colour}
-            onChange={(colour) => patch({colour})}
-            onLive={(colour) => setLive({id: photo.id, colour})}
-          />
-          <DustControls dust={photo.dust} editing={editing === photo.id} onChange={(dust) => patch({dust})} onEdit={() => setEditing(photo.id)} />
-          <MetadataPanel photos={[photo]} onSaved={() => qc.invalidateQueries({queryKey: ['photos']})} />
-          {view === 'review' && <AlbumMove key={`move-${photo.id}`} ids={[photo.id]} current={photo.album_id} />}
-          <button type="button" className="btn primary" disabled={!!editing} onClick={toggleReady} aria-keyshortcuts="Control+Enter">
-            {t(view === 'review' ? 'review.ready' : 'review.unready')} <small>({t('review.readyKey')})</small>
-          </button>
-        </aside>
-      </div>
-      <p>
-        <small>{t('review.hint')}</small>
-      </p>
-      <details>
-        <summary>{t('review.batch')}</summary>
-        <ul className="picker">
-          {items.map((p, n) => (
-            <li key={p.id}>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={picked.includes(p.id)}
-                  onChange={(e) => setPicked(e.target.checked ? [...picked, p.id] : picked.filter((x) => x !== p.id))}
-                />
-                {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
-                <img src={`/api/photos/${p.id}/image?variant=preview&r=${p.rotation}&v=${p.updated_at}`} alt={t('review.pick', {n: n + 1})} />
-              </label>
-            </li>
-          ))}
-        </ul>
-        {picked.length >= 1 && (
-          <button type="button" className="btn" onClick={batchReady}>
-            {t(view === 'review' ? 'review.batchReady' : 'review.batchUnready', {count: picked.length})}
-          </button>
-        )}
-        {view === 'review' && picked.length >= 1 && <AlbumMove ids={picked} />}
-        {picked.length >= 2 ? (
-          <MetadataPanel
-            photos={items.filter((p) => picked.includes(p.id))}
-            onSaved={() => qc.invalidateQueries({queryKey: ['photos']})}
-          />
-        ) : (
-          <p>{t('review.batchHint')}</p>
-        )}
-      </details>
-    </section>
+              aria-keyshortcuts="Control+Enter"
+            >
+              {batchMode ? (
+                <>
+                  <span className="editor-batch-full">
+                    {t(view === 'review' ? 'review.batchReady' : 'review.batchUnready', {count: activeSelected.length})}
+                  </span>
+                  <span className="editor-batch-short" aria-hidden="true">
+                    {t(view === 'review' ? 'review.batchReadyShort' : 'review.batchUnreadyShort', {count: activeSelected.length})}
+                  </span>
+                </>
+              ) : (
+                <>
+                  {t(view === 'review' ? 'review.ready' : 'review.unready')}{' '}
+                  <small className="editor-ready-key">({t('review.readyKey')})</small>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              className="btn editor-nav-btn"
+              disabled={batchMode || i === items.length - 1 || !!editing}
+              onClick={() => goToIndex(i + 1)}
+              aria-label={t('review.next')}
+            >
+              ›
+            </button>
+          </div>
+        </div>
+      </section>
+    </EditorContext.Provider>
   );
 }

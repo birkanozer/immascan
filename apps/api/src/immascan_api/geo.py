@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -15,9 +16,9 @@ import urllib.parse
 import urllib.request
 import zipfile
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -131,10 +132,23 @@ def import_pack(payload: dict[str, Any]) -> None:
         "INSERT INTO geo_names(name, ascii, alt_names, admin1, country, lat, lon, population, "
         "geonameid, pack) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     )
+    insert_coords = (
+        "INSERT OR REPLACE INTO geo_coords"
+        "(pack, geonameid, name, admin1, country, lat, lon, population) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    )
+    # Staging pack id (never in geo_packs, so live lookups ignore it) keeps an existing pack's
+    # geo_coords intact if a re-import fails mid-way, without depending on FTS5 rowids.
+    staging = f"~{pack}"
+
+    def coord_rows(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+        return [(staging, r[8], r[0], r[3], r[4], r[5], r[6], r[7]) for r in rows]
+
     # New rows are added next to the old ones (search shows each geonameid once), the old rows
     # go in one short transaction at the end: a failed import leaves the installed pack intact.
-    with engine.connect() as c:
+    with engine.begin() as c:
         last_old = c.exec_driver_sql("SELECT coalesce(max(rowid), 0) FROM geo_names").scalar()
+        c.exec_driver_sql("DELETE FROM geo_coords WHERE pack = ?", (staging,))
     try:
         total, batch = 0, []
         with zipfile.ZipFile(geo / f"{pack}.zip") as zf:
@@ -143,14 +157,18 @@ def import_pack(payload: dict[str, Any]) -> None:
                 if len(batch) == BATCH:
                     with engine.begin() as c:
                         c.exec_driver_sql(insert, batch)
+                        c.exec_driver_sql(insert_coords, coord_rows(batch))
                     total, batch = total + len(batch), []
         with engine.begin() as c:
             if batch:
                 c.exec_driver_sql(insert, batch)
+                c.exec_driver_sql(insert_coords, coord_rows(batch))
             total += len(batch)
             c.exec_driver_sql(
                 "DELETE FROM geo_names WHERE pack = ? AND rowid <= ?", (pack, last_old)
             )
+            c.exec_driver_sql("DELETE FROM geo_coords WHERE pack = ?", (pack,))
+            c.exec_driver_sql("UPDATE geo_coords SET pack = ? WHERE pack = ?", (pack, staging))
             c.exec_driver_sql(
                 "INSERT OR REPLACE INTO geo_packs(id, downloaded_at, rows) VALUES (?, ?, ?)",
                 (pack, now(), total),
@@ -160,6 +178,7 @@ def import_pack(payload: dict[str, Any]) -> None:
             c.exec_driver_sql(
                 "DELETE FROM geo_names WHERE pack = ? AND rowid > ?", (pack, last_old)
             )
+            c.exec_driver_sql("DELETE FROM geo_coords WHERE pack = ?", (staging,))
         raise
     finally:
         engine.dispose()
@@ -214,6 +233,7 @@ def delete_pack(pack: str, db: Db) -> None:
         raise HTTPException(404, "pack_not_found")
     db.delete(row)  # first, so a search never sees half-deleted names
     db.commit()
+    db.execute(text("DELETE FROM geo_coords WHERE pack = :p"), {"p": pack})
     db.execute(text("DELETE FROM geo_names WHERE pack = :p"), {"p": pack})
     db.commit()
     (Settings.from_env().data / "geo" / f"{pack}.zip").unlink(missing_ok=True)
@@ -287,7 +307,13 @@ def search_local(db: Db, q: str, limit: int) -> list[Candidate]:
 _nom_lock = threading.Lock()
 _nom_last = 0.0
 _nom_cache: OrderedDict[tuple[str, str], list[Candidate]] = OrderedDict()
+_nom_rev_cache: OrderedDict[tuple[str, float, float], tuple[Candidate | None, str | None]] = (
+    OrderedDict()
+)
 NOMINATIM_CACHE = 500
+PLACE_NAME_MAX = 200  # keep in step with photo_meta.PlaceIn.name
+NEAREST_RADIUS_KM = 25.0
+KM_PER_DEG_LAT = 111.32
 # shortcut: the cache lives in memory and is lost on restart, upgrade to a table if a user
 # re-searches the same names across restarts often enough to matter.
 
@@ -304,34 +330,52 @@ def nominatim_config(db: Db) -> tuple[str, bool]:
     return url or NOMINATIM_DEFAULT, bool(value.get("nominatim_enabled", url is not None))
 
 
-def search_nominatim(url: str, q: str, limit: int) -> list[Candidate]:
+def _nominatim_cached[K, V](
+    cache: OrderedDict[K, V],
+    key: K,
+    url: str,
+    path: str,
+    params: dict[str, Any],
+    parse: Callable[[Any], V],
+) -> V:
+    """Shared Nominatim fetch: serialised 1 req/s lock, User-Agent, outbound guard, LRU cache."""
     global _nom_last
-    key = (url, fold(q.strip()))
     with _nom_lock:  # holding it across the sleep and request is what serialises the 1 req/s
-        if key in _nom_cache:
-            _nom_cache.move_to_end(key)
-            return _nom_cache[key]
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
         time.sleep(max(0.0, _nom_last + 1.0 - time.monotonic()))
         _nom_last = time.monotonic()
-        query = urllib.parse.urlencode({"q": q, "format": "jsonv2", "limit": limit})
+        query = urllib.parse.urlencode(params)
         headers = {"User-Agent": UA.format(Settings.from_env().version)}
-        with outbound.stream(f"{url.rstrip('/')}/search?{query}", headers, timeout=8) as r:
+        with outbound.stream(f"{url.rstrip('/')}{path}?{query}", headers, timeout=8) as r:
             deadline = time.monotonic() + 15
             data = b"".join(outbound.chunks(r, deadline, 1 << 20, "unsupported", "unreachable"))
-        found = [
+        value = parse(json.loads(data))
+        cache[key] = value
+        if len(cache) > NOMINATIM_CACHE:
+            cache.popitem(last=False)
+        return value
+
+
+def search_nominatim(url: str, q: str, limit: int) -> list[Candidate]:
+    return _nominatim_cached(
+        _nom_cache,
+        (url, fold(q.strip())),
+        url,
+        "/search",
+        {"q": q, "format": "jsonv2", "limit": limit},
+        lambda rows: [
             Candidate(
-                name=str(h["display_name"]),
+                name=str(h["display_name"])[:PLACE_NAME_MAX],
                 lat=float(h["lat"]),
                 lon=float(h["lon"]),
                 source="nominatim",
                 source_ref=f"{h.get('osm_type', '')}{h.get('osm_id', '')}",
             )
-            for h in json.loads(data)
-        ]
-        _nom_cache[key] = found
-        if len(_nom_cache) > NOMINATIM_CACHE:
-            _nom_cache.popitem(last=False)
-        return found
+            for h in rows
+        ],
+    )
 
 
 @router.get("/geocode")
@@ -364,6 +408,135 @@ def geocode(
             log.warning("nominatim search failed", exc_info=True)
             failed.append("nominatim")
     return Candidates(items=items, failed=failed)
+
+
+class Nearest(BaseModel):
+    item: Candidate | None = None
+    source: Literal["local", "nominatim"] | None = None
+    offer_pack: str | None = None
+
+
+def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Equirectangular distance in km (accurate enough within 25 km, wraps at +/-180 deg)."""
+    dlat = lat2 - lat1
+    dlon = ((lon2 - lon1 + 180.0) % 360.0) - 180.0
+    x = dlon * math.cos(math.radians((lat1 + lat2) * 0.5))
+    return math.hypot(dlat, x) * KM_PER_DEG_LAT
+
+
+def nearest_local(
+    db: Db, lat: float, lon: float, radius_km: float = NEAREST_RADIUS_KM
+) -> Candidate | None:
+    """Nearest place in installed GeoNames packs within `radius_km` (default 25 km), using the
+    indexed `geo_coords` bounding-box prefilter so a Pi never scans the FTS5 table."""
+    dlat = radius_km / KM_PER_DEG_LAT
+    min_lat, max_lat = max(-90.0, lat - dlat), min(90.0, lat + dlat)
+    cos_lat = math.cos(math.radians(lat))
+    if cos_lat < 1e-6 or (dlon := radius_km / (KM_PER_DEG_LAT * cos_lat)) >= 180.0:
+        lon_ranges = [(-180.0, 180.0)]
+    else:
+        lo, hi = lon - dlon, lon + dlon
+        if lo < -180.0:
+            lon_ranges = [(-180.0, hi), (lo + 360.0, 180.0)]
+        elif hi > 180.0:
+            lon_ranges = [(lo, 180.0), (-180.0, hi - 360.0)]
+        else:
+            lon_ranges = [(lo, hi)]
+
+    best_d = radius_km
+    best_pop = -1
+    best_row: Any = None
+    for min_lon, max_lon in lon_ranges:
+        rows = db.execute(
+            text(
+                "SELECT geonameid, name, admin1, country, lat, lon, population FROM geo_coords "
+                "WHERE pack IN (SELECT id FROM geo_packs) "
+                "AND lat BETWEEN :min_lat AND :max_lat "
+                "AND lon BETWEEN :min_lon AND :max_lon"
+            ),
+            {"min_lat": min_lat, "max_lat": max_lat, "min_lon": min_lon, "max_lon": max_lon},
+        )
+        for r in rows:
+            d = _distance_km(lat, lon, float(r.lat), float(r.lon))
+            if d > radius_km:
+                continue
+            pop = int(r.population or 0)
+            if (
+                best_row is None
+                or d < best_d - 1e-6
+                or (abs(d - best_d) <= 1e-6 and pop > best_pop)
+            ):
+                best_d, best_pop, best_row = d, pop, r
+
+    if best_row is None:
+        return None
+    return Candidate(
+        name=_display(best_row.name, best_row.admin1, best_row.country),
+        lat=float(best_row.lat),
+        lon=float(best_row.lon),
+        source="geonames",
+        source_ref=str(best_row.geonameid),
+    )
+
+
+def reverse_nominatim(url: str, lat: float, lon: float) -> tuple[Candidate | None, str | None]:
+    """Reverse-geocode via Nominatim `/reverse` (shares the 1 req/s lock and outbound guard).
+    Returns `(candidate, country_code)` where `country_code` is an uppercase pack id in `COUNTRIES`
+    or None."""
+
+    def parse(h: Any) -> tuple[Candidate | None, str | None]:
+        if not isinstance(h, dict) or h.get("error") or not h.get("display_name"):
+            return None, None
+        ref = f"{h.get('osm_type', '')}{h.get('osm_id', '')}" or None
+        raw_addr = h.get("address")
+        addr = raw_addr if isinstance(raw_addr, dict) else {}
+        cc = str(addr.get("country_code", "")).upper()
+        pack = cc if cc in COUNTRIES else None
+        return (
+            Candidate(
+                name=str(h["display_name"])[:PLACE_NAME_MAX],
+                lat=float(h.get("lat", lat)),
+                lon=float(h.get("lon", lon)),
+                source="nominatim",
+                source_ref=ref,
+            ),
+            pack,
+        )
+
+    return _nominatim_cached(
+        _nom_rev_cache,
+        (url, round(lat, 4), round(lon, 4)),
+        url,
+        "/reverse",
+        {"lat": f"{lat:.6f}", "lon": f"{lon:.6f}", "format": "jsonv2", "zoom": 14},
+        parse,
+    )
+
+
+@router.get("/places/nearest")
+def nearest_place(
+    db: Db,
+    lat: Annotated[float, Query(ge=-90, le=90)],
+    lon: Annotated[float, Query(ge=-180, le=180)],
+    online: bool = False,
+) -> Nearest:
+    """Nearest known place within 25 km for a map click: installed GeoNames packs first, then
+    Nominatim reverse lookup (when `online=true` and Nominatim is enabled in settings, offering
+    that country's offline pack when not installed), else empty."""
+    if local := nearest_local(db, lat, lon, NEAREST_RADIUS_KM):
+        return Nearest(item=local, source="local", offer_pack=None)
+    url, enabled = nominatim_config(db)
+    if online and enabled:
+        try:
+            cand, cc = reverse_nominatim(url, lat, lon)
+        except Exception:
+            log.warning("nominatim reverse failed", exc_info=True)
+            return Nearest()
+        offer = cc if cc and db.get(GeoPack, cc) is None else None
+        if cand is not None:
+            return Nearest(item=cand, source="nominatim", offer_pack=offer)
+        return Nearest(item=None, source=None, offer_pack=offer)
+    return Nearest()
 
 
 class GeoConfig(BaseModel):
