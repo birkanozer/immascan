@@ -26,10 +26,11 @@ GLOBAL_LIST = Path.home() / ".claude" / "leak-strings.txt"
 MASK = "***"
 
 # Public on purpose: the author's contact, Claude's commit trailer, GitHub noreply, RFC 2606
-# example domains, the InsightFace licensing contact quoted in the research report, and the
-# YuNet author's address that its MIT licence notice must keep verbatim.
+# example domains, the InsightFace licensing contacts (research report; the licence text the
+# runner shows word for word), and the YuNet author's address that its MIT licence notice must
+# keep verbatim.
 EMAIL_OK = re.compile(
-    r"hello@birkanozer\.tech|noreply@anthropic\.com|recognition-oss-pack@insightface\.ai"
+    r"hello@birkanozer\.tech|noreply@anthropic\.com|(recognition-oss-pack|contact)@insightface\.ai"
     r"|shiqi\.yu@gmail\.com"
     r"|[^@]+@([\w-]+\.)*(users\.noreply\.github\.com|example\.(com|org))",
     re.I,

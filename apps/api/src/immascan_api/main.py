@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import threading
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from http import HTTPStatus
@@ -85,6 +86,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # dispatch=worker: a worker container runs the rest (`python -m immascan_api.worker`)
     only = Job.kind.in_(jobs.PINNED) if settings.dispatch == "worker" else None
     dispatcher = asyncio.create_task(jobs.run_dispatcher(engine, settings.workers, only))
+    # a face runner that changed pack while the app was down is followed once it answers
+    threading.Thread(target=faces.follow_compose_runner, args=(engine,), daemon=True).start()
     daily = asyncio.create_task(cleanup.daily())
     try:
         yield

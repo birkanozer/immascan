@@ -23,11 +23,13 @@ pytestmark = [
 
 
 def test_real_buffalo_l_embeds_a_crop() -> None:
-    runner = Runner(ENTRY, DIR, accepted=False)
+    runner = Runner(ENTRY, DIR, env_accepted=False)
     runner.prepare()  # verifies the sha256, then loads
     assert runner.ready
     rng = np.random.default_rng(0)
     buf = io.BytesIO()
     Image.fromarray(rng.integers(0, 256, (112, 112, 3), dtype=np.uint8)).save(buf, "PNG")
-    vec = np.asarray(runner.infer(buf.getvalue()))
+    model_id, out = runner.infer(buf.getvalue())
+    vec = np.asarray(out)
+    assert model_id == ENTRY.id
     assert vec.shape == (ENTRY.dim,) and np.isfinite(vec).all() and np.linalg.norm(vec) > 0

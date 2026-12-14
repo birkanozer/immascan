@@ -127,7 +127,7 @@
       "escl_mdns": "eSCL ağ taraması, mDNS keşfi",
       "usb_sane": "USB tarama (ücretsiz SANE sürücüleri)",
       "epsonscan2": "Epson Scan 2 sürücüsü (Ayarlar > Tarayıcı sürücüleri)",
-      "model_runners": "İsteğe bağlı model çalıştırıcılar"
+      "model_runners": "Yüz tanıma çalıştırıcısı (InsightFace, varsayılan olarak açık)"
     },
     "values": {
       "yes": "Evet",
@@ -355,6 +355,19 @@
     "model_not_found": "Bu model kayıtlı değil.",
     "model_not_ready": "Bu model henüz hazır değil.",
     "model_active": "Bu model kullanımda. Önce başka birini seçin.",
+    "runner_unauthorized": "Bu çalıştırıcı lisans kabulünü buradan almıyor. Lisansı okuduktan sonra üzerinde IMMASCAN_ACCEPT_LICENCE=true ayarlayıp yeniden başlatın.",
+    "licence_changed": "Çalıştırıcı artık başka bir lisans metni gösteriyor. Kabul etmeden önce yeniden okuyun.",
+    "runner_unverified": "Model çalıştırıcısının adresinde bir şey yanıt veriyor ama compose dosyanızdaki çalıştırıcı olduğunu kanıtlayamıyor; bu yüzden eklenmedi ve yüz kırpıntısı almaz. model-insightface hizmetinin çalıştığını kontrol edin.",
+    "runner_key_missing": "ImmaScan'in yüz çalıştırıcısı için anahtarı yok, bu yüzden ona yüz göndermiyor (yüzler tanıma verisi olmadan kalır). compose.override.yaml dosyanızda eski model-insightface bloğu hâlâ varsa o bloğu silin ve docker compose up -d çalıştırın.",
+    "runner_busy": "Çalıştırıcı indirme yapıyor. Bitince yeniden deneyin.",
+    "runner_pack_changed": "Yüz çalıştırıcısı başka bir pakete geçti. ImmaScan artık onu kullanıyor ve yüzleri arka planda yeniden işliyor; gerekirse bu işi yeniden çalıştırın.",
+    "runner_pack_taken": "Yüz çalıştırıcısı başka bir adreste zaten kayıtlı olan bir pakete geçti, bu yüzden ImmaScan ona yüz göndermiyor. Diğer çalıştırıcıyı Ayarlar > Modeller bölümünden kaldırın ya da bunu geri değiştirin.",
+    "checksum_mismatch": "İndirilen dosya sağlama toplamıyla eşleşmedi ve silindi. Yeniden deneyin.",
+    "download_failed": "İndirme başarısız oldu. İnternet bağlantısını kontrol edip yeniden deneyin.",
+    "load_failed": "Model yüklenemedi. Ağırlıkları kaldırıp yeniden indirin.",
+    "accept_failed": "Çalıştırıcı kabulünüzü kendi birimine kaydedemedi, bu yüzden hiçbir şey indirmedi.",
+    "select_failed": "Çalıştırıcı paket seçimini kendi birimine kaydedemedi.",
+    "unknown_model": "Çalıştırıcı bu modeli tanımıyor.",
     "photo_exported": "Bu fotoğraf zaten dışa aktarıldı.",
     "photo_not_cut": "Bu fotoğrafın henüz kırpımı yok. Önce bölmeyi kontrol edin.",
     "dustmask_not_found": "Onaylamadan önce toz maskesine bakın.",
@@ -641,8 +654,9 @@
     "active": "Tanıma için kullan",
     "remove": "Kaldır",
     "states": {
+      "starting": "Başlıyor",
       "ready": "Hazır",
-      "licence_required": "Lisans bekleniyor",
+      "licence_required": "İndirilmedi (lisans kabul edilmedi)",
       "downloading": "İndiriliyor",
       "error": "Hata",
       "missing": "Ağırlıklar eksik",
@@ -653,9 +667,23 @@
     "retry": "Yeniden dene",
     "reembedding": "{count} örnek yeniden işleniyor…",
     "runnerUrl": "Çalıştırıcı adresi",
-    "runnerUrlHelp": "Compose örneğiyle: http://model-insightface:8471; aksi halde http://SUNUCU-IP:8471",
+    "runnerUrlHelp": "Compose dosyasındaki çalıştırıcı kendiliğinden eklenir. Başka bir yerde çalışıyorsa buradan ekleyin: http://SUNUCU-IP:8471",
     "addRunner": "Çalıştırıcı ekle",
-    "licenceHint": "Çalıştırıcı, lisansı kabul edene kadar bekler: lisansı yukarıda okuyun, sonra o çalıştırıcıda IMMASCAN_ACCEPT_LICENCE=true ayarlayıp yeniden başlatın. Ağırlıkları çalıştırıcı indirir, ImmaScan ile birlikte dağıtılmaz."
+    "licenceHint": "Bu ağırlıklar ImmaScan ile birlikte dağıtılmaz. \"Kabul et ve indir\" düğmesine basmak yukarıdaki lisansı kabul ettiğiniz anlamına gelir; çalıştırıcı bunu kendi birimine kaydeder ve ağırlıkları oraya indirir.",
+    "licenceTitle": "{model}: lisans",
+    "licenceSource": "Bu metnin kaynağı",
+    "accept": "Kabul et ve indir",
+    "upgradeNote": "Yükseltme notu",
+    "pack": "Paket",
+    "progress": "{model} indiriliyor",
+    "downloadAgain": "Yeniden indir",
+    "removeWeights": "Ağırlıkları kaldır",
+    "removeWeightsActive": "Tanıma için kullanılıyor: önce başka bir model seçin.",
+    "removeWeightsConfirm": "{model} ağırlıkları ve lisans kabulünüz kaldırılsın mı? Yüz örnekleri, isimler ve tanıma verileri kalır; yeniden kullanmak için lisansı kabul edip bir kez daha indirin.",
+    "packs": {
+      "insightface-buffalo_l": "buffalo_l (isabetli, 174 MB)",
+      "insightface-buffalo_s": "buffalo_s (küçük, Raspberry Pi için, 14 MB)"
+    }
   },
   "workflow": {
     "title": "İş akışı",

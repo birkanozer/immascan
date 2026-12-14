@@ -14,6 +14,8 @@ class Settings:
     export_root: Path
     drivers: Path  # prepared scanner drivers, read-only (the `drivers` volume)
     dispatch: str  # api: this process runs every job; worker: only scans, a worker the rest
+    model_runner: str  # the compose runner, registered when it answers; empty: none
+    model_runner_token: Path  # its token (its volume, read-only); sent to that URL only
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -38,5 +40,9 @@ class Settings:
             drivers=Path(env("IMMASCAN_DRIVERS", "/drivers")),
             version=env("IMMASCAN_VERSION", "dev"),
             dispatch=dispatch,
+            model_runner=env("IMMASCAN_MODEL_RUNNER", "http://model-insightface:8471"),
+            model_runner_token=Path(
+                env("IMMASCAN_MODEL_RUNNER_TOKEN", "/model-runner/runner-token")
+            ),
             geonames_url=env("IMMASCAN_GEONAMES_URL", "https://download.geonames.org/export/dump"),
         )

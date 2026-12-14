@@ -4,6 +4,7 @@ and names never reach logs, job payloads, error codes or URLs."""
 
 import hashlib
 import math
+import time
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
@@ -14,7 +15,7 @@ import numpy as np
 import pyvips
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
@@ -33,6 +34,7 @@ from immascan_api.models import (
     PhotoFace,
     Setting,
 )
+from immascan_api.outbound import Device
 
 SFACE_FILE = "face_recognition_sface_2021dec.onnx"  # not in the repo: image build / dev_models.sh
 SFACE_SHA256 = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
@@ -223,6 +225,78 @@ def detect(
 # --- embeddings -------------------------------------------------------------------------------
 
 
+BUILTINS = [  # (id, kind, licence): in the image, never a runner's id
+    ("yunet-2026may", "detect", "MIT"),
+    (SFACE_ID, "embed", "Apache-2.0"),
+]
+REEMBED_WHEN_READY = "reembed_when_ready"  # the active runner changed pack: re-embed once ready
+
+
+def queue_reembed(db: Session) -> Job:
+    """A re-embed job for the active embedder, unless one is waiting."""
+    job = db.scalar(select(Job).where(Job.kind == "re_embed", Job.status == JobStatus.QUEUED))
+    if job is None:
+        job = Job(kind="re_embed", payload={})
+        db.add(job)
+    return job
+
+
+def rekey(db: Session, row: Model, got: dict[str, Any]) -> Model:
+    """The runner at `row.url` now serves another pack: its row takes the new id, and if it was
+    the active embedder that follows, to be re-embedded once the pack is ready; vectors of the
+    old pack stay (switching back makes them usable again). An id registered elsewhere or
+    built in is never taken over."""
+    if db.get(Model, got["id"]) is not None or any(got["id"] == i for i, _, _ in BUILTINS):
+        return row
+    new = Model(id=got["id"], kind="embed", location="runner", url=row.url, licence=got["licence"])
+    if active_model(db) == row.id:
+        db.merge(Setting(key="embedder", value=new.id))
+        db.merge(Setting(key=REEMBED_WHEN_READY, value=new.id))
+    db.delete(row)
+    db.add(new)
+    db.flush()
+    return new
+
+
+def follow_runner(db: Session, row: Model, dev: Device | None) -> Model:
+    """Bring a runner's row in line with the pack it serves now (read at `dev`, the address that
+    proved itself): a changed pack re-keys the row, and once the active pack is ready one
+    re-embed is queued. Run by every face batch, the Models page and the app's start, so face
+    work never waits for someone to open Settings."""
+    got = runners.info(row.url or "", dev)
+    if got["id"] != row.id and got["kind"] == "embed":
+        row = rekey(db, row, got)
+        if row.id != got["id"]:  # that pack's id is registered at another address: say so
+            raise runners.RunnerError("runner_pack_taken")
+    if got["id"] == row.id and got["threshold"] is not None:  # the pack's own cut-off, at once
+        db.merge(Setting(key=f"threshold:{row.id}", value=float(got["threshold"])))
+    flag = db.get(Setting, REEMBED_WHEN_READY)
+    if flag and got["ready"] and got["id"] == row.id == active_model(db) == flag.value:
+        queue_reembed(db)
+        db.delete(flag)
+        db.flush()
+    return row
+
+
+def follow_compose_runner(engine: Engine, tries: int = 30, wait: float = 10.0) -> None:
+    """At the app's start: once the compose runner answers (it may start later), follow a pack
+    it changed while the app was down. Gives up quietly after `tries`."""
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(wait)
+        url = runners.default_url()
+        with Session(engine) as s:
+            row = s.scalar(select(Model).where(Model.url == url)) if url else None
+            if row is None:
+                return
+            try:
+                follow_runner(s, row, runners.check(url or "", s.info))
+            except runners.RunnerError:
+                continue  # not up yet, or not proved: try again
+            s.commit()
+            return
+
+
 def active_model(db: Session) -> str:
     row = db.get(Setting, "embedder")
     return SFACE_ID if row is None else str(row.value)
@@ -270,9 +344,20 @@ def embed(db: Session, model_id: str, crop: np.ndarray[Any, Any]) -> np.ndarray[
         row = db.get(Model, model_id)
         if row is None or row.location != "runner" or not row.url:
             raise EmbedError("model_unavailable")
+        dev = None
         try:
-            vec = runners.embed(row.url, model_id, crop)
+            # db.info lives as long as this Session: one job or one request, never the process
+            dev = runners.check(row.url, db.info)  # the compose runner proves itself per batch
+            if dev is not None and not db.info.get(("followed", row.url)):
+                db.info[("followed", row.url)] = True  # once per batch, like the proof
+                if follow_runner(db, row, dev).id != model_id:
+                    raise runners.RunnerError("runner_pack_changed")  # no crop as the old pack
+            vec = runners.embed(row.url, model_id, crop, dev)
         except runners.RunnerError as e:
+            if dev is not None:  # any failure: the next crop proves again
+                db.info.pop(("proved", dev.origin), None)
+            if str(e) == "runner_key_missing":
+                db.info["runner_key_missing"] = True  # a setup fault: the job reports it
             raise EmbedError(str(e)) from e
     norm = float(np.linalg.norm(vec))
     if not np.isfinite(vec).all() or norm == 0:
@@ -604,6 +689,8 @@ def photo_faces(payload: dict[str, Any]) -> None:
             if (photo := s.get(Photo, payload["photo_id"])) is None:
                 raise jobs.JobError("photo_not_found")
             detect_photo(s, data, photo)
+            if s.info.get("runner_key_missing"):  # boxes are saved; their vectors wait
+                raise jobs.JobError("runner_key_missing")
     finally:
         engine.dispose()
 

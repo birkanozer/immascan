@@ -15,12 +15,6 @@ User review: colour restoration has one preset (its Advanced details are good); 
 - [ ] t03 test set with synthetic aged prints per type, measured before/after
 
 
-### m19-face-model-setup — one-step InsightFace setup · status: planned
-User review: how to download and activate InsightFace is not clear; it should be more automatic.
-- [ ] t01 the model runner service ships in the compose file and runs by default (user choice: idle and light until weights are downloaded; one line turns it off), small, no weights so nothing has to be copied from the README; Settings › Models shows it, with the InsightFace licence text and an "Accept and download" button; the runner downloads the weights itself after acceptance; the runner address is filled in automatically
-- [ ] t02 status and progress in the UI (downloading, ready, error), remove/redownload, works on amd64 and arm64; default pack buffalo_l on amd64, buffalo_s on arm64, changeable in Settings (user agreed); README updated
-
-
 ### m16-editor-layout — Instagram-style photo editor layout · status: planned
 User request: on mobile the photo settings sit far below the photo; an Instagram-like editor would be better, and the desktop version could work the same way.
 - [ ] t01 mockups first (mobile and desktop, EN/TR) for the user to pick from: photo stays in view at the top (sticky), a horizontal strip of tool tabs under it (Crop/Rotate, Colour, Dust, Details: date/place/album, Faces), the active tool's controls (sliders, toggles) in a short panel below; before/after and zoom/loupe work by touch on the photo
@@ -61,6 +55,8 @@ Source: user request 2026-12-14 (triaged from Incoming).
 - [ ] Scan: when the device sends no image (Epson Scan 2 says "Document feeder out of documents" for any empty first page, seen on an L3350 with no paper/ink while on the flatbed), answer a `scanner_not_ready` code with "check the scanner's panel" instead of the generic `scan_failed`.
 
 ## Later
+- Faces: two runner re-keys at the same moment (a face job and a Models page load) can hit a database integrity error; one failed request or job, no data lost, the next batch heals it (m19 known edge).
+- Faces: buffalo_s uses buffalo_l's 0.35 match cut-off; tune it on real photos. The model runner image is 476 MB; look for a dependency trim.
 - Jobs screen lists the newest 50 jobs only (no paging, no filter); Review lists the first 200 photos of a view.
 - Dark mode follows the OS only; add a manual switch if asked. Playwright e2e covers one flow in English; add Turkish and a failed-export path.
 - Export: a mounted `/export` is needed for Folder targets (compose files mount `./export` since 1.0.0); show a hint in the UI when the folder is missing.

@@ -127,7 +127,7 @@
       "escl_mdns": "eSCL network scan, mDNS discovery",
       "usb_sane": "USB scan (free SANE backends)",
       "epsonscan2": "Epson Scan 2 driver (Settings > Scanner drivers)",
-      "model_runners": "Optional model runners"
+      "model_runners": "Face recognition runner (InsightFace, on by default)"
     },
     "values": {
       "yes": "Yes",
@@ -355,6 +355,19 @@
     "model_not_found": "This model is not registered.",
     "model_not_ready": "This model is not ready yet.",
     "model_active": "This model is in use. Choose another one first.",
+    "runner_unauthorized": "This runner does not take the licence from here. Set IMMASCAN_ACCEPT_LICENCE=true on it after reading the licence, and restart it.",
+    "licence_changed": "The runner now shows another licence text. Read it again before accepting.",
+    "runner_unverified": "Something answers at the model runner's address but cannot prove it is the runner from your compose file, so it was not added and gets no face crops. Check that the model-insightface service runs.",
+    "runner_key_missing": "ImmaScan has no key for the face runner, so it sends it no faces (they stay without recognition data). If your compose.override.yaml still has the old model-insightface block, remove that block and run docker compose up -d.",
+    "runner_busy": "The runner is busy downloading. Try again when it is done.",
+    "runner_pack_changed": "The face runner switched to another pack. ImmaScan now uses it and re-embeds the faces in the background; run this job again if it is still needed.",
+    "runner_pack_taken": "The face runner switched to a pack that is already registered at another address, so ImmaScan sends it no faces. Remove the other runner in Settings > Models, or switch this one back.",
+    "checksum_mismatch": "The downloaded file did not match its checksum and was deleted. Try again.",
+    "download_failed": "The download failed. Check the internet connection and try again.",
+    "load_failed": "The model could not be loaded. Remove the weights and download them again.",
+    "accept_failed": "The runner could not record your acceptance in its volume, so it downloaded nothing.",
+    "select_failed": "The runner could not save the pack choice in its volume.",
+    "unknown_model": "The runner does not know this model.",
     "photo_exported": "This photo is already exported.",
     "photo_not_cut": "This photo has no crop yet. Check the split first.",
     "dustmask_not_found": "Look at the dust mask before approving it.",
@@ -641,8 +654,9 @@
     "active": "Use for recognition",
     "remove": "Remove",
     "states": {
+      "starting": "Starting",
       "ready": "Ready",
-      "licence_required": "Waiting for licence",
+      "licence_required": "Not downloaded (licence not accepted)",
       "downloading": "Downloading",
       "error": "Error",
       "missing": "Weights missing",
@@ -653,9 +667,23 @@
     "retry": "Try again",
     "reembedding": "Re-embedding {count} samples…",
     "runnerUrl": "Runner URL",
-    "runnerUrlHelp": "With the compose example: http://model-insightface:8471; otherwise http://HOST-IP:8471",
+    "runnerUrlHelp": "The runner from the compose file is filled in by itself. Add one here only if it runs elsewhere: http://HOST-IP:8471",
     "addRunner": "Add runner",
-    "licenceHint": "A runner waits until you accept its licence: read it above, then set IMMASCAN_ACCEPT_LICENCE=true on that runner and restart it. Its weights are downloaded by the runner, never shipped with ImmaScan."
+    "licenceHint": "These weights are not shipped with ImmaScan. Pressing \"Accept and download\" means you accept the licence above; the runner records that in its own volume and then downloads the weights there.",
+    "licenceTitle": "{model}: licence",
+    "licenceSource": "Source of this text",
+    "accept": "Accept and download",
+    "upgradeNote": "Upgrade note",
+    "pack": "Pack",
+    "progress": "Download of {model}",
+    "downloadAgain": "Download again",
+    "removeWeights": "Remove weights",
+    "removeWeightsActive": "In use for recognition: choose another model first.",
+    "removeWeightsConfirm": "Remove the {model} weights and your acceptance of its licence? Face samples, names and recognition data stay; to use it again, accept the licence and download once more.",
+    "packs": {
+      "insightface-buffalo_l": "buffalo_l (accurate, 174 MB)",
+      "insightface-buffalo_s": "buffalo_s (small, for a Raspberry Pi, 14 MB)"
+    }
   },
   "workflow": {
     "title": "Workflow",

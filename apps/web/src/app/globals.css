@@ -198,3 +198,4 @@ label.inline { display: inline-grid; }
 .row > form.row { margin: 0; } /* a form inside a row lines up with its neighbours */
 .album-form { max-width: none; }
 .album-form > label, .album-form > p { max-width: 24rem; }
+.licence-text { white-space: pre-wrap; max-height: 16rem; overflow-y: auto; }

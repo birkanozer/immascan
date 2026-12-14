@@ -97,6 +97,8 @@ To build the images yourself, use the repository's `compose.yaml` (`image: immas
 | `IMMASCAN_TAG` | `latest` | Image tag to run: `latest` (the release last promoted to `main`), `dev` (newest release build), `X.Y` (newest patch of a minor), `vX.Y.Z` (exact). |
 | `COMPOSE_PROFILES` | unset | `worker` starts the optional [worker container](#worker-container). |
 | `IMMASCAN_DISPATCH` | `api` | `worker`: the app runs only scans and leaves every other job to the worker. |
+| `IMMASCAN_FACE_RUNNER` | `1` | `0` turns the [face recognition runner](#face-recognition-insightface) off. |
+| `IMMASCAN_ACCEPT_LICENCE` | empty | `true` accepts InsightFace's non-commercial licence without the UI (the runner records it and downloads). |
 
 ### Container environment (`compose.override.yaml`)
 
@@ -123,11 +125,11 @@ services:
 | | Where | What |
 |---|---|---|
 | Port `8470` | `immascan` | Web UI and API (HTTP). |
-| Port `8471` | `model-insightface` | Optional model runner, reached over the compose network; not published. |
+| Port `8471` | `model-insightface` | Face recognition runner, reached over the compose network only; not published. |
 | `./data` → `/data` | `immascan`, `worker` | Database, `secret.key`, photos in progress, driver uploads (`data/drivers/files/`). Back it up if you care about your history. |
 | `./export` → `/export` | `immascan`, `worker` | Where "Folder" export targets write. |
 | `drivers` (named volume) | `drivers` writes, `immascan` reads at `/drivers` | Epson Scan 2 as prepared from your files. It holds Epson's files: do not copy or share it. |
-| `./models/insightface` → `/models` | `model-insightface` | Downloaded InsightFace weights. |
+| `insightface` (named volume) | `model-insightface` writes, `immascan` and `worker` read at `/model-runner` | InsightFace weights once you accept their licence, the acceptance record and the runner's key (the app and the worker read only the key). |
 
 `./data` and `./export` must be writable by the container user (uid 10001, or the `user:` you set). With the worker on, give `worker` the same `user:` as `immascan`.
 
@@ -240,7 +242,7 @@ Faces are found automatically, in Review's face panel and on the **People** page
 - **Suggestions.** Once a few faces are named, the others are suggested ("likely", "maybe").
 - **Automatic tags.** A clear match ("likely" or better) is tagged automatically and marked "auto". This happens when a face is found and right after you name someone; their other photos that are not exported yet are searched in the background. Press Confirm, "Not this person" (remembered for that face), or pick another person. Settings > General, "Automatic face tags" changes the bar or turns this off.
 
-Only names you set or confirm are used to recognise faces. Automatic tags are written on export like the others. For harder cases there is an optional, more accurate model: see [Optional parts](#model-runner-insightface).
+Only names you set or confirm are used to recognise faces. Automatic tags are written on export like the others. For harder cases there is a more accurate model to switch on: see [Face recognition (InsightFace)](#face-recognition-insightface).
 
 ### 6. Ready and gallery
 
@@ -281,26 +283,29 @@ People, named face samples and duplicate hashes always stay. Unnamed faces go wi
 
 ## Optional parts
 
-### Model runner (InsightFace)
+### Face recognition (InsightFace)
 
-The built-in face recognition (SFace) ships in the image. For harder cases there is InsightFace buffalo_l in a separate model runner container. **Its weights have a non-commercial licence**, so they are never shipped. The runner downloads them only after you read the licence (shown in Settings > General, Models) and set `IMMASCAN_ACCEPT_LICENCE` to `true`. Add to `compose.override.yaml`:
+The built-in face recognition (SFace) ships in the image. For harder cases (old, small or blurred faces) the compose file also runs InsightFace in a separate container, `model-insightface`. **Its weights have a non-commercial licence**, so no image contains them: the runner starts empty and idle, and downloads them only after you accept that licence.
 
-```yaml
-services:
-  model-insightface:
-    image: ghcr.io/birkanozer/immascan-model:${IMMASCAN_TAG:-latest}
-    restart: unless-stopped
-    # "true" means you accept InsightFace's non-commercial licence; only then are the weights downloaded
-    environment: {IMMASCAN_MODEL: insightface-buffalo_l, IMMASCAN_ACCEPT_LICENCE: ""}
-    volumes: ["./models/insightface:/models"]
-    user: "1000:1000"
-    read_only: true
-    tmpfs: ["/tmp"]
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-```
+1. Open **Settings > General, Models**. The runner is already listed (the app finds it at `http://model-insightface:8471` by itself), with status "Not downloaded".
+2. Read the licence text shown there (InsightFace's own words, with a link to their source) and press **Accept and download**. The runner records your acceptance in its volume, then downloads the weights, pinned by address, size and sha256; a file that does not match is deleted and the status says so.
+3. The status shows the download with a progress bar, then "Ready". Select **Use for recognition**: every stored face crop is re-embedded with InsightFace in the background. Names, samples and the SFace data stay, so you can switch back at any time.
 
-Run `docker compose up -d`. Then, in Settings > General, Models, set "Runner URL" to `http://model-insightface:8471` (the service name resolves on the compose network; a runner elsewhere on your LAN is `http://<host-ip>:8471`) and switch the active model. Every face embedding keeps its model id and every face sample keeps its crop, so switching models does not lose your tagging.
+| Pack | Network | Download | Default on |
+|---|---|---|---|
+| buffalo_l | ArcFace ResNet-50 (w600k_r50) | 174 MB | amd64 |
+| buffalo_s | MobileFaceNet (w600k_mbf) | 14 MB | arm64 (Raspberry Pi) |
+
+- **Pack.** The **Pack** menu next to the runner switches between buffalo_l and buffalo_s (same licence, no second acceptance). The runner downloads the other pack, keeps one pack's weights at a time, and if the runner was in use every crop is re-embedded once the new pack is ready; vectors of the previous pack stay in the database. `IMMASCAN_MODEL` on the service sets the pack when none was chosen in Settings.
+- **Status.** Not downloaded (licence not accepted), Downloading (with progress), Ready, or Error with the reason and **Download again**.
+- **Remove weights** deletes the weights and your recorded acceptance from the runner's volume (it is refused while the model is in use). Face samples, names and recognition data stay; to use it again, accept and download once more. With `IMMASCAN_ACCEPT_LICENCE=true` the runner accepts again at its next start.
+- **Off.** `IMMASCAN_FACE_RUNNER=0` in `.env`, then `docker compose up -d`. Idle and without weights it needs little memory (see Platform support), so it is on by default.
+- **Isolation.** No host port is published; the container runs as uid 10001 with a read-only root file system, all capabilities dropped and no new privileges. The app recognises its own runner by a key the runner keeps in the `insightface` volume (the app and the worker read it, read-only); it sends face crops only to a runner that proves it holds that key, and the key itself never crosses the network.
+- **Elsewhere on your LAN.** A runner on another host can be added by address (`http://<host-ip>:8471`); accept its licence there with `IMMASCAN_ACCEPT_LICENCE=true` (the app signs changes only for its own runner).
+
+#### Upgrading from the old runner block
+
+Before v1.9.0 this section had you add a `model-insightface` block to `compose.override.yaml`. Remove that whole block and run `docker compose up -d`: the service is in the compose file now. If the block stays, its `./models/insightface` folder replaces the runner's volume, the app has no key for the runner, and Settings > Models (and any face job) reports `runner_key_missing`; faces keep their boxes but get no InsightFace data until the block is gone. Your downloaded weights in `./models/insightface` are not reused: accept the licence once more in Settings > Models and the runner downloads them into its volume (you can delete the old folder afterwards). On arm64 (Raspberry Pi) the runner now starts with buffalo_s unless you choose a pack (or set `IMMASCAN_MODEL: insightface-buffalo_l` on the service to keep buffalo_l). The app follows such a change by itself, at its start or with the next face batch: it switches to the new pack and re-embeds every face crop once the pack is downloaded; no face is embedded under the old pack's name.
 
 ### Worker container
 
@@ -336,12 +341,13 @@ To go back to one container: run `docker compose rm -sf worker`, remove the two 
 | eSCL network scan, mDNS discovery | planned (host network) | planned (host network) | no | no |
 | USB scan (free SANE backends) | yes (`/dev/bus/usb`) | yes | no | no |
 | Epson Scan 2 driver, from Epson's files (Settings > Scanner drivers) | yes (USB, Wi-Fi) | pending (built from Epson's source, USB only) | no | no |
-| Optional model runners | yes | yes (RAM permitting) | yes | yes |
+| Face recognition runner (InsightFace, on by default) | yes (buffalo_l) | yes (buffalo_s; measured under qemu only) | yes | yes |
 
 - **Images.** Both images (amd64 and arm64) pass `scripts/smoke.py` (import, split, ready, folder export). The arm64 run was under qemu on an amd64 host, not on a Pi.
 - **eSCL.** Verified on an Epson L3350: network scanning works up to 1200 dpi, as JPEG.
 - **Epson L3350 over USB.** The free SANE backends do not support it (USB id 04b8:1407); Epson Scan 2 does. Verified with 6.7.94.0 on amd64: a 600 dpi full-bed scan gives an uncompressed 8-bit TIFF (5100 × 7020) in about 100 s over USB and 110 s over Wi-Fi.
 - **Epson Scan 2 on arm64.** The driver builds from Epson's source in the `drivers` container (34 min under qemu) and lists the L3350 over USB. A scan under qemu crashed inside the emulated USB transfer, so arm64 scanning still needs a check on a real Pi.
+- **Face recognition runner.** The `immascan-model` image is about 480 MB on amd64 and 490 MB on arm64 (Python, onnxruntime, NumPy, Pillow; no weights). Idle without weights it uses about 50 MB of RAM on amd64 (measured with `docker stats`). On arm64 it was measured only under qemu on an amd64 host: about 110 MB, which includes the emulator's own overhead, so a Pi should need less; it starts with buffalo_s and waits for the licence there too. Loading and embedding with real weights on a Pi has not been measured yet.
 - **In the app.** Settings > Platform support shows the same matrix, plus what your install detects.
 
 ## Privacy and security
@@ -491,6 +497,6 @@ ImmaScan is source-available under the [PolyForm Noncommercial License 1.0.0](LI
 | MI-GAN | filling larger dust and scratch defects | MIT (weights); trained on Places2, whose terms are research-oriented | in the image (fetched at build, sha256-pinned) |
 | DINOv2 ViT-S/14 with registers (8-bit ONNX) | near-duplicate detection | Apache-2.0 | in the image (fetched at build, sha256-pinned) |
 | orientation-v1 (our own) | orientation of photos without clear faces | PolyForm Noncommercial 1.0.0; start weights BSD-3-Clause (torchvision); trained on CC BY 2.0 Open Images photos, each author credited in the `images.csv.gz` asset of the [`orientation-v1` release](https://github.com/birkanozer/immascan/releases/tag/orientation-v1) | fetched at build from that release ([model card](models/orientation/MODEL_CARD.md)) |
-| InsightFace buffalo_l | optional, more accurate recognition | non-commercial | optional model runner only: you read the licence and the runner downloads the weights |
+| InsightFace buffalo_l, buffalo_s | more accurate recognition | non-commercial | never in an image: the face recognition runner downloads them into its volume after you accept the licence in Settings |
 
-Licence texts ship next to the weights in the image. No model weights are downloaded at run time unless you start the optional runner. Exiftool and SANE (`scanimage`) are used as separate programs, never linked.
+Licence texts ship next to the weights in the image. No model weights are downloaded at run time unless you accept InsightFace's licence for the face recognition runner. Exiftool and SANE (`scanimage`) are used as separate programs, never linked.

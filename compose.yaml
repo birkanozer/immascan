@@ -9,6 +9,7 @@ services:
       - ./data:/data
       - ./export:/export  # where "Folder" export targets write
       - drivers:/drivers:ro  # Epson Scan 2 as the `drivers` service prepared it
+      - insightface:/model-runner:ro  # only the face runner's key is read (to recognise that runner)
     environment:
       IMMASCAN_LOG_LEVEL: info  # debug | info | warning | error
       # IMMASCAN_PORT: "8470"  # also change the right side of `ports`
@@ -48,18 +49,29 @@ services:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
 
-  # Optional model runner (non-commercial weights are downloaded by the user, never shipped):
-  # model-insightface:
-  #   image: immascan-model:dev
-  #   restart: unless-stopped
-  #   # non-commercial weights: read the licence in Settings > Models (or GET /info) first, then set
-  #   # IMMASCAN_ACCEPT_LICENCE to "true". Add http://model-insightface:8471 under Settings > Models.
-  #   environment: {IMMASCAN_MODEL: insightface-buffalo_l, IMMASCAN_ACCEPT_LICENCE: "false"}
-  #   volumes: ["./models/insightface:/models"]
-  #   read_only: true
-  #   tmpfs: ["/tmp"]
-  #   cap_drop: [ALL]
-  #   security_opt: ["no-new-privileges:true"]
+  # Face recognition runner (InsightFace), on by default and idle (no weights) until you accept
+  # InsightFace's non-commercial licence in Settings > Models; it then downloads the weights into
+  # the `insightface` volume (never shipped in an image). No host port: only the app reaches it,
+  # and only the app can read the key in its volume. Turn it off: IMMASCAN_FACE_RUNNER=0 in .env.
+  # IMMASCAN_ACCEPT_LICENCE=true (in .env) accepts the licence without the UI.
+  model-insightface:
+    image: immascan-model:dev
+    build: {context: ., dockerfile: docker/Dockerfile.model-runner}
+    restart: unless-stopped
+    scale: ${IMMASCAN_FACE_RUNNER:-1}
+    environment:
+      # pack: buffalo_s on arm64 (Raspberry Pi), buffalo_l elsewhere; switch it in Settings > Models
+      # IMMASCAN_MODEL: insightface-buffalo_l
+      IMMASCAN_ACCEPT_LICENCE: "${IMMASCAN_ACCEPT_LICENCE:-}"
+    volumes: ["insightface:/models"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
 
 volumes:
   drivers:  # the prepared scanner driver; holds Epson files: never copy or share it
+  insightface:  # InsightFace weights (non-commercial licence), the acceptance record and the runner key
