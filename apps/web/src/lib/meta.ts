@@ -13,8 +13,16 @@ export type PhotoMeta = {
   date_from_album: boolean; // the value came from the album's bulk date (or place)
   place_from_album: boolean;
 };
-/** Fields left out are unchanged; `place: null` clears the place. */
-export type MetaPatch = {date?: PhotoDate; place?: PhotoPlace | null; description?: string};
+export type MetaField = 'date' | 'place' | 'description';
+/** Fields left out are unchanged; `place: null` clears the place; `*_from_album: true` clears the
+ *  photo's own value and re-inherits that field from its album. */
+export type MetaPatch = {
+  date?: PhotoDate | null;
+  place?: PhotoPlace | null;
+  description?: string;
+  date_from_album?: true;
+  place_from_album?: true;
+};
 
 /** Apply `patch` to one photo (`PATCH /photos/{id}`) or several (`PATCH /photos`). */
 export async function patchPhotosMeta(ids: string[], patch: MetaPatch): Promise<PhotoMeta[]> {

@@ -15,7 +15,7 @@ from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db
 from immascan_api.models import Photo
-from immascan_api.photo_meta import BatchIn, MetaIn, MetaOut
+from immascan_api.photo_meta import BatchIn, MetaOut, PhotoMetaIn
 
 router = APIRouter(prefix="/api/photos", tags=["photos"], dependencies=[Depends(require_session)])
 Status = Literal["processing", "review", "ready", "exported"]
@@ -104,7 +104,7 @@ def get_photo(photo_id: str, db: Db) -> PhotoOut:
     return out(_get(db, photo_id))
 
 
-class PhotoPatch(MetaIn):
+class PhotoPatch(PhotoMetaIn):
     """Rotation plus the metadata fields; any other field is a 422."""
 
     rotation: Literal[0, 90, 180, 270] | None = None
@@ -137,7 +137,7 @@ def patch_photo(photo_id: str, body: PhotoPatch, db: Db) -> PhotoOut:
         restore.enqueue_render(db, photo)
     if turned:
         faces.turn_boxes(db, photo.id, turned)
-    photo_meta.apply(photo, body)
+    photo_meta.apply_photo(db, photo, body)
     photo.status = body.status or photo.status
     db.commit()
     return out(photo)
@@ -171,7 +171,7 @@ def patch_photos(body: PhotosPatch, db: Db) -> list[PhotoOut]:
     for p in photos:
         _check_status(p, body.status)
     for p in photos:
-        photo_meta.apply(p, body)
+        photo_meta.apply_photo(db, p, body)
         p.status = body.status or p.status
     db.commit()
     return [out(p) for p in photos]

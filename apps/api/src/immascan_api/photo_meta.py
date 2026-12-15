@@ -4,7 +4,7 @@ not know, so a client never believes an ignored change was saved."""
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.exceptions import HTTPException
 
 from immascan_api import dates
@@ -45,7 +45,23 @@ class MetaIn(BaseModel):
     description: str | None = Field(None, max_length=10_000)  # "" clears
 
 
-class BatchIn(MetaIn):
+class PhotoMetaIn(MetaIn):
+    """Photo metadata patch: `*_from_album: true` clears the photo's own value and re-inherits
+    that field from its album (used by Undo when the photo had no own value before)."""
+
+    date_from_album: Literal[True] | None = None
+    place_from_album: Literal[True] | None = None
+
+    @model_validator(mode="after")
+    def _check_inherit(self) -> PhotoMetaIn:
+        if self.date_from_album and self.date is not None:
+            raise ValueError("date_from_album cannot be combined with a date value")
+        if self.place_from_album and self.place is not None:
+            raise ValueError("place_from_album cannot be combined with a place value")
+        return self
+
+
+class BatchIn(PhotoMetaIn):
     ids: list[str] = Field(min_length=1, max_length=500)
 
 
@@ -126,23 +142,42 @@ def apply(p: Photo | Album, body: MetaIn) -> None:
         p.description = body.description or None
 
 
+def _fill_date(p: Photo, album: Album | None) -> None:
+    date = date_of(album) if album else None
+    if date and date.kind != "none":
+        set_date(p, date)
+        p.date_from_album = True
+    else:
+        set_date(p, NO_DATE)
+        p.date_from_album = False
+
+
+def _fill_place(p: Photo, album: Album | None) -> None:
+    place = place_of(album) if album else None
+    if place:
+        set_place(p, place)
+        p.place_from_album = True
+    else:
+        set_place(p, None)
+        p.place_from_album = False
+
+
+def apply_photo(db: Db, p: Photo, body: PhotoMetaIn) -> None:
+    """Apply `body` to `p`, re-inheriting from `p`'s album for any `*_from_album: true` field."""
+    apply(p, body)
+    if body.date_from_album or body.place_from_album:
+        album = db.get(Album, p.album_id) if p.album_id else None
+        if body.date_from_album:
+            _fill_date(p, album)
+        if body.place_from_album:
+            _fill_place(p, album)
+
+
 def album_fill(p: Photo, album: Album | None) -> None:
     """Give the photo `album`'s bulk date and place (None: Default, which has none). Per field:
     a value that came from an album, or an empty field, takes the album's value; a value from
     an album the new one does not replace is cleared; a value entered on the photo stays."""
-    date = date_of(album) if album else None
     if p.date_from_album or p.date_kind in (None, "none"):  # None: a new row, not flushed
-        if date and date.kind != "none":
-            set_date(p, date)
-            p.date_from_album = True
-        elif p.date_from_album:
-            set_date(p, NO_DATE)
-            p.date_from_album = False
-    place = place_of(album) if album else None
+        _fill_date(p, album)
     if p.place_from_album or place_of(p) is None:
-        if place:
-            set_place(p, place)
-            p.place_from_album = True
-        elif p.place_from_album:
-            set_place(p, None)
-            p.place_from_album = False
+        _fill_place(p, album)

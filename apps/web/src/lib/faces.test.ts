@@ -1,4 +1,5 @@
 import {describe, expect, test} from 'bun:test';
+import {ApiError} from './api';
 import {
   type Box,
   boxBetween,
@@ -6,6 +7,7 @@ import {
   faceSessionKey,
   fit,
   hasExternalBoxChange,
+  isMissingFaceError,
   MIN,
   move,
   percent,
@@ -219,5 +221,48 @@ describe('face undo edge cases', () => {
     expect(queue.pendingTimerId()).toBeNull();
     expect(await queue.flush()).toBe(true);
     expect(sent).toEqual([]);
+  });
+
+  test('isMissingFaceError matches HTTP 404 ApiError only (M2)', () => {
+    expect(isMissingFaceError(new ApiError(404, 'face_not_found'))).toBe(true);
+    expect(isMissingFaceError(new ApiError(500, 'server'))).toBe(false);
+    expect(isMissingFaceError(new ApiError(0, 'network'))).toBe(false);
+    expect(isMissingFaceError(new Error('404'))).toBe(false);
+  });
+
+  test('cancel neutralizes an in-flight failed save so later flush is not blocked (M2)', async () => {
+    let finish!: (ok: boolean) => void;
+    let attempts = 0;
+    const queue = createFaceBoxQueue(600, () => {
+      attempts += 1;
+      return new Promise<boolean>((r) => {
+        finish = r;
+      });
+    });
+    const p = queue.enqueue('f1');
+    // Face is removed or redetected while the box PATCH is already in flight
+    queue.cancel('f1');
+    finish(false);
+    await p;
+    expect(await queue.flush()).toBe(true);
+    expect(attempts).toBe(1);
+  });
+
+  test('persistent face save failure retries once on flush then settles so navigation is not blocked forever (M2)', async () => {
+    let attempts = 0;
+    const queue = createFaceBoxQueue(600, async () => {
+      attempts += 1;
+      return false;
+    });
+    expect(await queue.enqueue('f1')).toBe(false);
+    expect(attempts).toBe(1);
+
+    // First leave retries once, reports false, and settles the lane
+    expect(await queue.flush()).toBe(false);
+    expect(attempts).toBe(2);
+
+    // Subsequent leave is no longer blocked forever
+    expect(await queue.flush()).toBe(true);
+    expect(attempts).toBe(2);
   });
 });

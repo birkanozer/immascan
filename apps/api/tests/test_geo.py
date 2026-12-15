@@ -48,7 +48,6 @@ def row(
         "",
         "",
         "",
-        "",
     ]
     cols += [str(pop), "", "", "Europe/Istanbul", "2020-01-01"]
     return "\t".join(cols)
@@ -380,6 +379,39 @@ def test_nearest_local_within_radius(dump: Path, app_client: TestClient) -> None
     assert gone.json() == {"item": None, "source": None, "offer_pack": None}
 
 
+def test_nearest_prefers_populated_place_over_closer_feature_and_falls_back(
+    dump: Path, app_client: TestClient
+) -> None:
+    # Case 1: unpopulated terrain/water feature at ~1 km vs populated villages at ~3 km and ~6 km.
+    # Within the radius, the closest row with population > 0 wins over closer population=0 rows.
+    rows = [
+        row(
+            101, "Değirmen Deresi", "Degirmen Deresi", "", "H", "TR", "16", 0, lat=40.189, lon=29.06
+        ),
+        row(102, "Küçük Köy", "Kucuk Koy", "", "P", "TR", "16", 400, lat=40.207, lon=29.06),
+        row(103, "Büyük Şehir", "Buyuk Sehir", "", "P", "TR", "16", 500_000, lat=40.234, lon=29.06),
+        # Case 2 region (~100 km away): only population=0 features within 25 km, plus a city outside
+        row(201, "Gölcük", "Golcuk", "", "H", "TR", "16", 0, lat=41.009, lon=30.0),
+        row(202, "Büyük Tepe", "Buyuk Tepe", "", "T", "TR", "16", 0, lat=41.036, lon=30.0),
+        row(203, "Uzak Şehir", "Uzak Sehir", "", "P", "TR", "16", 200_000, lat=41.36, lon=30.0),
+    ]
+    with zipfile.ZipFile(dump / "TR.zip", "w") as z:
+        z.writestr("TR.txt", "\n".join(rows) + "\n")
+    install(app_client)
+
+    # Case 1: closest populated place (~3 km) beats closer creek (~1 km) and farther city (~6 km)
+    r1 = app_client.get("/api/places/nearest", params={"lat": 40.18, "lon": 29.06})
+    assert r1.status_code == 200
+    assert r1.json()["source"] == "local"
+    assert r1.json()["item"]["name"] == "Küçük Köy, Bursa, Turkey"
+
+    # Case 2: when no populated row exists within 25 km, falls back to the closest row of any kind
+    r2 = app_client.get("/api/places/nearest", params={"lat": 41.0, "lon": 30.0})
+    assert r2.status_code == 200
+    assert r2.json()["source"] == "local"
+    assert r2.json()["item"]["name"] == "Gölcük, Bursa, Turkey"
+
+
 def test_nearest_no_pack_offline_makes_no_network_call(
     app_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -689,3 +721,34 @@ def test_cancel_after_pack_commit_returns_409_and_keeps_job_done(
     assert (body["status"], body["progress"], body["error"]) == ("done", 1.0, None)
     assert [p["id"] for p in app_client.get("/api/geo/packs").json()["installed"]] == ["TR"]
     assert (data_dir / "geo" / "TR.zip").exists()
+
+
+def test_reimport_swaps_rows_by_pack(
+    dump: Path, app_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Another pack deleted mid-import must not disturb the swap; staging rows never outlive it.
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    install(app_client)
+    with engine.begin() as c:
+        c.exec_driver_sql(
+            "INSERT INTO geo_names(name, ascii, alt_names, admin1, country, lat, lon, population,"
+            " geonameid, pack) VALUES ('X', 'X', '', '', 'XX', 0, 0, 0, 1, 'XX')"
+        )
+    monkeypatch.setattr(geo, "BATCH", 2)
+    monkeypatch.setattr(jobs, "REPORT_SECONDS", 0.0)
+    real_report = jobs.report
+
+    def drop_other(payload: dict[str, object], fraction: float) -> bool:
+        with engine.begin() as c:
+            c.exec_driver_sql("DELETE FROM geo_names WHERE pack = 'XX'")
+        return real_report(payload, fraction)
+
+    monkeypatch.setattr(jobs, "report", drop_other)
+    job_id = add_job(
+        app_client, kind="geo_pack", payload={"pack": "TR"}, status="running", owner="api:1"
+    )
+    geo.import_pack({"pack": "TR", "_job": [job_id, "api:1"]})
+    with engine.connect() as c:
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_names WHERE pack = 'TR'").scalar() == 5
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_names WHERE pack = '~TR'").scalar() == 0
+    assert names(app_client, "bursa")[0] == "Bursa, Turkey"

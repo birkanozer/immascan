@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.12.1] - 2026-12-15
+
+### Fixed
+
+- Scan: when the scanner refuses to start (Epson Scan 2 says "Document feeder out of documents", also on the flatbed while a paper or ink warning waits on the panel), the job fails with `scanner_not_ready` and the Scan page says to check the scanner's panel, instead of the generic scan error. It does not move on to another way of the scanner.
+- Places packs: a pack import swaps its rows by a staging pack id instead of FTS5 row ids, so a failed import can never remove another pack's rows.
+- Review editor (m16 whole-branch review): the autosave queue refreshes its starting values when the photo's data reloads; a failed write settles instead of staying pending, and a face box whose face is gone drops its draft; Enter in the place search acts on the text as typed now, not on a stale result list; the page's arrow keys leave the map and text fields alone; the nearest-place map click prefers a populated place within 25 km; Undo of a batch place or date restores the album's inherited value where the photo had it.
+
 ## [v1.12.0] - 2026-12-15
 
 ### Added

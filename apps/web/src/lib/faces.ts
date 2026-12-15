@@ -1,3 +1,5 @@
+import {ApiError} from './api';
+
 // Face boxes are normalised (0..1) on the oriented photo, like the API stores them.
 export type Box = {x: number; y: number; w: number; h: number};
 export type Stage = 'childhood' | 'youth' | 'adulthood' | 'unknown';
@@ -78,6 +80,9 @@ export function hasExternalBoxChange(
   return false;
 }
 
+/** True when a face box save got a 404 because the face (or photo) no longer exists. */
+export const isMissingFaceError = (err: unknown): boolean => err instanceof ApiError && err.status === 404;
+
 export type FaceBoxQueue = {
   /** Schedule a debounced save for `id` after `delayMs` (used for arrow-key nudges). */
   schedule: (id: string) => void;
@@ -102,6 +107,8 @@ export function createFaceBoxQueue(
     running: Promise<boolean> | null;
     dirty: boolean;
     failed: boolean;
+    settleOnFailure: boolean;
+    generation: number;
     spanOk: boolean;
     drainResolve: ((ok: boolean) => void) | null;
     drainPromise: Promise<boolean> | null;
@@ -113,15 +120,27 @@ export function createFaceBoxQueue(
   const getLane = (id: string): Lane => {
     let lane = lanes.get(id);
     if (!lane) {
-      lane = {running: null, dirty: false, failed: false, spanOk: true, drainResolve: null, drainPromise: null};
+      lane = {
+        running: null,
+        dirty: false,
+        failed: false,
+        settleOnFailure: false,
+        generation: 0,
+        spanOk: true,
+        drainResolve: null,
+        drainPromise: null,
+      };
       lanes.set(id, lane);
     }
     return lane;
   };
 
   function runLane(id: string, lane: Lane): void {
+    const gen = lane.generation;
+    const settle = lane.settleOnFailure;
     lane.dirty = false;
     lane.failed = false;
+    lane.settleOnFailure = false;
     let raw: Promise<boolean>;
     try {
       raw = send(id);
@@ -131,9 +150,10 @@ export function createFaceBoxQueue(
     const p = raw
       .catch(() => false)
       .then((ok) => {
-        if (!ok) {
+        const cancelled = lane.generation !== gen;
+        if (!cancelled && !ok) {
           lane.spanOk = false;
-          lane.failed = true;
+          if (!settle) lane.failed = true;
         }
         if (lane.running === p) lane.running = null;
         if (lane.dirty) {
@@ -147,18 +167,19 @@ export function createFaceBoxQueue(
           if (!lane.failed) lanes.delete(id);
           r?.(finalOk);
         }
-        return ok;
+        return cancelled ? true : ok;
       });
     lane.running = p;
   }
 
-  function enqueue(id: string): Promise<boolean> {
+  function enqueueInternal(id: string, settleOnFailure: boolean): Promise<boolean> {
     if (timerId === id) {
       clearTimeout(timer);
       timer = undefined;
       timerId = null;
     }
     const lane = getLane(id);
+    lane.settleOnFailure = settleOnFailure;
     if (!lane.drainPromise) {
       lane.spanOk = true;
       lane.drainPromise = new Promise<boolean>((r) => {
@@ -172,6 +193,8 @@ export function createFaceBoxQueue(
     }
     return lane.drainPromise;
   }
+
+  const enqueue = (id: string): Promise<boolean> => enqueueInternal(id, false);
 
   return {
     schedule(id) {
@@ -189,9 +212,12 @@ export function createFaceBoxQueue(
         clearTimeout(timer);
         timer = undefined;
         timerId = null;
-        for (const lane of lanes.values()) {
+        for (const [laneId, lane] of [...lanes.entries()]) {
+          lane.generation += 1;
           lane.dirty = false;
           lane.failed = false;
+          lane.settleOnFailure = false;
+          if (!lane.running) lanes.delete(laneId);
         }
         return;
       }
@@ -202,8 +228,10 @@ export function createFaceBoxQueue(
       }
       const lane = lanes.get(id);
       if (lane) {
+        lane.generation += 1;
         lane.dirty = false;
         lane.failed = false;
+        lane.settleOnFailure = false;
         if (!lane.running) lanes.delete(id);
       }
     },
@@ -219,7 +247,7 @@ export function createFaceBoxQueue(
       }
       for (const [id, lane] of [...lanes.entries()]) {
         if (lane.failed && !lane.running) {
-          void enqueue(id);
+          void enqueueInternal(id, true);
         }
       }
       while (true) {

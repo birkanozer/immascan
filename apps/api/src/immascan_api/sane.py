@@ -24,6 +24,9 @@ USBDEVFS_RESET = 0x5514
 # shortcut: Epson Scan 2's USB stall, as the native tool and SANE's I/O status word it; the exact
 # SANE text of a real stall was not captured, widen this if one slips through
 STALL = (b"Unable to send data", b"Error during device I/O")
+# The device refused to start: Epson Scan 2 says this for any empty first page, also on the
+# flatbed when a paper or ink warning waits on its panel. Not a reason to try another way.
+NOT_READY = (b"Document feeder out of documents",)
 
 
 class Stall(JobError):
@@ -283,6 +286,8 @@ def _scan(
         if r.returncode != 0 or tmp.stat().st_size == 0:
             if b"open of device" in r.stderr:
                 raise _open_error(device, r.stderr)
+            if any(s in r.stderr for s in NOT_READY):
+                raise JobError("scanner_not_ready")
             raise (Stall if any(s in r.stderr for s in STALL) else JobError)("scan_failed")
         tmp.replace(path)
     finally:

@@ -8,6 +8,7 @@ import {errorCode, errorKey} from '@/lib/errors';
 import {
   type Candidate,
   fetchNearestPlace,
+  geocodeQuery,
   type Job,
   useApi,
   useFavourites,
@@ -18,6 +19,7 @@ import {
 import {useTileConfig} from '@/lib/maps';
 import type {PhotoPlace} from '@/lib/meta';
 import {mapPlaceName} from '@/lib/place-name';
+import {placeEnterAction} from '@/lib/place-search';
 import {parseCoordPair, runStarSave} from '@/lib/undo-meta';
 import {type MapMarker, MapView} from './map-view';
 
@@ -94,6 +96,7 @@ export function PlacePicker({
   const lookupRef = useRef<Promise<void> | null>(null);
   const starRef = useRef<Promise<boolean> | null>(null);
   const placeSeq = useRef(0);
+  const enterSeq = useRef(0);
   const valueRef = useRef(value);
   const targetIdsRef = useRef(targetIds);
 
@@ -121,6 +124,7 @@ export function PlacePicker({
   useEffect(() => {
     coordDraftRef.current = null;
     placeSeq.current += 1;
+    enterSeq.current += 1;
   }, [selectionKey]);
 
   // Undo clears any stale coordinate draft/error
@@ -133,6 +137,7 @@ export function PlacePicker({
   useEffect(() => {
     coordDraftRef.current = null;
     placeSeq.current += 1;
+    enterSeq.current += 1;
   }, [undoResetSeq]);
 
   useEffect(() => {
@@ -236,6 +241,7 @@ export function PlacePicker({
 
   function pickCandidate(c: IndexedCandidate) {
     bumpPlaceSeq();
+    enterSeq.current += 1;
     setOrigin({source: c.source, source_ref: c.source_ref});
     setNearestFromNominatim(c.source === 'nominatim');
     setOfferPack(null);
@@ -350,6 +356,7 @@ export function PlacePicker({
   const searchOnline = () => {
     const trimmed = typed.trim();
     if (trimmed.length < 2) return;
+    enterSeq.current += 1;
     setQ(trimmed);
     setOnlineFor(trimmed);
     setActiveIndex(-1);
@@ -453,6 +460,7 @@ export function PlacePicker({
           placeholder={t('placePlaceholder')}
           disabled={disabled}
           onChange={(e) => {
+            enterSeq.current += 1;
             setTyped(e.target.value);
             setActiveIndex(-1);
           }}
@@ -469,17 +477,38 @@ export function PlacePicker({
               setActiveIndex((prev) => (prev <= 0 ? results.length - 1 : prev - 1));
             } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
               e.preventDefault();
-              if (safeActive >= 0 && results[safeActive]) {
-                pickCandidate(results[safeActive]);
-              } else if (results.length > 0 && q.length >= 2) {
-                pickCandidate(results[0]);
-              } else if (results.length === 0 && nominatim && typed.trim().length >= 2) {
+              const action = placeEnterAction({
+                typed,
+                query: q,
+                activeIndex: safeActive,
+                resultCount: results.length,
+                resultsReady: q.length >= 2 && found.isSuccess,
+                nominatim,
+                onlineFor,
+              });
+              if (action.kind === 'pick' && results[action.index]) {
+                pickCandidate(results[action.index]);
+              } else if (action.kind === 'flush') {
+                setQ(action.query);
+                setActiveIndex(-1);
+                const seq = ++enterSeq.current;
+                if (action.query.length >= 2) {
+                  void qc
+                    .fetchQuery(geocodeQuery(action.query, onlineFor === action.query))
+                    .then((data) => {
+                      if (seq !== enterSeq.current || data.items.length === 0) return;
+                      pickCandidate({...data.items[0], key: candidateKey(data.items[0], 0)});
+                    })
+                    .catch(() => {});
+                }
+              } else if (action.kind === 'searchOnline') {
                 searchOnline();
               }
             } else if (e.key === 'Escape') {
               if (safeActive >= 0 || typed) {
                 e.preventDefault();
                 e.stopPropagation();
+                enterSeq.current += 1;
                 setActiveIndex(-1);
                 setTyped('');
                 setQ('');

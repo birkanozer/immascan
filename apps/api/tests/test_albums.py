@@ -255,3 +255,70 @@ def test_back_to_edit_keeps_metadata_and_exported_stays(app_client: TestClient) 
     )  # fmt: skip
     r = app_client.patch(f"/api/photos/{exported}", json={"status": "review"})
     assert (r.status_code, r.json()["detail"]) == (409, "photo_exported")
+
+
+def test_undo_restores_album_inherited_date_and_place(app_client: TestClient) -> None:
+    """L1: reverting a photo field with `*_from_album: true` clears the photo's own value and
+    re-inherits from its album, so subsequent album edits and moves keep updating it."""
+    [p1, p2] = add_photos(app_client, 2)
+    a1 = album(app_client, name="First", date=YEAR, place=BURSA)
+    a2 = album(app_client, name="Second", date=SUMMER, place=IZMIR)
+    app_client.post(f"/api/albums/{a1['id']}/photos", json={"ids": [p1, p2]})
+    assert photo(app_client, p1)["date_from_album"] is True
+    assert photo(app_client, p1)["place_from_album"] is True
+
+    # User overwrites both fields on p1 -> they become photo-own values
+    app_client.patch(f"/api/photos/{p1}", json={"date": SUMMER, "place": IZMIR})
+    after_edit = photo(app_client, p1)
+    assert (after_edit["date"]["text"], after_edit["date_from_album"]) == ("yaz 1975", False)
+    assert (after_edit["place"]["name"], after_edit["place_from_album"]) == ("Izmir", False)
+
+    # Undo restores inheritance on both fields (works for ready photos too)
+    set_status(app_client, p1, "ready")
+    r_date = app_client.patch(f"/api/photos/{p1}", json={"date": None, "date_from_album": True})
+    assert r_date.status_code == 200
+    assert (r_date.json()["date"]["text"], r_date.json()["date_from_album"]) == ("1980", True)
+    r_place = app_client.patch(f"/api/photos/{p1}", json={"place": None, "place_from_album": True})
+    assert r_place.status_code == 200
+    assert (r_place.json()["place"]["name"], r_place.json()["place_from_album"]) == ("Bursa", True)
+
+    # Later album bulk update and album move both follow the restored inherited fields
+    set_status(app_client, p1, "review")
+    app_client.patch(f"/api/albums/{a1['id']}", json={"date": {**YEAR, "text": "1981"}})
+    assert photo(app_client, p1)["date"]["text"] == "1981"
+    app_client.post(f"/api/albums/{a2['id']}/photos", json={"ids": [p1]})
+    moved = photo(app_client, p1)
+    assert (moved["date"]["text"], moved["date_from_album"]) == ("yaz 1975", True)
+    assert (moved["place"]["name"], moved["place_from_album"]) == ("Izmir", True)
+
+    # Photo in Default album (no bulk values): restoring inheritance clears cleanly
+    app_client.post("/api/albums/default/photos", json={"ids": [p2]})
+    app_client.patch(f"/api/photos/{p2}", json={"date": SUMMER, "place": IZMIR})
+    r_def = app_client.patch(
+        "/api/photos",
+        json={
+            "ids": [p2],
+            "date": None,
+            "date_from_album": True,
+            "place": None,
+            "place_from_album": True,
+        },
+    )
+    assert r_def.status_code == 200
+    p2_out = r_def.json()[0]
+    assert (p2_out["date"]["kind"], p2_out["date_from_album"]) == ("none", False)
+    assert (p2_out["place"], p2_out["place_from_album"]) == (None, False)
+
+    # Contradictory value + *_from_album: true is rejected with 422
+    assert (
+        app_client.patch(
+            f"/api/photos/{p1}", json={"date": YEAR, "date_from_album": True}
+        ).status_code
+        == 422
+    )
+    assert (
+        app_client.patch(
+            f"/api/photos/{p1}", json={"place": BURSA, "place_from_album": True}
+        ).status_code
+        == 422
+    )

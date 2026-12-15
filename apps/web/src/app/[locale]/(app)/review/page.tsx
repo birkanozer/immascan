@@ -15,6 +15,7 @@ import {Link} from '@/i18n/navigation';
 import {api, apiBytes} from '@/lib/api';
 import {lutKey, sameColour} from '@/lib/colour';
 import {errorCode, errorKey} from '@/lib/errors';
+import {isInsideMap, isTypingTarget, shouldIgnoreArrowNav} from '@/lib/keyboard';
 import type {PhotoMeta} from '@/lib/meta';
 import {isBatchSelection, nextPhotoAfterReady} from '@/lib/selection';
 
@@ -329,18 +330,13 @@ function Review() {
         else void toggleReady();
         return;
       }
-      if (e.target instanceof HTMLElement && e.target.matches('input:not([type=range]), textarea, select')) return;
+      if (e.defaultPrevented || isTypingTarget(e.target)) return;
       if (e.key === 'Escape' && (activeSelected.length > 0 || selectMode)) {
         handleFilmstripSelect([], true);
         return;
       }
-      if (batchMode) return;
-      if (
-        e.target instanceof HTMLElement &&
-        (e.target instanceof HTMLInputElement || e.target.getAttribute('role') === 'slider') &&
-        (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
-      )
-        return; // the slider owns them
+      if (batchMode || isInsideMap(e.target)) return;
+      if (shouldIgnoreArrowNav(e)) return;
       if (e.key === 'ArrowLeft') goToIndex(i - 1);
       else if (e.key === 'ArrowRight') goToIndex(i + 1);
       else if (e.key === '[' || e.key === ']') void rotate(e.key === ']' ? 90 : -90);

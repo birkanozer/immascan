@@ -17,12 +17,13 @@ type Props = {
   onDraw: () => void;
   onAdd: () => void;
   onRedetect: () => void;
+  onDelete: (id: string) => void;
   canUndo: boolean;
   onUndo: () => void;
   act: <T>(work: () => Promise<T>) => Promise<T | undefined>;
 };
 
-export function FacePanel({faces, people, selected, onSelect, label, error, draw, onDraw, onAdd, onRedetect, canUndo, onUndo, act}: Props) {
+export function FacePanel({faces, people, selected, onSelect, label, error, draw, onDraw, onAdd, onRedetect, onDelete, canUndo, onUndo, act}: Props) {
   const t = useTranslations('faces');
   const te = useTranslations();
   const face = faces.find((f) => f.id === selected);
@@ -187,7 +188,7 @@ export function FacePanel({faces, people, selected, onSelect, label, error, draw
           <button
             type="button"
             className="btn"
-            onClick={() => act(() => api(`/faces/${face.id}`, 'DELETE')).then(() => onSelect(null))}
+            onClick={() => onDelete(face.id)}
           >
             {t('delete')}
           </button>

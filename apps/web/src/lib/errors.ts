@@ -41,6 +41,7 @@ export const knownErrors = [
   'job_not_found',
   'scanner_unreachable',
   'scanner_busy',
+  'scanner_not_ready',
   'scanner_unsupported',
   'scanner_tls_untrusted',
   'invalid_scanner_url',

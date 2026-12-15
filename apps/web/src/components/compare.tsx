@@ -3,6 +3,7 @@ import {useTranslations} from 'next-intl';
 import {useEffect, useRef, useState} from 'react';
 import {LivePreview} from '@/components/live-preview';
 import {dividerAfterDrag, hitsHandle} from '@/lib/drag';
+import {shouldIgnoreGlobalKey} from '@/lib/keyboard';
 import type {Lut} from '@/lib/lut';
 import {FIT, keepInView, MAX_SCALE, NUDGE, panBy, STEP, toPhoto, type View, wheelFactor, zoomAt} from '@/lib/zoom';
 
@@ -22,7 +23,6 @@ type Gesture =
   | {kind: 'divider'; start: number; startX: number; width: number}
   | {kind: 'loupe'};
 
-const typing = (e: KeyboardEvent) => e.target instanceof HTMLElement && e.target.matches('input:not([type=range]), textarea, select');
 const round = (v: number) => Math.round(v * 500) / 500;
 
 /** Before/after view: drag the compare handle (or use the arrow keys on it); hold `\` or the button
@@ -90,7 +90,7 @@ export function Compare({
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (shouldIgnoreGlobalKey(e) || e.ctrlKey || e.metaKey || e.altKey) return;
       const a = keyActions.current;
       if (e.key === '\\') setHeld(true);
       else if (e.key === '+' || e.key === '=') a.zoom(STEP);

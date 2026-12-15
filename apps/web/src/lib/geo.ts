@@ -21,13 +21,19 @@ export type Job = {id: string; status: 'queued' | 'running' | 'done' | 'failed';
 export const fetchNearestPlace = (lat: number, lon: number, online: boolean): Promise<NearestPlace> =>
   api<NearestPlace>(`/places/nearest?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}${online ? '&online=true' : ''}`);
 
+/** Query options shared by `useGeocode` and imperative Enter-flush fetches so TanStack Query
+ *  deduplicates and caches them under the same key. */
+export const geocodeQuery = (q: string, online: boolean) => ({
+  queryKey: ['geocode', q, online] as const,
+  queryFn: () => api<{items: Candidate[]; failed: string[]}>(`/geocode?q=${encodeURIComponent(q)}${online ? '&online=true' : ''}`),
+  staleTime: 60_000,
+});
+
 /** `online` adds Nominatim; only ever set it for an explicit search, never while typing. */
 export const useGeocode = (q: string, online: boolean) =>
   useQuery({
-    queryKey: ['geocode', q, online],
-    queryFn: () => api<{items: Candidate[]; failed: string[]}>(`/geocode?q=${encodeURIComponent(q)}${online ? '&online=true' : ''}`),
+    ...geocodeQuery(q, online),
     enabled: q.length >= 2,
-    staleTime: 60_000,
   });
 
 export const useGeoConfig = () => useQuery({queryKey: ['geoconfig'], queryFn: () => api<{nominatim_url: string; nominatim_enabled: boolean}>('/geo/config')});

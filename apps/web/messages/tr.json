@@ -344,6 +344,7 @@
     "cancelled": "İptal edildi",
     "scanner_unreachable": "Tarayıcıya ulaşılamıyor. Açık olduğunu ve aynı ağda bulunduğunu kontrol edin.",
     "scanner_busy": "Tarayıcı meşgul. Bir dakika sonra yeniden deneyin.",
+    "scanner_not_ready": "Tarayıcı hazır değil. Panelinde bir uyarı (kağıt, mürekkep) olup olmadığına bakın, uyarıyı giderip yeniden deneyin.",
     "scanner_unsupported": "Bu tarayıcı desteklenmiyor.",
     "scanner_tls_untrusted": "Tarayıcının sertifikası doğrulanamıyor.",
     "invalid_scanner_url": "Bu, yerel ağınızda geçerli bir tarayıcı adresi değil.",

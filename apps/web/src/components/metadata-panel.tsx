@@ -5,7 +5,7 @@ import {parseDate, previewDate} from '@/lib/dates';
 import {errorCode, errorKey} from '@/lib/errors';
 import {type MetaPatch, patchPhotosMeta, type PhotoMeta, type PhotoPlace} from '@/lib/meta';
 import {revertPatches, snapshot} from '@/lib/undo-meta';
-import {createWriteQueue, type WriteQueue} from '@/lib/write-queue';
+import {createWriteQueue, syncServerSeeds, type WriteQueue} from '@/lib/write-queue';
 import {useBeforeLeave} from './editor-tabs';
 import {PlacePicker, type PlacePickerHandle} from './place-picker';
 
@@ -20,13 +20,21 @@ type UndoState = {
 
 const NOTICE_FADE_MS = 10_000;
 
+function photoSeedValues(p: PhotoMeta): Record<FieldName, unknown> {
+  return {
+    date: (p.date.text ?? p.date.from ?? '').trim(),
+    description: p.description ?? '',
+    place: p.place ?? null,
+  };
+}
+
 function createSeededQueue(photos: PhotoMeta[]): WriteQueue {
   const q = createWriteQueue();
   if (photos.length === 1) {
-    const p = photos[0];
-    q.seed('date', (p.date.text ?? p.date.from ?? '').trim());
-    q.seed('description', p.description ?? '');
-    q.seed('place', p.place ?? null);
+    const vals = photoSeedValues(photos[0]);
+    q.seed('date', vals.date);
+    q.seed('description', vals.description);
+    q.seed('place', vals.place);
   }
   return q;
 }
@@ -81,6 +89,8 @@ export function MetadataPanel({
   const dateDraftRef = useRef<Draft | null>(null);
   const descDraftRef = useRef<Draft | null>(null);
   const writeQueue = useRef<WriteQueue>(createWriteQueue());
+  const queueSelectionRef = useRef<string | null>(null);
+  const serverSeedsRef = useRef<{key: string; values: Record<FieldName, unknown>} | null>(null);
   const undoTokenRef = useRef(0);
   const queuedUndoTokenRef = useRef<number | null>(null);
   const fadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -114,15 +124,30 @@ export function MetadataPanel({
     setUndoPending(false);
   }
   useEffect(() => {
-    dateDraftRef.current = null;
-    descDraftRef.current = null;
-    queuedUndoTokenRef.current = null;
-    if (fadeTimerRef.current) {
-      clearTimeout(fadeTimerRef.current);
-      fadeTimerRef.current = null;
+    if (queueSelectionRef.current !== selectionKey) {
+      queueSelectionRef.current = selectionKey;
+      dateDraftRef.current = null;
+      descDraftRef.current = null;
+      queuedUndoTokenRef.current = null;
+      if (fadeTimerRef.current) {
+        clearTimeout(fadeTimerRef.current);
+        fadeTimerRef.current = null;
+      }
+      writeQueue.current = createSeededQueue(photos);
+      serverSeedsRef.current = photos.length === 1 ? {key: selectionKey, values: photoSeedValues(photos[0])} : null;
+      return;
     }
-    writeQueue.current = createSeededQueue(photosRef.current);
-  }, [selectionKey]);
+    if (photos.length === 1) {
+      const next = photoSeedValues(photos[0]);
+      const prev = serverSeedsRef.current;
+      if (prev && prev.key === selectionKey) {
+        syncServerSeeds(writeQueue.current, prev.values, next);
+      }
+      serverSeedsRef.current = {key: selectionKey, values: next};
+    } else {
+      serverSeedsRef.current = null;
+    }
+  }, [photos, selectionKey]);
 
   function announce(text: string) {
     if (!mountedRef.current) return;
@@ -265,6 +290,8 @@ export function MetadataPanel({
     queuedUndoTokenRef.current = token;
     setUndoPending(true);
     writeQueue.current.push([field], async () => {
+      queuedUndoTokenRef.current = token;
+      if (mountedRef.current && selectionKeyRef.current === forSelection) setUndoPending(true);
       clearError(field);
       try {
         const updated: PhotoMeta[] = [];
@@ -305,11 +332,13 @@ export function MetadataPanel({
   }
 
   useBeforeLeave(async () => {
+    const hadFailed = new Set(writeQueue.current.failedFields());
     const dateOk = offerDate(true);
     offerDescription();
     const placeOk = (await placeRef.current?.flush(dateOk)) ?? true;
+    const retryOk = await writeQueue.current.retryFailed((f) => hadFailed.has(f));
     await writeQueue.current.idle();
-    return dateOk && placeOk && !writeQueue.current.failed();
+    return dateOk && placeOk && retryOk && !writeQueue.current.failed();
   });
 
   const shownDate =

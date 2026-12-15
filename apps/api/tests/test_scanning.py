@@ -573,6 +573,24 @@ def test_only_the_epson_usb_stall_is_reset_and_retried_once(
     assert len(resets) == scans - 1
 
 
+def test_out_of_documents_is_scanner_not_ready_without_retry(
+    fake_scanimage: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An L3350 with a paper or ink warning on its panel answers this even on the flatbed."""
+    (fake_scanimage / "options.txt").write_text(EPSON_OPTIONS)
+    exe = fake_scanimage / "scanimage"
+    exe.write_text(
+        exe.read_text().replace(
+            f"*) cat {fake_scanimage}/scan.tif;;",
+            "*) echo 'scanimage: sane_start: Document feeder out of documents' >&2; exit 1;;",
+        )
+    )
+    monkeypatch.setattr(sane, "usb_reset", lambda d: pytest.fail("no reset"))
+    with pytest.raises(JobError, match="scanner_not_ready"):
+        sane.scan(EPSON, 600, "color", tmp_path / "out")
+    assert not list(tmp_path.glob("out*"))
+
+
 def test_usb_reset_finds_the_epson_device_by_product_id(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1545,7 +1563,7 @@ def test_empty_platen_does_not_fall_back(
     job = app_client.post(
         "/api/scans", json={"scanner_id": sid, "dpi": 300, "mode": "color"}
     ).json()
-    with pytest.raises(JobError, match="scan_failed"):
+    with pytest.raises(JobError, match="scanner_not_ready"):
         _run_scan_job(app_client, job["id"])
     assert dev.calls == []  # eSCL fallback was never contacted
     assert app_client.get("/api/scans").json()["items"] == []

@@ -1,14 +1,19 @@
-import type {MetaPatch, PhotoMeta, PhotoPlace} from './meta';
+import type {MetaField, MetaPatch, PhotoMeta, PhotoPlace} from './meta';
 
 /** Capture each photo's current value of `field` before a single or batch write, so Undo can
- *  restore every photo to its own previous value. */
-export function snapshot(photos: PhotoMeta[], field: keyof MetaPatch): Record<string, MetaPatch> {
+ *  restore every photo to its own previous value (or re-inherit from its album when it had
+ *  no own value before). */
+export function snapshot(photos: PhotoMeta[], field: MetaField): Record<string, MetaPatch> {
   const out: Record<string, MetaPatch> = {};
   for (const p of photos) {
     if (field === 'place') {
-      out[p.id] = {place: p.place ? {...p.place} : null};
+      out[p.id] = p.place_from_album
+        ? {place: null, place_from_album: true}
+        : {place: p.place ? {...p.place} : null};
     } else if (field === 'date') {
-      out[p.id] = {date: {...p.date}};
+      out[p.id] = p.date_from_album
+        ? {date: null, date_from_album: true}
+        : {date: {...p.date}};
     } else {
       out[p.id] = {description: p.description ?? ''};
     }

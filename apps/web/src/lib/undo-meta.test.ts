@@ -69,6 +69,39 @@ describe('snapshot and revertPatches', () => {
     mutablePlace.name = 'Changed';
     expect(revertPatches(snap)[0].patch.place?.name).toBe('Bursa');
   });
+
+  test('snapshots album-inherited date and place so Undo restores inheritance instead of own values (L1)', () => {
+    const d1 = {kind: 'year' as const, from: '1980-01-01', to: '1980-12-31', text: '1980'};
+    const inherited = makePhoto('p1', {
+      album_id: 'alb-1',
+      date: d1,
+      date_missing: false,
+      date_from_album: true,
+      place: placeA,
+      place_from_album: true,
+    });
+    const own = makePhoto('p2', {
+      album_id: 'alb-1',
+      date: d1,
+      date_missing: false,
+      date_from_album: false,
+      place: placeB,
+      place_from_album: false,
+    });
+    const empty = makePhoto('p3');
+
+    expect(revertPatches(snapshot([inherited, own, empty], 'date'))).toEqual([
+      {id: 'p1', patch: {date: null, date_from_album: true}},
+      {id: 'p2', patch: {date: d1}},
+      {id: 'p3', patch: {date: {kind: 'none', from: null, to: null, text: null}}},
+    ]);
+
+    expect(revertPatches(snapshot([inherited, own, empty], 'place'))).toEqual([
+      {id: 'p1', patch: {place: null, place_from_album: true}},
+      {id: 'p2', patch: {place: placeB}},
+      {id: 'p3', patch: {place: null}},
+    ]);
+  });
 });
 
 describe('parseCoordPair and runStarSave', () => {

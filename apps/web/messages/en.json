@@ -344,6 +344,7 @@
     "cancelled": "Cancelled",
     "scanner_unreachable": "The scanner cannot be reached. Check that it is on and on the same network.",
     "scanner_busy": "The scanner is busy. Try again in a minute.",
+    "scanner_not_ready": "The scanner is not ready. Check its panel for a warning (paper, ink), clear it and try again.",
     "scanner_unsupported": "This scanner is not supported.",
     "scanner_tls_untrusted": "The scanner's certificate cannot be verified.",
     "invalid_scanner_url": "That is not a valid scanner address on your local network.",

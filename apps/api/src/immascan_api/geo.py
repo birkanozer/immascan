@@ -170,16 +170,19 @@ def import_pack(payload: dict[str, Any]) -> None:
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
         )
         # Staging pack id (never in geo_packs, so live lookups ignore it) keeps an existing pack's
-        # geo_coords intact if a re-import fails mid-way, without depending on FTS5 rowids.
+        # rows intact if a re-import fails mid-way, without depending on FTS5 rowids (reused).
         staging = f"~{pack}"
+
+        def name_rows(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+            return [(*r[:9], staging) for r in rows]
 
         def coord_rows(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
             return [(staging, r[8], r[0], r[3], r[4], r[5], r[6], r[7]) for r in rows]
 
-        # New rows are added next to the old ones (search shows each geonameid once), the old rows
-        # go in one short transaction at the end: a failed import leaves the installed pack intact.
+        # New rows go in under the staging id, the old rows are swapped out in one short
+        # transaction at the end: a failed import leaves the installed pack intact.
         with engine.begin() as c:
-            last_old = c.exec_driver_sql("SELECT coalesce(max(rowid), 0) FROM geo_names").scalar()
+            c.exec_driver_sql("DELETE FROM geo_names WHERE pack = ?", (staging,))
             c.exec_driver_sql("DELETE FROM geo_coords WHERE pack = ?", (staging,))
         try:
             total, batch = 0, []
@@ -190,7 +193,7 @@ def import_pack(payload: dict[str, Any]) -> None:
                         batch.append(row)
                         if len(batch) == BATCH:
                             with engine.begin() as c:
-                                c.exec_driver_sql(insert, batch)
+                                c.exec_driver_sql(insert, name_rows(batch))
                                 c.exec_driver_sql(insert_coords, coord_rows(batch))
                             total, batch = total + len(batch), []
                             report(0.5 + 0.5 * raw.tell() / file_size)
@@ -199,12 +202,11 @@ def import_pack(payload: dict[str, Any]) -> None:
                     raise JobCancelled("cancelled")
                 c = s.connection()
                 if batch:
-                    c.exec_driver_sql(insert, batch)
+                    c.exec_driver_sql(insert, name_rows(batch))
                     c.exec_driver_sql(insert_coords, coord_rows(batch))
                 total += len(batch)
-                c.exec_driver_sql(
-                    "DELETE FROM geo_names WHERE pack = ? AND rowid <= ?", (pack, last_old)
-                )
+                c.exec_driver_sql("DELETE FROM geo_names WHERE pack = ?", (pack,))
+                c.exec_driver_sql("UPDATE geo_names SET pack = ? WHERE pack = ?", (pack, staging))
                 c.exec_driver_sql("DELETE FROM geo_coords WHERE pack = ?", (pack,))
                 c.exec_driver_sql("UPDATE geo_coords SET pack = ? WHERE pack = ?", (pack, staging))
                 c.exec_driver_sql(
@@ -214,9 +216,7 @@ def import_pack(payload: dict[str, Any]) -> None:
                 zip_part.replace(geo / f"{pack}.zip")
         except BaseException:
             with engine.begin() as c:
-                c.exec_driver_sql(
-                    "DELETE FROM geo_names WHERE pack = ? AND rowid > ?", (pack, last_old)
-                )
+                c.exec_driver_sql("DELETE FROM geo_names WHERE pack = ?", (staging,))
                 c.exec_driver_sql("DELETE FROM geo_coords WHERE pack = ?", (staging,))
             raise
         finally:
@@ -469,7 +469,9 @@ def nearest_local(
     db: Db, lat: float, lon: float, radius_km: float = NEAREST_RADIUS_KM
 ) -> Candidate | None:
     """Nearest place in installed GeoNames packs within `radius_km` (default 25 km), using the
-    indexed `geo_coords` bounding-box prefilter so a Pi never scans the FTS5 table."""
+    indexed `geo_coords` bounding-box prefilter so a Pi never scans the FTS5 table. Prefers the
+    closest populated row (`population > 0`) within the radius and falls back to the closest
+    row of any kind only when none exist."""
     dlat = radius_km / KM_PER_DEG_LAT
     min_lat, max_lat = max(-90.0, lat - dlat), min(90.0, lat + dlat)
     cos_lat = math.cos(math.radians(lat))
@@ -484,9 +486,11 @@ def nearest_local(
         else:
             lon_ranges = [(lo, hi)]
 
-    best_d = radius_km
-    best_pop = -1
-    best_row: Any = None
+    best_pop_d = radius_km
+    best_pop_val = -1
+    best_pop_row: Any = None
+    best_any_d = radius_km
+    best_any_row: Any = None
     for min_lon, max_lon in lon_ranges:
         rows = db.execute(
             text(
@@ -502,13 +506,17 @@ def nearest_local(
             if d > radius_km:
                 continue
             pop = int(r.population or 0)
-            if (
-                best_row is None
-                or d < best_d - 1e-6
-                or (abs(d - best_d) <= 1e-6 and pop > best_pop)
-            ):
-                best_d, best_pop, best_row = d, pop, r
+            if pop > 0:
+                if (
+                    best_pop_row is None
+                    or d < best_pop_d - 1e-6
+                    or (abs(d - best_pop_d) <= 1e-6 and pop > best_pop_val)
+                ):
+                    best_pop_d, best_pop_val, best_pop_row = d, pop, r
+            elif best_any_row is None or d < best_any_d - 1e-6:
+                best_any_d, best_any_row = d, r
 
+    best_row = best_pop_row if best_pop_row is not None else best_any_row
     if best_row is None:
         return None
     return Candidate(

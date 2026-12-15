@@ -14,6 +14,7 @@ import {
   type FaceBoxQueue,
   faceSessionKey,
   hasExternalBoxChange,
+  isMissingFaceError,
   MIN,
   move,
   type Person,
@@ -227,6 +228,11 @@ export function useFaceEditor(photoId: string | null, active: boolean, rotation 
       if (currentDrafts()[id] === box) setDraft(id, null);
       return true;
     } catch (err) {
+      if (isMissingFaceError(err)) {
+        setDraft(id, null);
+        await qc.invalidateQueries({queryKey: ['faces', photoId]});
+        return true;
+      }
       update({error: errorCode(err)});
       await qc.invalidateQueries({queryKey: ['faces', photoId]});
       return false;
@@ -270,8 +276,19 @@ export function useFaceEditor(photoId: string | null, active: boolean, rotation 
       setFocusId(face.id); // keyboard users land on the new box and can move it right away
     }
   }
+  async function deleteFace(id: string) {
+    if (keyOrigin.current === id) keyOrigin.current = null;
+    boxQueueRef.current?.cancel(id);
+    setDraft(id, null);
+    await act(() => api(`/faces/${id}`, 'DELETE'));
+    update((s) => (s.selected === id ? {selected: null} : {}));
+  }
   async function redetect() {
     if (!photoId) return;
+    keyOrigin.current = null;
+    boxQueueRef.current?.cancel();
+    draftsRef.current = {key: sessionKey, map: {}};
+    update({drafts: {}});
     clearHistory();
     await act(() => api(`/photos/${photoId}/faces/detect`, 'POST'));
   }
@@ -330,9 +347,7 @@ export function useFaceEditor(photoId: string | null, active: boolean, rotation 
         getBoxQueue().schedule(f.id); // one save (and re-embed) after the key presses stop
       }
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
-      boxQueueRef.current?.cancel(f.id);
-      setDraft(f.id, null);
-      act(() => api(`/faces/${f.id}`, 'DELETE')).then(() => update({selected: null}));
+      void deleteFace(f.id);
     } else if (e.key === 'Enter' || e.key === ' ') update({selected: f.id});
     else return;
     e.preventDefault();
@@ -467,6 +482,7 @@ export function useFaceEditor(photoId: string | null, active: boolean, rotation 
         onDraw={() => update((s) => ({draw: !s.draw}))}
         onAdd={() => addFace()}
         onRedetect={() => void redetect()}
+        onDelete={(id) => void deleteFace(id)}
         canUndo={state.canUndo}
         onUndo={() => void undoBox()}
         act={act}
