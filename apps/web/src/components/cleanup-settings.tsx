@@ -3,6 +3,7 @@ import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {Button} from 'primereact/button';
 import {ConfirmDialog, confirmDialog} from 'primereact/confirmdialog';
+import {useId} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 
@@ -15,6 +16,9 @@ export function CleanupSettings() {
   const t = useTranslations('cleanup');
   const te = useTranslations();
   const qc = useQueryClient();
+  const id = useId();
+  const policyId = `${id}-policy`;
+  const keepsId = `${id}-keeps`;
   const state = useQuery({queryKey: ['cleanup'], queryFn: () => api<State>('/cleanup')});
   const save = useMutation({
     mutationFn: (body: Partial<State>) => api<State>('/cleanup', 'PATCH', body),
@@ -32,16 +36,24 @@ export function CleanupSettings() {
       <h2>{t('title')}</h2>
       {s && (
         <>
-          <label>
-            {t('policy')}
-            <select value={s.policy} onChange={(e) => save.mutate({policy: e.target.value as Policy})}>
+          <div className="field">
+            <label htmlFor={policyId}>{t('policy')}</label>
+            <small className="hint" id={keepsId}>
+              {t('keeps')}
+            </small>
+            <select
+              id={policyId}
+              aria-describedby={keepsId}
+              value={s.policy}
+              onChange={(e) => save.mutate({policy: e.target.value as Policy})}
+            >
               {policies.map((p) => (
                 <option key={p} value={p}>
                   {t(`policies.${p}`)}
                 </option>
               ))}
             </select>
-          </label>
+          </div>
           {s.policy === 'after_days' && (
             <label>
               {t('days')}
@@ -55,7 +67,6 @@ export function CleanupSettings() {
             </label>
           )}
           <p>{t('waiting', {count: s.exported})}</p>
-          <p>{t('keeps')}</p>
           <Button type="button" label={t('clear')} disabled={s.exported === 0} loading={clear.isPending} onClick={() =>
               confirmDialog({
                 group: 'cleanup',

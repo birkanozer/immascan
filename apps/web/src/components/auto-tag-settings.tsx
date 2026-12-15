@@ -1,7 +1,7 @@
 'use client';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
-import {useState} from 'react';
+import {useId, useState} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {percent} from '@/lib/faces';
@@ -14,6 +14,9 @@ export function AutoTagSettings() {
   const t = useTranslations('autoTag');
   const te = useTranslations();
   const qc = useQueryClient();
+  const id = useId();
+  const barId = `${id}-bar`;
+  const barHelpId = `${id}-bar-help`;
   const saved = useQuery({queryKey: ['auto-tag'], queryFn: () => api<AutoTag>('/settings/auto_tag')});
   const [draft, setDraft] = useState<string | null>(null);
   const save = useMutation({
@@ -41,24 +44,25 @@ export function AutoTagSettings() {
           if (draft !== null) save.mutate({enabled: s.enabled, bar: Number(draft) / 100});
         }}
       >
-        <label>
-          {t('bar')}
+        <div className="field">
+          <label htmlFor={barId}>{t('bar')}</label>
+          <small className="hint" id={barHelpId}>
+            {t('help', {default: percent(s.default_bar), min})}
+          </small>
           <input
+            id={barId}
             type="number"
             min={min}
             max={100}
             required
             value={draft ?? String(percent(s.bar))}
-            aria-describedby="auto-tag-help"
+            aria-describedby={barHelpId}
             onChange={(e) => setDraft(e.target.value)}
           />
-        </label>
+        </div>
         <button type="submit" className="btn" disabled={save.isPending || draft === null}>
           {t('save')}
         </button>
-        <p id="auto-tag-help">
-          <small>{t('help', {default: percent(s.default_bar), min})}</small>
-        </p>
       </form>
       {save.isSuccess && <p role="status">{t('saved')}</p>}
       {save.error && <p role="alert">{te(errorKey(errorCode(save.error)))}</p>}

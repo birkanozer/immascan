@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.11.0] - 2026-12-15
+
+### Added
+
+- Map region and place pack downloads (m17): downloads under Settings > Places & maps show live progress (a bar and percent, plus MB for a region whose size was estimated on the page) and can be cancelled while queued or running (`POST /api/jobs/{id}/cancel`, `GET /api/jobs?kind=`); a cancelled download leaves no partial file or rows, a download that already finished stays installed, and a cancelled job cannot be retried (start a new download instead). After a crash, partial download files are removed at the next start.
+
+### Changed
+
+- Settings (m17): four tabs (**General**, **Scanners**, **Drivers & platform**, **Places & maps**); Platform support merges into **Drivers & platform** and Maps merges into **Places & maps** (the old `/settings/platform` and `/settings/maps` URLs redirect to the merged pages).
+- Settings forms (m17): help texts sit directly under their field labels and are linked to their controls with `aria-describedby`.
+
 ## [v1.10.0] - 2026-12-14
 
 ### Added

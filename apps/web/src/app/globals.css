@@ -1,4 +1,4 @@
-:root { color-scheme: light; --bg: #faf8ff; --line: color-mix(in srgb, currentColor 25%, transparent); --field: color-mix(in srgb, currentColor 45%, transparent); }
+:root { color-scheme: light; --bg: #faf8ff; --muted: #52526b; --line: color-mix(in srgb, currentColor 25%, transparent); --field: color-mix(in srgb, currentColor 45%, transparent); }
 /* brand tokens (docs/brand/tokens/colors.css). Light: paper and ink, indigo links and secondary buttons;
    carnelian for primary actions (ink text), focus and marks, never as text on paper (3.5:1) */
 :root { --accent: #e4572e; --primary-color: #e4572e; --font-family: system-ui, sans-serif; accent-color: #3a3a63; }
@@ -20,7 +20,7 @@ header nav a { white-space: nowrap; }
 @media (max-width: 40rem) {
   header { flex-wrap: wrap; }
   header nav { order: 1; flex: 1 0 100%; }
-  label { grid-template-columns: minmax(0, 1fr); } /* a long option no longer widens a select */
+  label, .field { grid-template-columns: minmax(0, 1fr); } /* a long option no longer widens a select */
 }
 .btn { border: 1px solid var(--line); }
 header nav a, .btn { padding: 0.4rem 0.8rem; border-radius: 6px; color: inherit; text-decoration: none; background: none; font: inherit; cursor: pointer; }
@@ -44,8 +44,11 @@ form.row > p { order: 1; flex-basis: 100%; max-width: none; margin: 0; } /* help
 label { display: grid; gap: 0.25rem; }
 label:has(> input:is([type='checkbox'], [type='radio'])) { display: flex; align-items: center; gap: 0.5rem; }
 label > :is(select, textarea, input:not([type='checkbox'], [type='radio'])) { max-width: 32rem; }
+.field { display: grid; gap: 0.25rem; min-width: 0; max-width: 100%; }
+.field > :is(select, textarea, input:not([type='checkbox'], [type='radio'])) { max-width: min(32rem, 100%); box-sizing: border-box; }
+.hint { display: block; font-size: 0.875rem; color: var(--muted); margin: 0 0 0.2rem; max-width: 80ch; overflow-wrap: anywhere; }
 main p { max-width: 80ch; }
-section > label { margin-block: 0.5rem; } /* stacked fields outside a form (export options) */
+section > :is(label, .field) { margin-block: 0.5rem; } /* stacked fields outside a form (export options) */
 .auth { display: grid; justify-items: center; gap: 1rem; padding-top: 1rem; }
 .auth > .locale-switch { justify-self: end; }
 .auth > img, .auth > picture img { height: 3rem; width: auto; margin-top: 2rem; }
@@ -286,7 +289,7 @@ button.chip { background: none; color: inherit; font: inherit; cursor: pointer; 
 }
 /* dark mode follows the OS (no switch): brand night/lavender/teal (docs/brand/brand-guide.md contrast table); PrimeReact's lara-dark theme is imported in the layout under the same media query */
 @media (prefers-color-scheme: dark) {
-  :root { color-scheme: dark; --bg: #1b1b33; --accent: #e4572e; --primary-color: #e4572e; accent-color: #5eead4; }
+  :root { color-scheme: dark; --bg: #1b1b33; --muted: #b6b1cc; --accent: #e4572e; --primary-color: #e4572e; accent-color: #5eead4; }
   html { background: var(--bg); }
   .p-button.p-button-text:not(.p-button-danger) { color: #ece6ff; }
   .p-button.p-button-outlined:not(.p-button-danger) { color: #ece6ff; border-color: #ece6ff; }
@@ -311,3 +314,11 @@ label.inline { display: inline-grid; }
 .album-form { max-width: none; }
 .album-form > label, .album-form > p { max-width: 24rem; }
 .licence-text { white-space: pre-wrap; max-height: 16rem; overflow-y: auto; }
+.downloads { list-style: none; padding: 0; margin: 0.75rem 0 0; display: grid; gap: 0.5rem; }
+.download-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding: 0.45rem 0.65rem; border: 1px solid var(--line); border-radius: 6px; background: color-mix(in srgb, currentColor 3%, transparent); }
+.download-title { min-width: 0; overflow-wrap: anywhere; }
+.download-progress { display: flex; align-items: center; gap: 0.5rem; flex: 1 1 12rem; min-width: 0; }
+.progress-bar { flex: 1 1 6rem; min-width: 4rem; height: 0.6rem; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; background: color-mix(in srgb, currentColor 8%, transparent); }
+.progress-fill { height: 100%; background: var(--accent); transition: width 0.2s ease; }
+.download-meta { font-size: 0.9rem; }
+@media (prefers-reduced-motion: reduce) { .progress-fill { transition: none; } }

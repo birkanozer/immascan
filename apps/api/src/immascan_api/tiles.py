@@ -8,6 +8,7 @@ those. It needs a clustered archive with gzip directories, which is what Protoma
 import bisect
 import json
 import math
+import os
 import tempfile
 import time
 import urllib.request
@@ -36,7 +37,7 @@ from immascan_api import jobs, outbound
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, new_id
-from immascan_api.jobs import JobError
+from immascan_api.jobs import JobCancelled, JobError
 from immascan_api.models import GeoPack, Job, Setting, TileRegion
 
 GetBytes = Callable[[int, int], bytes]
@@ -187,7 +188,13 @@ def estimate(get: GetBytes, bbox: list[float], maxzoom: int) -> tuple[int, int]:
     return len(sel), sum({e.offset: e.length for e in sel}.values())
 
 
-def extract(get: GetBytes, dest: Path, bbox: list[float], maxzoom: int) -> None:
+def extract(
+    get: GetBytes,
+    dest: Path,
+    bbox: list[float],
+    maxzoom: int,
+    on_progress: Callable[[float], bool] | None = None,
+) -> None:
     header = open_source(get)
     sel = select(get, header, wanted_ids(bbox, 0, maxzoom))
     if not sel:
@@ -196,14 +203,23 @@ def extract(get: GetBytes, dest: Path, bbox: list[float], maxzoom: int) -> None:
         # the writer buffers tile data in a temp file; keep it on the data volume (/tmp may be RAM)
         tempfile.tempdir = tmp
         try:
-            _copy(get, f, header, sel, bbox)
+            _copy(get, f, header, sel, bbox, on_progress)
         finally:
             tempfile.tempdir = None
 
 
-def _copy(get: GetBytes, f: IO[bytes], header: Any, sel: list[Entry], bbox: list[float]) -> None:
+def _copy(
+    get: GetBytes,
+    f: IO[bytes],
+    header: Any,
+    sel: list[Entry],
+    bbox: list[float],
+    on_progress: Callable[[float], bool] | None = None,
+) -> None:
     base = header["tile_data_offset"]
     w = Writer(f)
+    total = sum(e.length for e in sel) or 1
+    done = 0
     i = 0
     while i < len(sel):  # one range request per run of nearby tiles
         start = end = sel[i].offset
@@ -216,6 +232,9 @@ def _copy(get: GetBytes, f: IO[bytes], header: Any, sel: list[Entry], bbox: list
         chunk = get(base + start, end - start)
         for e in sel[i:j]:
             w.write_tile(e.tile_id, chunk[e.offset - start : e.offset - start + e.length])
+            done += e.length
+        if on_progress is not None and not on_progress(done / total):
+            raise JobCancelled("cancelled")
         i = j
     out = dict(header)
     out.update(
@@ -234,32 +253,44 @@ def extract_region(payload: dict[str, Any]) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     rid: str = payload["id"]
     final = folder / f"{rid}.pmtiles"
-    part = final.with_suffix(".part")
+    part = final.with_suffix(f".{os.getpid()}.part")
+    created = False
     try:
         extract(
             http_source(payload["source_url"], settings.version),
             part,
             payload["bbox"],
             payload["maxzoom"],
+            lambda f: jobs.report(payload, f),
         )
-        part.replace(final)
+        engine = make_engine(settings.data / "immascan.db")
+        try:
+            with Session(engine) as s, s.begin():
+                if not jobs.complete(s, payload):
+                    raise JobCancelled("cancelled")
+                size = part.stat().st_size
+                s.add(
+                    TileRegion(
+                        id=rid,
+                        name=payload["name"],
+                        bbox=payload["bbox"],
+                        path=f"tiles/{rid}.pmtiles",
+                        bytes=size,
+                    )
+                )
+                s.flush()
+                if not final.exists():
+                    part.replace(final)
+                    created = True
+                else:  # an orphan from a crash between replace and commit already holds the name
+                    part.unlink(missing_ok=True)
+        finally:
+            engine.dispose()
     except BaseException:
         part.unlink(missing_ok=True)
+        if created:
+            final.unlink(missing_ok=True)
         raise
-    engine = make_engine(settings.data / "immascan.db")
-    try:
-        with Session(engine) as s, s.begin():
-            s.add(
-                TileRegion(
-                    id=rid,
-                    name=payload["name"],
-                    bbox=payload["bbox"],
-                    path=f"tiles/{rid}.pmtiles",
-                    bytes=final.stat().st_size,
-                )
-            )
-    finally:
-        engine.dispose()
 
 
 jobs.HANDLERS["tile_region"] = extract_region

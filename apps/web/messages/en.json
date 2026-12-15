@@ -97,8 +97,7 @@
     "size": "{width} × {height} px"
   },
   "platform": {
-    "title": "Platform support",
-    "thisInstall": "This install",
+    "thisInstall": "This installation",
     "arch": "Architecture",
     "version": "Version",
     "saneBackends": "SANE backends",
@@ -107,7 +106,6 @@
     "mdns": "mDNS discovery possible",
     "scanners": "Scanners found",
     "scannersValue": "{sane} via SANE, {escl} added by address",
-    "epsonscan2": "Epson Scan 2 driver",
     "worker": "Job worker",
     "workerHint": "Optional: the worker compose profile runs heavy jobs in a second container, so one that runs out of memory never takes the web UI down. Worth it on a Raspberry Pi with 4 GB or more, or with lots of face work (README, Worker container).",
     "workerState": {"app": "In the app container", "up": "Separate container, running", "down": "Separate container, not running: jobs other than scans wait"},
@@ -126,7 +124,7 @@
       "escl_url": "eSCL network scan, by address",
       "escl_mdns": "eSCL network scan, mDNS discovery",
       "usb_sane": "USB scan (free SANE backends)",
-      "epsonscan2": "Epson Scan 2 driver (Settings > Scanner drivers)",
+      "epsonscan2": "Epson Scan 2 driver (Settings > Drivers & platform)",
       "model_runners": "Face recognition runner (InsightFace, on by default)"
     },
     "values": {
@@ -320,6 +318,10 @@
     "secret_unreadable": "The stored password cannot be read. Enter it again.",
     "job_not_found": "That job no longer exists.",
     "job_not_retryable": "This job cannot be retried here. Redo it from the Split screen.",
+    "job_not_cancellable": "This job cannot be cancelled.",
+    "job_already_finished": "This job has already finished.",
+    "job_cancelled": "A cancelled job cannot be retried.",
+    "cancelled": "Cancelled",
     "scanner_unreachable": "The scanner cannot be reached. Check that it is on and on the same network.",
     "scanner_busy": "The scanner is busy. Try again in a minute.",
     "scanner_unsupported": "This scanner is not supported.",
@@ -502,8 +504,11 @@
     "coordsInvalid": "Enter a latitude between −90 and 90 and a longitude between −180 and 180."
   },
   "settings": {
+    "movedTo": "Moved to <link>{target}</link>.",
     "drivers": {
-      "title": "Scanner drivers",
+      "title": "Drivers & platform",
+      "section": "Scanner drivers",
+      "detectedSupport": "Detected scanners and support",
       "intro": "Some Epson scanners (for example the EcoTank L3350 over USB) work only with Epson's own driver, Epson Scan 2. ImmaScan cannot ship it, but it can use the official files you download from Epson. Only files ImmaScan knows by their checksum are accepted.",
       "brands": "Scanner brands",
       "brandsHelp": "Most scanners need no driver here: network scanners that speak eSCL (AirScan) and USB scanners that the free SANE backends know are added directly under Settings › Scanners. This page is for scanners that work only with their maker's own Linux driver.",
@@ -512,7 +517,7 @@
         "planned": "planned, not supported yet"
       },
       "brandSite": "{name}'s driver site",
-      "download": "1. Download from Epson",
+      "download": "Download from Epson",
       "downloadHelp": "On Epson's download center, search for your scanner model and pick the Linux download of Epson Scan 2. ImmaScan knows versions up to {newest}: get that one, or the file named below. A newer Epson version is added with an ImmaScan update. Do not unpack the file.",
       "thisSystem": "this system",
       "windows": "On Windows, Explorer opens a .tar.gz file like a folder. Drag the downloaded file itself from your Downloads folder, not the opened folder or the files inside it.",
@@ -536,7 +541,7 @@
         "arm64": "Linux arm64, e.g. Raspberry Pi (source code, USB only)"
       },
       "epsonPage": "Epson's download center",
-      "files": "2. Add the files",
+      "files": "Add the files",
       "drop": "Drop the Epson Scan 2 files here",
       "choose": "Choose files",
       "uploading": "Uploading…",
@@ -559,10 +564,10 @@
       "ip": "IP address",
       "add": "Add",
       "remove": "Remove",
-      "licence": "3. Epson's plugin licence",
+      "licence": "Epson's plugin licence",
       "licenceText": "The amd64 package contains Epson's non-free plugin, which network (Wi-Fi) scanning needs. Its licence (COPYING.EPSON in the package) allows personal use at one location and forbids redistributing, modifying or reverse-engineering it. ImmaScan installs the plugin only after you accept that licence.",
       "accept": "I accept Epson's licence for the non-free plugin",
-      "status": "4. Status",
+      "status": "Status",
       "state": {
         "absent": "No driver is prepared.",
         "prepared": "Epson Scan 2 {version} ({arch}) is prepared.",
@@ -578,7 +583,6 @@
     "title": "Settings",
     "general": "General",
     "maps": {
-      "title": "Maps",
       "online": "Online map",
       "onlineTiles": "Use online map tiles",
       "onlineHelp": "Online tiles are on by default: opening a map loads tiles from OpenFreeMap in your browser (© OpenStreetMap contributors), so that server sees which area you look at. Turn it off to use a downloaded region only. Downloading a region (Protomaps) or a place pack (GeoNames) happens only when you start it.",
@@ -599,16 +603,17 @@
       "east": "East (longitude)",
       "north": "North (latitude)",
       "maxzoom": "Detail level (zoom)",
+      "zoomShort": "zoom {z}",
+      "regionDownloads": "Map region downloads",
+      "cancelDownload": "Cancel: {name}",
       "zoomHelp": "Each extra level roughly doubles the size. Around 12 shows streets.",
       "estimate": "Estimate size",
       "estimateResult": "{tiles} tiles, about {size}.",
       "download": "Download",
-      "downloading": "Downloading…",
-      "failed": "The download failed. Check the source and try again.",
       "credit": "Map data © OpenStreetMap contributors (ODbL). Offline maps show no labels."
     },
     "places": {
-      "title": "Places",
+      "title": "Places & maps",
       "favourites": "Favourite places",
       "noFavourites": "No favourites yet. Star a place in the photo panel to keep it.",
       "favouriteName": "Favourite name",
@@ -621,8 +626,9 @@
       "rows": "{n} places",
       "download": "Download",
       "downloading": "Downloading…",
-      "packFailed": "The download failed. Check the connection and try again.",
+      "packDownloads": "Place pack downloads",
       "credit": "Place names from",
+      "online": "Online",
       "nominatim": "Nominatim (online search)",
       "nominatimOn": "Use online place search (Nominatim)",
       "nominatimHelp": "Off by default: place search works offline from your place packs. When on, pressing Enter or “Search online” in the photo panel also asks the server below, and clicking the map outside your installed packs looks up the nearest place there. The public server allows at most one request per second, no search-as-you-type, and sends an identifying “ImmaScan” user agent with no personal data; only the text you search for, or the coordinates you click on the map, are sent.",
@@ -631,7 +637,7 @@
   },
   "maps": {
     "loading": "Loading map…",
-    "noSource": "No map available. Turn on online tiles or download a region in Settings → Maps.",
+    "noSource": "No map available. Turn on online tiles or download a region in Settings → Places & maps.",
     "map": "Map: click to set the place, drag the pin to adjust"
   },
   "faces": {

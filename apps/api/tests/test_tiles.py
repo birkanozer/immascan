@@ -9,10 +9,10 @@ from pathlib import Path
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from immascan_api import outbound, tiles
+from immascan_api import jobs, outbound, tiles
 from immascan_api.db import new_id
-from immascan_api.jobs import JobError
-from immascan_api.models import Setting
+from immascan_api.jobs import JobCancelled, JobError
+from immascan_api.models import Job, Setting
 from pmtiles.reader import MemorySource, Reader
 from pmtiles.tile import (
     Compression,
@@ -24,7 +24,7 @@ from pmtiles.tile import (
 from pmtiles.writer import Writer
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
-from test_jobs import wait_for
+from test_jobs import add_job, wait_for
 
 BBOX = [28.0, 40.0, 30.0, 41.0]  # around Bursa
 MAXZ = 4
@@ -380,3 +380,176 @@ def test_country_bbox_from_installed_pack(app_client: TestClient) -> None:
                 {"la": lat, "lo": lon},
             )
     assert app_client.get("/api/geo/packs/TR/bbox").json() == [26.5, 36.0, 44.5, 42.0]
+
+
+def _region_payload(source: str, job_id: str, owner: str) -> dict[str, object]:
+    return {
+        "id": new_id(),
+        "name": "Bursa",
+        "bbox": BBOX,
+        "maxzoom": MAXZ,
+        "source_url": source,
+        "_job": [job_id, owner],
+    }
+
+
+def test_extract_reports_progress_and_cancel_stops_at_next_report(
+    app_client: TestClient,
+    archive: bytes,
+    source: str,
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tiles, "GAP", 0)
+    monkeypatch.setattr(tiles, "SPAN", 70)
+    monkeypatch.setattr(jobs, "REPORT_SECONDS", 0.0)
+    job_id = add_job(app_client, kind="tile_region", payload={}, status="running", owner="api:1")
+    tile_base = tiles.open_source(MemorySource(archive))["tile_data_offset"]
+    real_source = tiles.http_source
+    tile_reqs = 0
+    seen_progress: list[float] = []
+
+    def spy_source(url: str, version: str) -> tiles.GetBytes:
+        get = real_source(url, version)
+
+        def wrapped(offset: int, length: int) -> bytes:
+            nonlocal tile_reqs
+            if offset >= tile_base:
+                tile_reqs += 1
+                if tile_reqs == 3:
+                    p = app_client.get(f"/api/jobs/{job_id}").json()["progress"]
+                    seen_progress.append(p)
+                    assert app_client.post(f"/api/jobs/{job_id}/cancel").status_code == 200
+            return get(offset, length)
+
+        return wrapped
+
+    monkeypatch.setattr(tiles, "http_source", spy_source)
+    with pytest.raises(JobCancelled):
+        tiles.extract_region(_region_payload(source, job_id, "api:1"))
+    assert tile_reqs == 3  # stopped at the next report instead of fetching all 7 tiles
+    assert seen_progress and 0.0 < seen_progress[0] < 1.0
+    job = app_client.get(f"/api/jobs/{job_id}").json()
+    assert (job["status"], job["error"]) == ("failed", "cancelled")
+    assert 0.0 < job["progress"] < 1.0
+    assert app_client.get("/api/tiles/regions").json() == {"items": []}
+    assert list((data_dir / "tiles").iterdir()) == []
+
+
+def test_cancel_during_last_chunk_leaves_no_region_or_file(
+    app_client: TestClient,
+    archive: bytes,
+    source: str,
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review Focus 1: cancelling while the last chunk is being written (even when `report` is
+    throttled so `_copy` finishes) leaves no region row, no `.pmtiles`, and no `.part` file."""
+    monkeypatch.setattr(tiles, "GAP", 0)
+    monkeypatch.setattr(tiles, "SPAN", 70)
+    monkeypatch.setattr(jobs, "REPORT_SECONDS", 60.0)
+    job_id = add_job(app_client, kind="tile_region", payload={}, status="running", owner="api:1")
+    tile_base = tiles.open_source(MemorySource(archive))["tile_data_offset"]
+    real_source = tiles.http_source
+    tile_reqs = 0
+
+    def spy_source(url: str, version: str) -> tiles.GetBytes:
+        get = real_source(url, version)
+
+        def wrapped(offset: int, length: int) -> bytes:
+            nonlocal tile_reqs
+            if offset >= tile_base:
+                tile_reqs += 1
+                if tile_reqs == 7:
+                    assert app_client.post(f"/api/jobs/{job_id}/cancel").status_code == 200
+            return get(offset, length)
+
+        return wrapped
+
+    monkeypatch.setattr(tiles, "http_source", spy_source)
+    with pytest.raises(JobCancelled):
+        tiles.extract_region(_region_payload(source, job_id, "api:1"))
+    assert tile_reqs == 7
+    assert app_client.get("/api/tiles/regions").json() == {"items": []}
+    assert list((data_dir / "tiles").iterdir()) == []
+
+
+def test_lost_ownership_after_requeue_stops_tile_extract(
+    app_client: TestClient,
+    archive: bytes,
+    source: str,
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review Focus 2: a stale run that lost ownership after a re-queue stops at the next report
+    without touching the new owner's job row or writing a region."""
+    monkeypatch.setattr(tiles, "GAP", 0)
+    monkeypatch.setattr(tiles, "SPAN", 70)
+    monkeypatch.setattr(jobs, "REPORT_SECONDS", 0.0)
+    job_id = add_job(app_client, kind="tile_region", payload={}, status="running", owner="w:1")
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    tile_base = tiles.open_source(MemorySource(archive))["tile_data_offset"]
+    real_source = tiles.http_source
+    tile_reqs = 0
+
+    def spy_source(url: str, version: str) -> tiles.GetBytes:
+        get = real_source(url, version)
+
+        def wrapped(offset: int, length: int) -> bytes:
+            nonlocal tile_reqs
+            if offset >= tile_base:
+                tile_reqs += 1
+                if tile_reqs == 2:
+                    with Session(engine) as s, s.begin():
+                        s.get_one(Job, job_id).owner = "api:2"
+            return get(offset, length)
+
+        return wrapped
+
+    monkeypatch.setattr(tiles, "http_source", spy_source)
+    with pytest.raises(JobCancelled):
+        tiles.extract_region(_region_payload(source, job_id, "w:1"))
+    assert tile_reqs == 2
+    assert app_client.get("/api/tiles/regions").json() == {"items": []}
+    assert list((data_dir / "tiles").iterdir()) == []
+    with Session(engine) as s:
+        row = s.get_one(Job, job_id)
+        assert (row.status, row.owner) == ("running", "api:2")
+
+
+def test_extract_does_not_unlink_existing_final_on_integrity_error(
+    app_client: TestClient, source: str, data_dir: Path
+) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    rid = new_id()
+    payload: dict[str, object] = {
+        "id": rid,
+        "name": "Bursa",
+        "bbox": BBOX,
+        "maxzoom": MAXZ,
+        "source_url": source,
+    }
+    tiles.extract_region(payload)
+    final = data_dir / "tiles" / f"{rid}.pmtiles"
+    original = final.read_bytes()
+    with pytest.raises(IntegrityError):
+        tiles.extract_region(payload)
+    assert final.exists() and final.read_bytes() == original
+    assert [r["id"] for r in app_client.get("/api/tiles/regions").json()["items"]] == [rid]
+    assert not list((data_dir / "tiles").glob("*.part"))
+
+
+def test_cancel_after_tile_commit_returns_409_and_keeps_job_done(
+    app_client: TestClient, source: str
+) -> None:
+    job_id = add_job(app_client, kind="tile_region", payload={}, status="running", owner="api:1")
+    payload = _region_payload(source, job_id, "api:1")
+    tiles.extract_region(payload)
+    r = app_client.post(f"/api/jobs/{job_id}/cancel")
+    assert (r.status_code, r.json()["detail"]) == (409, "job_already_finished")
+    body = app_client.get(f"/api/jobs/{job_id}").json()
+    assert (body["status"], body["progress"], body["error"]) == ("done", 1.0, None)
+    assert [reg["id"] for reg in app_client.get("/api/tiles/regions").json()["items"]] == [
+        payload["id"]
+    ]

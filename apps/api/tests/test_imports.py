@@ -153,12 +153,36 @@ def test_foreign_formats_never_reach_other_libvips_loaders(
 
 
 def test_startup_sweeps_partial_files(data_dir: Path) -> None:
-    (data_dir / "scans").mkdir(parents=True)
-    keep, part = data_dir / "scans" / "a.jpg", data_dir / "scans" / "b.part"
-    keep.write_bytes(b"x")
-    part.write_bytes(b"x")
+    kept, parts = [], []
+    for sub, keep_name, part_names in (
+        ("scans", "a.jpg", ("b.part",)),
+        ("tiles", "r.pmtiles", ("r.123.part",)),
+        ("geo", "TR.zip", ("TR.123.part", "TR.zip.123.part")),
+    ):
+        (data_dir / sub).mkdir(parents=True)
+        k = data_dir / sub / keep_name
+        k.write_bytes(b"x")
+        kept.append(k)
+        for name in part_names:
+            p = data_dir / sub / name
+            p.write_bytes(b"x")
+            parts.append(p)
     with TestClient(create_app()):
-        assert keep.exists() and not part.exists()
+        assert all(k.exists() for k in kept)
+        assert not any(p.exists() for p in parts)
+
+
+def test_startup_leaves_worker_parts_in_worker_mode(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("IMMASCAN_DISPATCH", "worker")
+    for sub in ("scans", "tiles", "geo"):
+        (data_dir / sub).mkdir(parents=True)
+        (data_dir / sub / "x.part").write_bytes(b"x")
+    with TestClient(create_app()):
+        assert not (data_dir / "scans" / "x.part").exists()
+        assert (data_dir / "tiles" / "x.part").exists()
+        assert (data_dir / "geo" / "x.part").exists()
 
 
 def test_platform_reports_this_install(

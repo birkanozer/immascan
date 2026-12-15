@@ -33,6 +33,7 @@ async def serve() -> None:
         task = asyncio.current_task()
         assert task is not None
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+        jobs.sweep_parts(settings.data, "tiles", "geo")  # its own jobs' crash debris
         log.info("worker started")
         try:
             await jobs.run_dispatcher(

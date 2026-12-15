@@ -5,18 +5,7 @@
 
 ## Milestones
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
-<!-- Agreed order (2026-12-14): Fixes + m18 in parallel, then m20 + m19, then m16 + m17 (m16/m17 start with a mockup discussion once the others ship), m15 last. One release per milestone. Review-screen fixes (loupe, slider, render status, face-box undo) are done inside m16. -->
-
-### m17-settings-redesign — fewer, clearer Settings pages · status: planned
-User review: Scanner drivers and Platform support could be one page; Places and Maps could be one page; help texts sit too far from their fields.
-- [ ] t01 mockups for the merged pages before building: "Scanners & platform" (drivers + platform support) and "Places & maps" (GeoNames packs + offline map regions + Nominatim)
-- [ ] t02 map downloads: a progress bar with a Cancel button right under the download form; several downloads can be queued back to back, each with its own progress and cancel (jobs already exist; needs cancellation and per-job progress)
-- [ ] t03 help texts next to their field (inline hint under the label or an accessible tooltip/info button), e.g. "Detail level (zoom)"; one pattern used on every settings form
-- [ ] t04 build the merged pages, visual pass EN/TR at 390 and 1440 px, axe clean
-
-
-
-
+<!-- Agreed order (2026-12-14): Fixes + m18 in parallel, then m20 + m19, then m16 + m17 (both shipped), m15 last. One release per milestone. Review-screen fixes (loupe, slider, render status, face-box undo) are done inside m16. -->
 
 ### m21-scanner-records — one record per physical scanner · status: planned
 Source: user request 2026-12-14 (triaged from Incoming).

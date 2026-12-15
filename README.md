@@ -135,7 +135,7 @@ services:
 
 ## Scanners
 
-Add each scanner once under **Settings > Scanners**: give it a name and its defaults for resolution, colour mode and automatic colour correction. The Scan page then only asks which scanner to use. What this install can reach (architecture, SANE backends, USB bus, mDNS, scanners) is under **Settings > Platform support**.
+Add each scanner once under **Settings > Scanners**: give it a name and its defaults for resolution, colour mode and automatic colour correction. The Scan page then only asks which scanner to use. What this install can reach (architecture, SANE backends, USB bus, mDNS, scanners) is under **Settings > Drivers & platform**.
 
 ### Network scanners (eSCL / AirScan)
 
@@ -156,16 +156,16 @@ Find the gid with `ls -ln /dev/bus/usb/*/*`. Scanners supported by the free SANE
 
 ### Epson Scan 2
 
-Settings > Scanner drivers lists scanner brands with their own Linux drivers and links each to its official driver site. Epson Scan 2 is supported; HP (HPLIP), Canon (ScanGear MP) and Brother (brscan) are planned and need testing with users who own those scanners. Most network scanners of every brand already work through eSCL, and many USB scanners through the free SANE backends, without any driver from this page.
+Settings > Drivers & platform lists scanner brands with their own Linux drivers and links each to its official driver site. Epson Scan 2 is supported; HP (HPLIP), Canon (ScanGear MP) and Brother (brscan) are planned and need testing with users who own those scanners. Most network scanners of every brand already work through eSCL, and many USB scanners through the free SANE backends, without any driver from this page.
 
 Some Epson scanners work only with Epson's own driver, for example the EcoTank L3350 over USB. ImmaScan cannot ship that driver, so you add the official files yourself:
 
-1. Download Epson Scan 2 from Epson's download center (search for your scanner model, pick the Linux download); Settings > Scanner drivers links it, names the newest version ImmaScan knows, and shows which file your scanner needs: it sees an Epson scanner plugged in over USB (by its USB id, before any driver is installed) or added under Settings > Scanners (by model name, for the models ImmaScan's list knows, such as the L3350), and lists which versions support it. An older version that lacks your scanner is still accepted, with a warning. Do not unpack the file: on Windows, Explorer opens a `.tar.gz` like a folder, so drag the downloaded file itself. On Linux amd64 use the `.deb` bundle, which also has the Wi-Fi plugin. On arm64 use the source tarball (USB only; arm64 scanning is not yet verified on a real Pi).
-2. Drop the file on Settings > Scanner drivers. Only files on a checksum allowlist are accepted (Epson Scan 2 6.7.94.0 and 6.7.80.0; on amd64 also the core and plugin `.deb` from inside the bundle), and they are kept in `./data/drivers/files/`. With files of several versions, the newest is used. For Wi-Fi scanning, accept Epson's licence on that page (the non-free plugin is installed only then) and add the scanner's IP address there.
+1. Download Epson Scan 2 from Epson's download center (search for your scanner model, pick the Linux download); Settings > Drivers & platform links it, names the newest version ImmaScan knows, and shows which file your scanner needs: it sees an Epson scanner plugged in over USB (by its USB id, before any driver is installed) or added under Settings > Scanners (by model name, for the models ImmaScan's list knows, such as the L3350), and lists which versions support it. An older version that lacks your scanner is still accepted, with a warning. Do not unpack the file: on Windows, Explorer opens a `.tar.gz` like a folder, so drag the downloaded file itself. On Linux amd64 use the `.deb` bundle, which also has the Wi-Fi plugin. On arm64 use the source tarball (USB only; arm64 scanning is not yet verified on a real Pi).
+2. Drop the file on Settings > Drivers & platform. Only files on a checksum allowlist are accepted (Epson Scan 2 6.7.94.0 and 6.7.80.0; on amd64 also the core and plugin `.deb` from inside the bundle), and they are kept in `./data/drivers/files/`. With files of several versions, the newest is used. For Wi-Fi scanning, accept Epson's licence on that page (the non-free plugin is installed only then) and add the scanner's IP address there.
 3. Wait a few seconds: no command is needed. The `drivers` service (image `immascan-drivers`: no network, no Epson files inside, it sees only the uploads, read-only, and writes only the `drivers` volume) runs next to the app, notices the new file and unpacks the packages into the `drivers` volume; the page follows it. On arm64 it builds the driver from source instead, once per version, which takes tens of minutes on a Pi. The running app uses the driver at the next scan, without a restart. A recreated or updated container keeps the prepared driver; it prepares again only when the files, the licence choice or the image version change.
 4. Add the scanner under Settings > Scanners, where it appears under "Detected scanners".
 
-If preparation fails, the app keeps running. Settings > Scanner drivers shows the end of the log and a "Retry preparation" button. A failure is not retried on its own; a new image version or changed files prepare again. If the page says the drivers service has not picked up a change, the service is not running (for example after an update that kept an old compose file): run `docker compose up -d`.
+If preparation fails, the app keeps running. Settings > Drivers & platform shows the end of the log and a "Retry preparation" button. A failure is not retried on its own; a new image version or changed files prepare again. If the page says the drivers service has not picked up a change, the service is not running (for example after an update that kept an old compose file): run `docker compose up -d`.
 
 ### Resolution and scanning tips
 
@@ -296,11 +296,11 @@ On 129 more archive scans, mostly 19th-century albumen prints and cards, the rul
 **Place.** The **Details** tab combines place search, suggestions and the map in one panel. Picking a place saves at once with **Undo**. Places come from several sources:
 
 - favourites (listed first)
-- GeoNames packs you install under Settings > Places (typing filters offline and shows results as markers on the map; arrow keys step through them and pan the map)
+- GeoNames packs you install under Settings > Places & maps (typing filters offline and shows results as markers on the map; arrow keys step through them and pan the map)
 - clicking the map, which looks up the nearest known place (from an installed pack first, then Nominatim if enabled, offering to download that country's pack) or dragging the pin / typing coordinates
 - Nominatim ("Search online"), if you turn it on
 
-**Maps.** The map loads online tiles from OpenFreeMap by default. Under Settings > Maps you can download offline regions (by country, a drawn area or coordinates) and switch the online tiles off.
+**Maps.** The map loads online tiles from OpenFreeMap by default. Under Settings > Places & maps you can download offline regions (by country, a drawn area or coordinates) and switch the online tiles off.
 
 **Several photos at once.** For photos from the same afternoon, select them in the filmstrip (Shift/Ctrl-click on desktop, or **Select** on a phone) and edit them together in the **Details** tab. Only the fields you write are applied, and **Undo** restores each photo's previous value.
 
@@ -348,8 +348,9 @@ People, named face samples and duplicate hashes always stay. Unnamed faces go wi
 - **Jobs** lists background work (splitting, rendering, faces, exports) with its status. A failed job shows what went wrong, with a Retry button.
 - **Settings** has these tabs:
   - **General:** workflow, automatic restoration and its default preset, cleanup after export, life-stage ages, automatic face tags, models, face data.
-  - **Scanners**, **Places**, **Maps** and **Scanner drivers**.
-  - **Platform support:** the support matrix and what this install detects.
+  - **Scanners**
+  - **Drivers & platform:** what this install detects, scanner drivers and the support matrix.
+  - **Places & maps:** place packs, offline map regions, online map and search settings, and favourites.
 - **Language** (EN/TR) is in the header; the dark theme follows your system.
 
 ## Optional parts
@@ -391,7 +392,7 @@ IMMASCAN_DISPATCH=worker
 - **Same user.** If you set `user:` for `immascan`, set the same for `worker`, or the worker cannot open the database.
 - **One host, local disk.** SQLite in WAL mode is safe for two processes on one machine's local disk, not on a network filesystem (NFS, SMB). Docker Desktop's file sharing on macOS and Windows has not been tested with two containers.
 - **One worker.** Run a single `worker` container; `IMMASCAN_WORKERS` sets how many jobs it runs at once (default 1).
-- **Health.** The worker touches `data/worker.heartbeat` every 10 s. When the heartbeat is older than a minute and jobs other than scans are waiting, the header says "worker not running", and Settings > Platform support shows it too. A job held by a container that stopped beating goes back to the queue. A job whose process was killed (out of memory) fails as `worker_crashed` and can be retried from Jobs.
+- **Health.** The worker touches `data/worker.heartbeat` every 10 s. When the heartbeat is older than a minute and jobs other than scans are waiting, the header says "worker not running", and Settings > Drivers & platform shows it too. A job held by a container that stopped beating goes back to the queue. A job whose process was killed (out of memory) fails as `worker_crashed` and can be retried from Jobs.
 - **Updates.** Once the app has migrated the database to a newer version, an older worker finishes its running jobs and exits. `docker compose up -d` with the new image starts the matching one.
 - **Memory on a Pi.** These are starting points only, not set by default and not yet measured on a Pi: `mem_limit: 1g` on `immascan` and `mem_limit: 2g` on `worker`.
 
@@ -399,8 +400,8 @@ To go back to one container: run `docker compose rm -sf worker`, remove the two 
 
 ### Offline places and maps
 
-- **Place packs.** GeoNames packs for any country are downloaded under Settings > Places, when you start them. After that, place search works offline.
-- **Offline maps.** Regions are extracted from the Protomaps planet build under Settings > Maps, by country, a drawn area or coordinates.
+- **Place packs.** GeoNames packs for any country are downloaded under Settings > Places & maps, when you start them. After that, place search works offline.
+- **Offline maps.** Regions are extracted from the Protomaps planet build under Settings > Places & maps, by country, a drawn area or coordinates.
 - **Labels.** Offline maps have no place labels yet.
 
 ## Platform support
@@ -411,7 +412,7 @@ To go back to one container: run `docker compose rm -sf worker`, remove the two 
 | eSCL network scan, by address | yes | yes | yes | yes |
 | eSCL network scan, mDNS discovery | planned (host network) | planned (host network) | no | no |
 | USB scan (free SANE backends) | yes (`/dev/bus/usb`) | yes | no | no |
-| Epson Scan 2 driver, from Epson's files (Settings > Scanner drivers) | yes (USB, Wi-Fi) | pending (built from Epson's source, USB only) | no | no |
+| Epson Scan 2 driver, from Epson's files (Settings > Drivers & platform) | yes (USB, Wi-Fi) | pending (built from Epson's source, USB only) | no | no |
 | Face recognition runner (InsightFace, on by default) | yes (buffalo_l) | yes (buffalo_s; measured under qemu only) | yes | yes |
 
 - **Images.** Both images (amd64 and arm64) pass `scripts/smoke.py` (import, split, ready, folder export). The arm64 run was under qemu on an amd64 host, not on a Pi.
@@ -419,7 +420,7 @@ To go back to one container: run `docker compose rm -sf worker`, remove the two 
 - **Epson L3350 over USB.** The free SANE backends do not support it (USB id 04b8:1407); Epson Scan 2 does. Verified with 6.7.94.0 on amd64: a 600 dpi full-bed scan gives an uncompressed 8-bit TIFF (5100 × 7020) in about 100 s over USB and 110 s over Wi-Fi.
 - **Epson Scan 2 on arm64.** The driver builds from Epson's source in the `drivers` container (34 min under qemu) and lists the L3350 over USB. A scan under qemu crashed inside the emulated USB transfer, so arm64 scanning still needs a check on a real Pi.
 - **Face recognition runner.** The `immascan-model` image is about 480 MB on amd64 and 490 MB on arm64 (Python, onnxruntime, NumPy, Pillow; no weights). Idle without weights it uses about 50 MB of RAM on amd64 (measured with `docker stats`). On arm64 it was measured only under qemu on an amd64 host: about 110 MB, which includes the emulator's own overhead, so a Pi should need less; it starts with buffalo_s and waits for the licence there too. Loading and embedding with real weights on a Pi has not been measured yet.
-- **In the app.** Settings > Platform support shows the same matrix, plus what your install detects.
+- **In the app.** Settings > Drivers & platform shows the same matrix, plus what your install detects.
 
 ## Privacy and security
 
@@ -429,7 +430,7 @@ To go back to one container: run `docker compose rm -sf worker`, remove the two 
 
 | What | When | Where |
 |---|---|---|
-| Map tiles | When a map is shown. On by default; switch off under Settings > Maps, ideally after downloading an offline region. | OpenFreeMap |
+| Map tiles | When a map is shown. On by default; switch off under Settings > Places & maps, ideally after downloading an offline region. | OpenFreeMap |
 | Place search | Only if you turn it on (off by default), when you press Enter, "Search online", or click the map outside an installed pack. Only the search text or clicked coordinates are sent, one request per second at most. | The Nominatim server you set |
 | Place packs | When you start a download | GeoNames |
 | Offline map regions | When you start a download | Protomaps builds |
@@ -513,14 +514,14 @@ To stop updates: `systemctl --user disable --now immascan-update.timer`. `docker
 
 - **"Scanner not found".** A USB scanner plugged into another port gets a new device name. In Settings > Scanners, press "Find it again" or pick its device from the list.
 - **No USB scanner detected.**
-  - Check Settings > Platform support: the USB bus must be visible.
+  - Check Settings > Drivers & platform: the USB bus must be visible.
   - The container needs `devices: ["/dev/bus/usb:/dev/bus/usb"]` and a `group_add` with the gid that owns `/dev/bus/usb/*/*` (see [USB scanners](#usb-scanners-sane)).
   - Docker Desktop cannot pass USB through.
   - The free SANE backends do not support every scanner; some Epson models need [Epson Scan 2](#epson-scan-2).
 - **"Self-signed certificate" prompt.** This is normal for network scanners. Choose "Trust and add" to trust the certificate for that scanner only.
 - **Epson driver uploaded, scanner missing.**
-  - The `drivers` service prepares it within seconds; if Settings > Scanner drivers says it has not picked up the change, run `docker compose up -d` (the service is not running). The app needs no restart.
-  - Settings > Scanner drivers shows whether the driver is prepared and, if preparation failed, the end of its log and "Retry preparation".
+  - The `drivers` service prepares it within seconds; if Settings > Drivers & platform says it has not picked up the change, run `docker compose up -d` (the service is not running). The app needs no restart.
+  - Settings > Drivers & platform shows whether the driver is prepared and, if preparation failed, the end of its log and "Retry preparation".
   - A Wi-Fi scanner also needs its IP address on that page.
 - **Prints merged or missed.** Fix the boxes in Split, or rescan with a dark sheet and gaps.
 - **Photo upside down.** Rotate it in Review. The automatic guess comes from the faces found and an orientation model, and both can be wrong.

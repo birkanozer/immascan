@@ -1,7 +1,7 @@
 'use client';
 import {useMutation, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
-import {useRef, useState} from 'react';
+import {useId, useRef, useState} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import type {Scanner} from '@/lib/scan';
@@ -10,6 +10,10 @@ import type {Scanner} from '@/lib/scan';
 export function AddScanner({onAdded}: {onAdded?: (id: string) => void}) {
   const t = useTranslations();
   const qc = useQueryClient();
+  const id = useId();
+  const titleId = `${id}-title`;
+  const urlId = `${id}-url`;
+  const hintId = `${id}-hint`;
   const dialog = useRef<HTMLDialogElement>(null);
   const [url, setUrl] = useState('');
   const add = useMutation({
@@ -29,30 +33,33 @@ export function AddScanner({onAdded}: {onAdded?: (id: string) => void}) {
       <button type="button" className="btn" onClick={() => dialog.current?.showModal()}>
         {t('scan.addByUrl')}
       </button>
-      <dialog ref={dialog} aria-labelledby="add-title" onClose={() => add.reset()}>
+      <dialog ref={dialog} aria-labelledby={titleId} onClose={() => add.reset()}>
         <form
           onSubmit={(e) => {
             e.preventDefault();
             add.mutate(false);
           }}
         >
-          <h2 id="add-title">{t('add.title')}</h2>
-          <label>
-            {t('add.url')}
+          <h2 id={titleId}>{t('add.title')}</h2>
+          <div className="field">
+            <label htmlFor={urlId}>{t('add.url')}</label>
+            <small className="hint" id={hintId}>
+              {t('add.hint')}
+            </small>
             <input
+              id={urlId}
               type="url"
               required
               autoFocus
               value={url}
               placeholder="https://scanner.local/eSCL"
-              aria-describedby="add-hint"
+              aria-describedby={hintId}
               onChange={(e) => {
                 setUrl(e.target.value);
                 if (add.isError) add.reset();
               }}
             />
-          </label>
-          <small id="add-hint">{t('add.hint')}</small>
+          </div>
           {untrusted ? (
             <p role="alert">{t('add.untrusted')}</p>
           ) : (

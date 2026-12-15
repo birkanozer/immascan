@@ -1,6 +1,7 @@
 'use client';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
+import {useId} from 'react';
 import {api} from '@/lib/api';
 import type {DefaultPreset} from '@/lib/colour';
 import {errorCode, errorKey} from '@/lib/errors';
@@ -13,6 +14,7 @@ export function AutoColourSettings() {
   const t = useTranslations('autoColour');
   const te = useTranslations();
   const qc = useQueryClient();
+  const helpId = useId();
   const saved = useQuery({queryKey: ['auto-colour'], queryFn: () => api<AutoColour>('/settings/auto_colour')});
   const save = useMutation({
     mutationFn: (v: AutoColour) => api<AutoColour>('/settings/auto_colour', 'PUT', v), // sent whole
@@ -23,20 +25,28 @@ export function AutoColourSettings() {
   return (
     <section>
       <h2>{t('title')}</h2>
-      <label className="check">
-        <input type="checkbox" checked={saved.data.enabled} disabled={save.isPending} aria-describedby="auto-colour-help" onChange={(e) => save.mutate({...saved.data, enabled: e.target.checked})} />
-        {t('label')}
-      </label>
+      <div className="field">
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={saved.data.enabled}
+            disabled={save.isPending}
+            aria-describedby={helpId}
+            onChange={(e) => save.mutate({...saved.data, enabled: e.target.checked})}
+          />
+          {t('label')}
+        </label>
+        <small className="hint" id={helpId}>
+          {t('help')}
+        </small>
+      </div>
       <DefaultPresetSelect
         label={t('preset')}
+        hint={t('presetHelp')}
         value={saved.data.preset}
         disabled={save.isPending}
-        describedBy="auto-colour-preset-help"
         onChange={(preset) => save.mutate({...saved.data, preset: preset ?? 'auto'})}
       />
-      <p>
-        <small id="auto-colour-help">{t('help')}</small> <small id="auto-colour-preset-help">{t('presetHelp')}</small>
-      </p>
       {error && <p role="alert">{te(errorKey(errorCode(error)))}</p>}
     </section>
   );

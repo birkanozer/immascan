@@ -11,12 +11,13 @@ from typing import ClassVar
 import immascan_api.db
 import pytest
 from fastapi.testclient import TestClient
-from immascan_api import geo, outbound
+from immascan_api import geo, jobs, outbound
+from immascan_api.jobs import JobCancelled
 from immascan_api.main import create_app
 from immascan_api.models import Job, Photo, Scan, Setting
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
-from test_jobs import wait_for
+from test_jobs import add_job, wait_for
 from test_schema import from_revision
 
 
@@ -592,3 +593,99 @@ def test_nearest_nominatim_refuses_redirect_throttles_and_caps_name(
     assert len(r_long.json()["item"]["name"]) == 200
     assert len(Nominatim.seen) == 2
     assert Nominatim.times[1] - Nominatim.times[0] >= 0.5
+
+
+def test_pack_import_reports_progress_and_cancel_leaves_nothing(
+    dump: Path, app_client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    monkeypatch.setattr(geo, "BATCH", 2)
+    monkeypatch.setattr(jobs, "REPORT_SECONDS", 0.0)
+
+    # 1. First install cancelled mid-batch: progress was reported, zero partial rows or files left
+    job_id = add_job(
+        app_client, kind="geo_pack", payload={"pack": "TR"}, status="running", owner="api:1"
+    )
+    real_report = jobs.report
+    seen: list[float] = []
+
+    def cancel_on_batch(payload: dict[str, object], fraction: float) -> bool:
+        seen.append(fraction)
+        if fraction > 0.5:
+            assert app_client.post(f"/api/jobs/{job_id}/cancel").status_code == 200
+        return real_report(payload, fraction)
+
+    monkeypatch.setattr(jobs, "report", cancel_on_batch)
+    with pytest.raises(JobCancelled):
+        geo.import_pack({"pack": "TR", "_job": [job_id, "api:1"]})
+    assert any(0.0 < f <= 0.5 for f in seen) and any(f > 0.5 for f in seen)
+    assert app_client.get("/api/geo/packs").json()["installed"] == []
+    with engine.connect() as c:
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_names").scalar() == 0
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_coords").scalar() == 0
+    assert not (data_dir / "geo" / "TR.zip").exists()
+    assert not list((data_dir / "geo").glob("*.part"))
+
+    # 2. Re-import cancelled mid-batch keeps the existing installed pack intact
+    monkeypatch.setattr(jobs, "report", real_report)
+    install(app_client)
+    re_id = add_job(
+        app_client, kind="geo_pack", payload={"pack": "TR"}, status="running", owner="api:2"
+    )
+
+    def cancel_reimport(payload: dict[str, object], fraction: float) -> bool:
+        if fraction > 0.5:
+            assert app_client.post(f"/api/jobs/{re_id}/cancel").status_code == 200
+        return real_report(payload, fraction)
+
+    monkeypatch.setattr(jobs, "report", cancel_reimport)
+    with pytest.raises(JobCancelled):
+        geo.import_pack({"pack": "TR", "_job": [re_id, "api:2"]})
+    assert app_client.get("/api/geo/packs").json()["installed"][0]["rows"] == 5
+    with engine.connect() as c:
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_names").scalar() == 5
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_coords").scalar() == 5
+    assert (data_dir / "geo" / "TR.zip").exists()
+    assert not list((data_dir / "geo").glob("*.part"))
+
+    # 3. Cancel while throttled (caught at final owns() check): leaves nothing behind
+    monkeypatch.setattr(jobs, "report", real_report)
+    assert app_client.delete("/api/geo/packs/TR").status_code == 204
+    monkeypatch.setattr(jobs, "REPORT_SECONDS", 60.0)
+    late_id = add_job(
+        app_client, kind="geo_pack", payload={"pack": "TR"}, status="running", owner="api:3"
+    )
+    cancelled = False
+
+    def cancel_after_first(payload: dict[str, object], fraction: float) -> bool:
+        nonlocal cancelled
+        ok = real_report(payload, fraction)
+        if not cancelled:
+            cancelled = True
+            assert app_client.post(f"/api/jobs/{late_id}/cancel").status_code == 200
+        return ok
+
+    monkeypatch.setattr(jobs, "report", cancel_after_first)
+    with pytest.raises(JobCancelled):
+        geo.import_pack({"pack": "TR", "_job": [late_id, "api:3"]})
+    assert app_client.get("/api/geo/packs").json()["installed"] == []
+    with engine.connect() as c:
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_names").scalar() == 0
+        assert c.exec_driver_sql("SELECT count(*) FROM geo_coords").scalar() == 0
+    assert not (data_dir / "geo" / "TR.zip").exists()
+    assert not list((data_dir / "geo").glob("*.part"))
+
+
+def test_cancel_after_pack_commit_returns_409_and_keeps_job_done(
+    dump: Path, app_client: TestClient, data_dir: Path
+) -> None:
+    job_id = add_job(
+        app_client, kind="geo_pack", payload={"pack": "TR"}, status="running", owner="api:1"
+    )
+    geo.import_pack({"pack": "TR", "_job": [job_id, "api:1"]})
+    r = app_client.post(f"/api/jobs/{job_id}/cancel")
+    assert (r.status_code, r.json()["detail"]) == (409, "job_already_finished")
+    body = app_client.get(f"/api/jobs/{job_id}").json()
+    assert (body["status"], body["progress"], body["error"]) == ("done", 1.0, None)
+    assert [p["id"] for p in app_client.get("/api/geo/packs").json()["installed"]] == ["TR"]
+    assert (data_dir / "geo" / "TR.zip").exists()

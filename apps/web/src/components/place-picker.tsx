@@ -536,7 +536,7 @@ export function PlacePicker({
 
       {showMapNotice && (
         <p role="note" className="chip">
-          {t('mapNotice')} <Link href="/settings/maps">{t('mapNoticeSwitch')}</Link>{' '}
+          {t('mapNotice')} <Link href="/settings/places#online">{t('mapNoticeSwitch')}</Link>{' '}
           <button
             type="button"
             className="btn btn-sm"

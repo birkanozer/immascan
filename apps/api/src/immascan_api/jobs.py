@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException
 
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
-from immascan_api.db import Db, new_id, now
+from immascan_api.db import Db, make_engine, new_id, now
 from immascan_api.models import Dispatcher, Job, JobStatus
 
 log = logging.getLogger(__name__)
@@ -28,6 +28,7 @@ TICK_SECONDS = 10.0  # beat, heartbeat file, dead-dispatcher check
 # dead; above a tick plus the locked-DB retries, and above the containers' stop grace period
 STALE_SECONDS = 60.0
 RETRY_SECONDS = 30.0  # how long a beat or a result retries on "database is locked"
+REPORT_SECONDS = 1.0  # throttle for live progress updates from handlers
 API = "api"  # the API's dispatcher role; also re-queues jobs claimed before owners existed
 PINNED = ("scan",)  # need the scanner (USB bus, drivers volume): always run in the API container
 HEARTBEAT = "worker.heartbeat"  # in the data dir; the worker container touches it while alive
@@ -42,6 +43,11 @@ class JobLost(JobError):
     Raise it as `JobLost("job_lost")`."""
 
 
+class JobCancelled(JobError):
+    """The job was cancelled (or lost ownership) while running: nothing is kept.
+    Raise it as `JobCancelled("cancelled")`."""
+
+
 def noop(payload: dict[str, Any]) -> None:
     """Does nothing; exists so tests can drive the dispatcher."""
 
@@ -49,7 +55,16 @@ def noop(payload: dict[str, Any]) -> None:
 # Handlers run in worker processes, so they must be importable top-level functions. Feature
 # modules add theirs here at import (main imports every router module).
 NO_RETRY = ("scan_split", "scan_crop")
+CANCELLABLE = {"tile_region", "geo_pack"}
 HANDLERS: dict[str, Callable[[dict[str, Any]], None]] = {"noop": noop}
+
+
+def sweep_parts(data: Path, *subs: str) -> None:
+    """Remove the `.part` files a crashed run left in these data folders; call before any job
+    that writes there can run."""
+    for sub in subs:
+        for part in (data / sub).glob("*.part"):
+            part.unlink(missing_ok=True)
 
 
 def owns(s: Session, payload: dict[str, Any]) -> bool:
@@ -64,6 +79,53 @@ def owns(s: Session, payload: dict[str, Any]) -> bool:
         .values(owner=Job.owner)
     )
     return bool(res.rowcount == 1)  # type: ignore[attr-defined]
+
+
+def complete(s: Session, payload: dict[str, Any]) -> bool:
+    """Like `owns`, and marks the job `done` in the same transaction so a late cancel after the
+    handler's commit cannot flip a finished job to `cancelled`. True outside the dispatcher."""
+    if (job := payload.get("_job")) is None:
+        return True
+    res = s.execute(
+        update(Job)
+        .where(Job.id == job[0], Job.owner == job[1], Job.status == JobStatus.RUNNING)
+        .values(status=JobStatus.DONE, progress=1.0, finished_at=now())
+    )
+    return bool(res.rowcount == 1)  # type: ignore[attr-defined]
+
+
+_reported: dict[tuple[str, str], float] = {}
+
+
+def report(payload: dict[str, Any], fraction: float) -> bool:
+    """Write `Job.progress` (throttled to ~once a second) while this run still owns the job.
+    Returns False when the run no longer owns it; True for a direct call without `_job`."""
+    if (job := payload.get("_job")) is None:
+        return True
+    key = (str(job[0]), str(job[1]))
+    clock = time.monotonic()
+    if (prev := _reported.get(key)) is not None and clock - prev < REPORT_SECONDS:
+        return True
+    if len(_reported) > 64:
+        _reported.clear()
+    _reported[key] = clock
+    progress = max(0.0, min(1.0, float(fraction)))
+    engine = make_engine(Settings.from_env().data / "immascan.db")
+    try:
+        with Session(engine) as s, s.begin():
+            res = s.execute(
+                update(Job)
+                .where(Job.id == key[0], Job.owner == key[1], Job.status == JobStatus.RUNNING)
+                .values(progress=progress)
+            )
+            ok = bool(res.rowcount == 1)  # type: ignore[attr-defined]
+    except OperationalError:
+        return True
+    finally:
+        engine.dispose()
+    if not ok:
+        _reported.pop(key, None)
+    return ok
 
 
 def _retry[T](fn: Callable[..., T], *args: Any) -> T:
@@ -96,13 +158,15 @@ def _claim(
         row = s.execute(
             update(Job)
             .where(Job.id == job_id, Job.status == JobStatus.QUEUED)
-            .values(status=JobStatus.RUNNING, started_at=now(), owner=owner)
+            .values(status=JobStatus.RUNNING, started_at=now(), owner=owner, progress=0.0)
             .returning(Job.id, Job.kind, Job.payload)
         ).first()
     return (row.id, row.kind, row.payload, owner) if row else None
 
 
-def _finish(engine: Engine, job_id: str, owner: str, error: str | None) -> None:
+def _finish(
+    engine: Engine, job_id: str, owner: str, error: str | None, warn_lost: bool = True
+) -> None:
     done = error is None
     with Session(engine) as s, s.begin():
         res = s.execute(
@@ -111,14 +175,23 @@ def _finish(engine: Engine, job_id: str, owner: str, error: str | None) -> None:
             .where(Job.id == job_id, Job.status == JobStatus.RUNNING, Job.owner == owner)
             .values(
                 status=JobStatus.DONE if done else JobStatus.FAILED,
-                # shortcut: progress jumps 0 -> 1 on completion, upgrade when a handler needs
-                # live progress (child process would write it to the DB or a queue).
                 progress=1.0 if done else Job.progress,
                 error=error,
                 finished_at=now(),
             )
         )
-    if res.rowcount == 0:  # type: ignore[attr-defined]
+        if (
+            res.rowcount == 0  # type: ignore[attr-defined]
+            and done
+            and s.scalar(
+                select(Job.id).where(
+                    Job.id == job_id, Job.status == JobStatus.DONE, Job.owner == owner
+                )
+            )
+            is not None
+        ):
+            return
+    if res.rowcount == 0 and warn_lost:  # type: ignore[attr-defined]
         log.warning("job %s: taken for dead before it finished, result dropped", job_id)
 
 
@@ -231,6 +304,7 @@ async def run_dispatcher(
         nonlocal pool
         used = pool
         error = None
+        cancelled = False
         try:
             if (handler := HANDLERS.get(kind)) is None:
                 error = "unknown_kind"
@@ -247,12 +321,13 @@ async def run_dispatcher(
                 pool = new_pool(workers)
             used.shutdown(wait=False)
         except Exception as e:
+            cancelled = isinstance(e, JobCancelled)
             # no traceback, bounded size
             error = str(e) if isinstance(e, JobError) else f"{type(e).__name__}: {e}"[:500]
             if not isinstance(e, JobError):  # an unexpected failure: the kind and id only
                 log.warning("job %s (%s) failed: %s", job_id, kind, type(e).__name__)
         try:
-            await asyncio.to_thread(_retry, _finish, engine, job_id, owner, error)
+            await asyncio.to_thread(_retry, _finish, engine, job_id, owner, error, not cancelled)
         except Exception:  # row stays `running`; re-queued at this role's next start
             log.exception("job dispatcher: recording result of job %s failed", job_id)
 
@@ -320,10 +395,15 @@ class JobPage(BaseModel):
 
 @router.get("")
 def list_jobs(
-    db: Db, limit: Annotated[int, Query(ge=1, le=200)] = 50, cursor: str | None = None
+    db: Db,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    cursor: str | None = None,
+    kind: str | None = None,
 ) -> JobPage:
     """Newest first (UUIDv7 ids sort by creation time); `cursor` is the last id seen."""
     stmt = select(Job).order_by(Job.id.desc()).limit(limit + 1)
+    if kind:
+        stmt = stmt.where(Job.kind == kind)
     if cursor:
         stmt = stmt.where(Job.id < cursor)
     rows = list(db.scalars(stmt))
@@ -354,14 +434,40 @@ def retry_job(job_id: str, db: Db) -> JobOut:
         raise HTTPException(409, "job_not_retryable")
     job = db.scalars(
         update(Job)
-        .where(Job.id == job_id, Job.status == JobStatus.FAILED)
+        .where(
+            Job.id == job_id,
+            Job.status == JobStatus.FAILED,
+            or_(Job.error.is_(None), Job.error != "cancelled"),
+        )
         .values(
             status=JobStatus.QUEUED, progress=0.0, error=None, started_at=None, finished_at=None
         )
         .returning(Job)
     ).one_or_none()
     if job is None:
-        _get(db, job_id)  # 404 when missing
+        if _get(db, job_id).error == "cancelled":  # 404 when missing
+            raise HTTPException(409, "job_cancelled")
         raise HTTPException(409, "job_not_failed")
+    db.commit()
+    return JobOut.model_validate(job)
+
+
+@router.post("/{job_id}/cancel")
+def cancel_job(job_id: str, db: Db) -> JobOut:
+    if (old := db.get(Job, job_id)) is not None and old.kind not in CANCELLABLE:
+        raise HTTPException(409, "job_not_cancellable")
+    job = db.scalars(
+        update(Job)
+        .where(
+            Job.id == job_id,
+            Job.kind.in_(CANCELLABLE),
+            Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
+        )
+        .values(status=JobStatus.FAILED, error="cancelled", owner=None, finished_at=now())
+        .returning(Job)
+    ).one_or_none()
+    if job is None:
+        _get(db, job_id)  # 404 when missing
+        raise HTTPException(409, "job_already_finished")
     db.commit()
     return JobOut.model_validate(job)

@@ -96,13 +96,13 @@ test('every screen passes axe, light and dark', async ({page}) => {
   await waitReviewRendered(page, 2);
 
   // offline map regions: a country fills the corners
-  await page.goto('/en/settings/maps/');
+  await page.goto('/en/settings/places/#maps');
   await page.getByLabel('Choose a country').selectOption({label: 'Germany'});
   await expect(page.getByLabel('West (longitude)')).toHaveValue(/5\.86/);
   await expect(page.getByRole('textbox', {name: 'Name', exact: true})).toHaveValue('Germany');
   await expect(page.getByLabel('Choose a country')).toHaveValue('DE'); // the pick stays shown
 
-  const screens = [split, '/en/scan/', '/en/review/', '/en/people/', '/en/export/', '/en/jobs/', '/en/settings/', '/en/settings/scanners/', '/en/settings/maps/', '/en/settings/places/', '/en/settings/platform/', '/en/albums/', '/en/gallery/'];
+  const screens = [split, '/en/scan/', '/en/review/', '/en/people/', '/en/export/', '/en/jobs/', '/en/settings/', '/en/settings/scanners/', '/en/settings/places/', '/en/settings/drivers/', '/en/albums/', '/en/gallery/'];
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({colorScheme: scheme});
     for (const url of screens) {
@@ -326,4 +326,207 @@ test('details date typed on photo 1 and Ctrl+Enter at once saves to photo 1 only
   expect(p1.status).toBe('ready');
   expect(p1.date.text).toBe('1982');
   expect(p2.date.text).toBeNull();
+});
+
+// Review Focus 4: old /settings/platform bookmark lands on /settings/drivers in the same locale,
+// and the merged page passes axe at 390 and 1440 px.
+test('settings/platform redirects to settings/drivers in EN and TR and passes axe at 390 and 1440px', async ({page}) => {
+  await login(page);
+  const cases = [
+    {
+      lang: 'en',
+      title: 'Drivers & platform',
+      nav: 'Settings',
+      tabs: ['General', 'Scanners', 'Drivers & platform', 'Places & maps'],
+    },
+    {
+      lang: 'tr',
+      title: 'Sürücüler ve platform',
+      nav: 'Ayarlar',
+      tabs: ['Genel', 'Tarayıcılar', 'Sürücüler ve platform', 'Yerler ve haritalar'],
+    },
+  ] as const;
+
+  for (const {lang, title, nav, tabs} of cases) {
+    await page.goto(`/${lang}/settings/platform/`);
+    await expect(page).toHaveURL(new RegExp(`/${lang}/settings/drivers/?$`));
+    await expect(page.getByRole('heading', {level: 1, name: title})).toBeVisible();
+    await expect(page.locator('[aria-busy="true"]')).toHaveCount(0, {timeout: 30_000});
+    const subnav = page.getByRole('navigation', {name: nav});
+    await expect(subnav.getByRole('link')).toHaveText([...tabs]);
+    await expect(subnav.getByRole('link', {name: title})).toHaveAttribute('aria-current', 'page');
+  }
+
+  for (const viewport of [
+    {width: 390, height: 844},
+    {width: 1440, height: 900},
+  ]) {
+    await page.setViewportSize(viewport);
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({colorScheme: scheme});
+      for (const {lang, title} of cases) {
+        await page.goto(`/${lang}/settings/drivers/`);
+        await expect(page.getByRole('heading', {level: 1, name: title})).toBeVisible();
+        await expect(page.locator('[aria-busy="true"]')).toHaveCount(0, {timeout: 30_000});
+        await expect(page.locator('dl')).toBeVisible();
+        await expect(page.locator('.dropzone')).toBeVisible();
+        await expectAccessible(page);
+      }
+    }
+  }
+});
+
+// Review Focus 4: old /settings/maps bookmark lands on /settings/places#maps in the same locale
+// with the maps section in view, and the merged page passes axe at 390 and 1440 px.
+test('settings/maps redirects to settings/places#maps in EN and TR and passes axe at 390 and 1440px', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  await login(page);
+  const cases = [
+    {lang: 'en', title: 'Places & maps', nav: 'Settings', mapsHeading: 'Offline regions'},
+    {lang: 'tr', title: 'Yerler ve haritalar', nav: 'Ayarlar', mapsHeading: 'Çevrimdışı bölgeler'},
+  ] as const;
+
+  for (const {lang, title, nav, mapsHeading} of cases) {
+    await page.goto(`/${lang}/settings/maps/`);
+    await expect(page).toHaveURL(new RegExp(`/${lang}/settings/places/?#maps$`));
+    await expect(page.getByRole('heading', {level: 1, name: title})).toBeVisible();
+    await expect(page.locator('[aria-busy="true"]')).toHaveCount(0, {timeout: 30_000});
+    await page.waitForLoadState('networkidle');
+    const heading = page.getByRole('heading', {level: 2, name: mapsHeading});
+    await expect(page.locator('#maps')).toBeInViewport();
+    await expect(heading).toBeInViewport();
+    await expect
+      .poll(async () => {
+        const top = await heading.evaluate((el) => el.getBoundingClientRect().top);
+        return top >= 0 && top <= 100;
+      })
+      .toBe(true);
+    const subnav = page.getByRole('navigation', {name: nav});
+    await expect(subnav.getByRole('link', {name: title})).toHaveAttribute('aria-current', 'page');
+  }
+
+  // Fallback "Moved to" links work even with JavaScript disabled
+  const noJs = await browser.newContext({baseURL, javaScriptEnabled: false});
+  try {
+    const p = await noJs.newPage();
+    await p.goto('/en/settings/platform/');
+    await expect(p.getByRole('link', {name: 'Drivers & platform'})).toHaveAttribute(
+      'href',
+      /^\/en\/settings\/drivers\/?$/,
+    );
+    await p.goto('/en/settings/maps/');
+    await expect(p.getByRole('link', {name: 'Places & maps'})).toHaveAttribute(
+      'href',
+      /^\/en\/settings\/places\/?#maps$/,
+    );
+  } finally {
+    await noJs.close();
+  }
+
+  // Opening #online ("Switch online tiles off") lands on the Online section without mounting MapView
+  await page.goto('/en/settings/places/#online');
+  await expect(page.getByRole('heading', {level: 1, name: 'Places & maps'})).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  await expect(page.locator('#online')).toBeInViewport();
+  await expect(page.locator('#maps [role="application"]')).toHaveCount(0);
+
+  for (const viewport of [
+    {width: 390, height: 844},
+    {width: 1440, height: 900},
+  ]) {
+    await page.setViewportSize(viewport);
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({colorScheme: scheme});
+      for (const {lang, title, mapsHeading} of cases) {
+        await page.goto(`/${lang}/settings/places/`);
+        await expect(page.getByRole('heading', {level: 1, name: title})).toBeVisible();
+        await expect(page.getByRole('heading', {level: 2, name: mapsHeading})).toBeVisible();
+        await expect(page.locator('[aria-busy="true"]')).toHaveCount(0, {timeout: 30_000});
+        await expectAccessible(page);
+      }
+    }
+  }
+});
+
+// Review Focus 5: all four settings pages pass axe at 390 and 1440 px, light and dark, EN and TR;
+// no horizontal overflow at 390 px (including long Turkish help lines); hints wire aria-describedby.
+test('all four settings pages pass axe, fit 390px without overflow, and wire hint descriptions', async ({page}) => {
+  await login(page);
+
+  const locales = [
+    {
+      lang: 'en',
+      pages: [
+        {path: 'settings/', heading: 'Settings', hasHints: true},
+        {path: 'settings/scanners/', heading: 'Scanners', hasHints: false},
+        {path: 'settings/drivers/', heading: 'Drivers & platform', hasHints: true},
+        {path: 'settings/places/', heading: 'Places & maps', hasHints: true},
+      ],
+      zoomLabel: 'Detail level (zoom)',
+      zoomHint: 'Each extra level roughly doubles the size. Around 12 shows streets.',
+    },
+    {
+      lang: 'tr',
+      pages: [
+        {path: 'settings/', heading: 'Ayarlar', hasHints: true},
+        {path: 'settings/scanners/', heading: 'Tarayıcılar', hasHints: false},
+        {path: 'settings/drivers/', heading: 'Sürücüler ve platform', hasHints: true},
+        {path: 'settings/places/', heading: 'Yerler ve haritalar', hasHints: true},
+      ],
+      zoomLabel: 'Ayrıntı düzeyi (yakınlaştırma)',
+      zoomHint: 'Her ek düzey boyutu yaklaşık iki katına çıkarır. 12 civarı sokakları gösterir.',
+    },
+  ] as const;
+
+  for (const {lang, zoomLabel, zoomHint} of locales) {
+    await page.goto(`/${lang}/settings/places/`);
+    await expect(page.locator('[aria-busy="true"]')).toHaveCount(0, {timeout: 30_000});
+    await expect(page.getByLabel(zoomLabel, {exact: true})).toHaveAccessibleDescription(zoomHint);
+  }
+
+  for (const viewport of [
+    {width: 390, height: 844},
+    {width: 1440, height: 900},
+  ]) {
+    await page.setViewportSize(viewport);
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({colorScheme: scheme});
+      for (const {lang, pages} of locales) {
+        for (const {path, heading, hasHints} of pages) {
+          const tag = `${viewport.width}x${viewport.height} ${scheme} ${lang} /${lang}/${path}`;
+          await page.goto(`/${lang}/${path}`);
+          await expect(page.getByRole('heading', {level: 1, name: heading})).toBeVisible();
+          await expect(page.locator('[aria-busy="true"]')).toHaveCount(0, {timeout: 30_000});
+          await page.waitForLoadState('networkidle');
+          if (hasHints) await expect(page.locator('.hint').first()).toBeVisible();
+          const unlinkedHints = await page.evaluate(() => {
+            const described = new Set(
+              Array.from(document.querySelectorAll('[aria-describedby]')).flatMap((el) =>
+                (el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean),
+              ),
+            );
+            return Array.from(document.querySelectorAll('.hint[id]'))
+              .filter((el) => !described.has(el.id))
+              .map((el) => el.id);
+          });
+          expect(unlinkedHints, `${tag} unlinked hints`).toEqual([]);
+          if (viewport.width === 390) {
+            const {scrollWidth, clientWidth, overflowingHints} = await page.evaluate(() => {
+              const cw = document.documentElement.clientWidth;
+              const bad = Array.from(document.querySelectorAll('.hint'))
+                .filter((el) => el.getBoundingClientRect().right > cw + 1)
+                .map((el) => el.textContent?.slice(0, 40) ?? '');
+              return {scrollWidth: document.documentElement.scrollWidth, clientWidth: cw, overflowingHints: bad};
+            });
+            expect(scrollWidth, `${tag} horizontal overflow`).toBeLessThanOrEqual(clientWidth);
+            expect(overflowingHints, `${tag} overflowing hints`).toEqual([]);
+          }
+          await expectAccessible(page);
+        }
+      }
+    }
+  }
 });

@@ -1,5 +1,6 @@
 'use client';
 import {useTranslations} from 'next-intl';
+import {useId} from 'react';
 import {type DefaultPreset, PRESETS} from '@/lib/colour';
 import type {ColourChoice} from '@/lib/scan';
 
@@ -26,20 +27,33 @@ export function DefaultPresetSelect({
   label,
   follow,
   disabled,
-  describedBy,
+  hint,
 }: {
   value: DefaultPreset | null;
   onChange: (p: DefaultPreset | null) => void;
   label: string;
   follow?: string;
   disabled?: boolean;
-  describedBy?: string;
+  hint?: string;
 }) {
   const t = useTranslations('restore');
+  const id = useId();
+  const hintId = `${id}-hint`;
   return (
-    <label>
-      {label}
-      <select value={value ?? ''} disabled={disabled} aria-describedby={describedBy} onChange={(e) => onChange((e.target.value || null) as DefaultPreset | null)}>
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      {hint && (
+        <small className="hint" id={hintId}>
+          {hint}
+        </small>
+      )}
+      <select
+        id={id}
+        value={value ?? ''}
+        disabled={disabled}
+        aria-describedby={hint ? hintId : undefined}
+        onChange={(e) => onChange((e.target.value || null) as DefaultPreset | null)}
+      >
         {follow && <option value="">{follow}</option>}
         <option value="auto">{t('presetAuto')}</option>
         {PRESETS.map((p) => (
@@ -48,6 +62,6 @@ export function DefaultPresetSelect({
           </option>
         ))}
       </select>
-    </label>
+    </div>
   );
 }

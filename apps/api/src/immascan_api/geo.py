@@ -18,18 +18,19 @@ import zipfile
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import IO, Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, text
+from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
 from immascan_api import jobs, outbound
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, now
-from immascan_api.jobs import JobError
+from immascan_api.jobs import JobCancelled, JobError
 from immascan_api.models import GeoPack, Job, Place, Setting
 
 log = logging.getLogger(__name__)
@@ -60,29 +61,43 @@ router = APIRouter(prefix="/api", tags=["geo"], dependencies=[Depends(require_se
 
 
 @contextlib.contextmanager
-def _download(url: str, version: str) -> Iterator[Iterator[bytes]]:
+def _download(url: str, version: str) -> Iterator[tuple[Iterator[bytes], int | None]]:
     headers = {"User-Agent": UA.format(version)}
     if url.startswith("file:"):  # operator-set, the tests' fake server: no network involved
         req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=60) as src:
-            yield iter(lambda: src.read(1 << 20), b"")
+            cl = src.headers.get("Content-Length")
+            length = int(cl) if cl and cl.isdigit() else None
+            yield iter(lambda: src.read(1 << 20), b""), length
     else:  # redirects are followed (a mirror may redirect) but every hop is checked
         with outbound.stream(url, headers, hops=3, timeout=60) as r:
+            cl = r.headers.get("content-length")
+            length = int(cl) if cl and cl.isdigit() else None
             deadline = time.monotonic() + 3600
-            yield outbound.chunks(r, deadline, MAX_DOWNLOAD, "download_too_large", "unreachable")
+            yield (
+                outbound.chunks(r, deadline, MAX_DOWNLOAD, "download_too_large", "unreachable"),
+                length,
+            )
 
 
-def _fetch(url: str, dest: Path, version: str) -> None:
+def _fetch(
+    url: str,
+    dest: Path,
+    version: str,
+    on_progress: Callable[[int, int | None], None] | None = None,
+) -> None:
     # one part file per process: two imports share the lookup files, and replace is atomic
     part = dest.with_suffix(f"{dest.suffix}.{os.getpid()}.part")
     try:
-        with _download(url, version) as src, part.open("wb") as out:
+        with _download(url, version) as (src, total), part.open("wb") as out:
             size = 0
             for chunk in src:
                 size += len(chunk)
                 if size > MAX_DOWNLOAD:
                     raise ValueError("download too large")
                 out.write(chunk)
+                if on_progress is not None:
+                    on_progress(size, total)
         part.replace(dest)
     finally:
         part.unlink(missing_ok=True)
@@ -94,23 +109,22 @@ def _lookup(path: Path, key: int, value: int) -> dict[str, str]:
         return {r[key]: r[value] for r in rows if len(r) > max(key, value)}
 
 
-def _rows(zf: zipfile.ZipFile, pack: str, admin1: dict[str, str], countries: dict[str, str]) -> Any:
-    with zf.open(f"{pack}.txt") as raw:
-        for r in csv.reader(io.TextIOWrapper(raw, encoding="utf-8", newline=""), delimiter="\t"):
-            if len(r) < 15 or r[6] not in FEATURES:
-                continue
-            yield (
-                r[1],
-                r[2],
-                r[3],
-                admin1.get(f"{r[8]}.{r[10]}", ""),
-                countries.get(r[8], r[8]),
-                float(r[4]),
-                float(r[5]),
-                int(r[14] or 0),
-                int(r[0]),
-                pack,
-            )
+def _rows(raw: IO[bytes], pack: str, admin1: dict[str, str], countries: dict[str, str]) -> Any:
+    for r in csv.reader(io.TextIOWrapper(raw, encoding="utf-8", newline=""), delimiter="\t"):
+        if len(r) < 15 or r[6] not in FEATURES:
+            continue
+        yield (
+            r[1],
+            r[2],
+            r[3],
+            admin1.get(f"{r[8]}.{r[10]}", ""),
+            countries.get(r[8], r[8]),
+            float(r[4]),
+            float(r[5]),
+            int(r[14] or 0),
+            int(r[0]),
+            pack,
+        )
 
 
 def import_pack(payload: dict[str, Any]) -> None:
@@ -120,68 +134,95 @@ def import_pack(payload: dict[str, Any]) -> None:
     pack: str = payload["pack"]
     if pack not in PACKS:
         raise ValueError("unknown pack")
+
+    def report(fraction: float) -> None:
+        if not jobs.report(payload, fraction):
+            raise JobCancelled("cancelled")
+
     settings = Settings.from_env()
     geo = settings.data / "geo"
     geo.mkdir(parents=True, exist_ok=True)
-    for name in (f"{pack}.zip", "admin1CodesASCII.txt", "countryInfo.txt"):
-        _fetch(f"{settings.geonames_url}/{name}", geo / name, settings.version)
-    admin1 = _lookup(geo / "admin1CodesASCII.txt", 0, 1)
-    countries = _lookup(geo / "countryInfo.txt", 0, 4)
-    engine = make_engine(settings.data / "immascan.db")
-    insert = (
-        "INSERT INTO geo_names(name, ascii, alt_names, admin1, country, lat, lon, population, "
-        "geonameid, pack) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-    )
-    insert_coords = (
-        "INSERT OR REPLACE INTO geo_coords"
-        "(pack, geonameid, name, admin1, country, lat, lon, population) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-    )
-    # Staging pack id (never in geo_packs, so live lookups ignore it) keeps an existing pack's
-    # geo_coords intact if a re-import fails mid-way, without depending on FTS5 rowids.
-    staging = f"~{pack}"
-
-    def coord_rows(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
-        return [(staging, r[8], r[0], r[3], r[4], r[5], r[6], r[7]) for r in rows]
-
-    # New rows are added next to the old ones (search shows each geonameid once), the old rows
-    # go in one short transaction at the end: a failed import leaves the installed pack intact.
-    with engine.begin() as c:
-        last_old = c.exec_driver_sql("SELECT coalesce(max(rowid), 0) FROM geo_names").scalar()
-        c.exec_driver_sql("DELETE FROM geo_coords WHERE pack = ?", (staging,))
+    zip_part = geo / f"{pack}.{os.getpid()}.part"
     try:
-        total, batch = 0, []
-        with zipfile.ZipFile(geo / f"{pack}.zip") as zf:
-            for row in _rows(zf, pack, admin1, countries):
-                batch.append(row)
-                if len(batch) == BATCH:
-                    with engine.begin() as c:
-                        c.exec_driver_sql(insert, batch)
-                        c.exec_driver_sql(insert_coords, coord_rows(batch))
-                    total, batch = total + len(batch), []
+        _fetch(
+            f"{settings.geonames_url}/{pack}.zip",
+            zip_part,
+            settings.version,
+            lambda done, size: report(0.5 * done / size if size else 0.0),
+        )
+        for name in ("admin1CodesASCII.txt", "countryInfo.txt"):
+            _fetch(
+                f"{settings.geonames_url}/{name}",
+                geo / name,
+                settings.version,
+                lambda _d, _s: report(0.5),
+            )
+        admin1 = _lookup(geo / "admin1CodesASCII.txt", 0, 1)
+        countries = _lookup(geo / "countryInfo.txt", 0, 4)
+        engine = make_engine(settings.data / "immascan.db")
+        insert = (
+            "INSERT INTO geo_names(name, ascii, alt_names, admin1, country, lat, lon, population, "
+            "geonameid, pack) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        )
+        insert_coords = (
+            "INSERT OR REPLACE INTO geo_coords"
+            "(pack, geonameid, name, admin1, country, lat, lon, population) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        )
+        # Staging pack id (never in geo_packs, so live lookups ignore it) keeps an existing pack's
+        # geo_coords intact if a re-import fails mid-way, without depending on FTS5 rowids.
+        staging = f"~{pack}"
+
+        def coord_rows(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+            return [(staging, r[8], r[0], r[3], r[4], r[5], r[6], r[7]) for r in rows]
+
+        # New rows are added next to the old ones (search shows each geonameid once), the old rows
+        # go in one short transaction at the end: a failed import leaves the installed pack intact.
         with engine.begin() as c:
-            if batch:
-                c.exec_driver_sql(insert, batch)
-                c.exec_driver_sql(insert_coords, coord_rows(batch))
-            total += len(batch)
-            c.exec_driver_sql(
-                "DELETE FROM geo_names WHERE pack = ? AND rowid <= ?", (pack, last_old)
-            )
-            c.exec_driver_sql("DELETE FROM geo_coords WHERE pack = ?", (pack,))
-            c.exec_driver_sql("UPDATE geo_coords SET pack = ? WHERE pack = ?", (pack, staging))
-            c.exec_driver_sql(
-                "INSERT OR REPLACE INTO geo_packs(id, downloaded_at, rows) VALUES (?, ?, ?)",
-                (pack, now(), total),
-            )
-    except BaseException:
-        with engine.begin() as c:
-            c.exec_driver_sql(
-                "DELETE FROM geo_names WHERE pack = ? AND rowid > ?", (pack, last_old)
-            )
+            last_old = c.exec_driver_sql("SELECT coalesce(max(rowid), 0) FROM geo_names").scalar()
             c.exec_driver_sql("DELETE FROM geo_coords WHERE pack = ?", (staging,))
-        raise
+        try:
+            total, batch = 0, []
+            with zipfile.ZipFile(zip_part) as zf:
+                file_size = zf.getinfo(f"{pack}.txt").file_size or 1
+                with zf.open(f"{pack}.txt") as raw:
+                    for row in _rows(raw, pack, admin1, countries):
+                        batch.append(row)
+                        if len(batch) == BATCH:
+                            with engine.begin() as c:
+                                c.exec_driver_sql(insert, batch)
+                                c.exec_driver_sql(insert_coords, coord_rows(batch))
+                            total, batch = total + len(batch), []
+                            report(0.5 + 0.5 * raw.tell() / file_size)
+            with Session(engine) as s, s.begin():
+                if not jobs.complete(s, payload):
+                    raise JobCancelled("cancelled")
+                c = s.connection()
+                if batch:
+                    c.exec_driver_sql(insert, batch)
+                    c.exec_driver_sql(insert_coords, coord_rows(batch))
+                total += len(batch)
+                c.exec_driver_sql(
+                    "DELETE FROM geo_names WHERE pack = ? AND rowid <= ?", (pack, last_old)
+                )
+                c.exec_driver_sql("DELETE FROM geo_coords WHERE pack = ?", (pack,))
+                c.exec_driver_sql("UPDATE geo_coords SET pack = ? WHERE pack = ?", (pack, staging))
+                c.exec_driver_sql(
+                    "INSERT OR REPLACE INTO geo_packs(id, downloaded_at, rows) VALUES (?, ?, ?)",
+                    (pack, now(), total),
+                )
+                zip_part.replace(geo / f"{pack}.zip")
+        except BaseException:
+            with engine.begin() as c:
+                c.exec_driver_sql(
+                    "DELETE FROM geo_names WHERE pack = ? AND rowid > ?", (pack, last_old)
+                )
+                c.exec_driver_sql("DELETE FROM geo_coords WHERE pack = ?", (staging,))
+            raise
+        finally:
+            engine.dispose()
     finally:
-        engine.dispose()
+        zip_part.unlink(missing_ok=True)
 
 
 jobs.HANDLERS["geo_pack"] = import_pack

@@ -1,12 +1,21 @@
 'use client';
 import {useQuery} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
-import {useState} from 'react';
+import {useId, useState} from 'react';
 import {SettingsNav} from '@/components/settings-nav';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {useApi} from '@/lib/geo';
-import {commonFile, fileFor, hasSupporting, newestDownloads, unsupportedBy, type Drivers, type DriverUpload} from '@/lib/scan';
+import {
+  commonFile,
+  fileFor,
+  hasSupporting,
+  newestDownloads,
+  unsupportedBy,
+  type Drivers,
+  type DriverUpload,
+  type Platform,
+} from '@/lib/scan';
 
 function Err({error}: {error: unknown}) {
   const t = useTranslations();
@@ -29,6 +38,11 @@ function Lacks({version, d}: {version: string | null; d: Drivers}) {
 export default function Page() {
   const t = useTranslations('settings.drivers');
   const tr = useTranslations();
+  const id = useId();
+  const licenceHelpId = `${id}-licence-help`;
+  const ipId = `${id}-ip`;
+  const ipHelpId = `${id}-ip-help`;
+  const platform = useQuery({queryKey: ['platform'], queryFn: () => api<Platform>('/platform')});
   const drivers = useQuery({
     queryKey: ['drivers'],
     queryFn: () => api<Drivers>('/drivers'),
@@ -52,7 +66,9 @@ export default function Page() {
     'drivers',
     'scanners',
   );
+  const p = platform.data;
   const d = drivers.data;
+  const yesNo = (v: boolean) => tr(v ? 'platform.yes' : 'platform.no');
   const take = (files: File[], dropped: string[] = []) => {
     setFolders(dropped);
     setResults([]);
@@ -67,28 +83,70 @@ export default function Page() {
     <>
       <SettingsNav />
       <h1>{t('title')}</h1>
-      <p>{t('intro')}</p>
-      <Err error={drivers.error} />
-      {d && (
-        <>
-          <section aria-labelledby="br-h">
-            <h2 id="br-h">{t('brands')}</h2>
-            <p>{t('brandsHelp')}</p>
-            <ul>
-              {d.brands.map((b) => (
-                <li key={b.id}>
-                  {b.name} ({b.driver}): {t(`brand.${b.status}`)} (
-                  <a href={b.site} target="_blank" rel="noreferrer noopener">
-                    {t('brandSite', {name: b.name})}
-                  </a>
-                  )
-                </li>
-              ))}
-            </ul>
-          </section>
 
-          <section aria-labelledby="dl-h">
-            <h2 id="dl-h">{t('download')}</h2>
+      <section aria-labelledby="inst-h">
+        <h2 id="inst-h">{tr('platform.thisInstall')}</h2>
+        {platform.isError && <p role="alert">{tr(errorKey(errorCode(platform.error)))}</p>}
+        {platform.isPending && <p aria-busy="true">{tr('app.loading')}</p>}
+        {p && (
+          <dl>
+            <dt>{tr('platform.arch')}</dt>
+            <dd>{p.arch}</dd>
+            <dt>{tr('platform.version')}</dt>
+            <dd>{p.version}</dd>
+            <dt>{tr('platform.worker')}</dt>
+            <dd>
+              {tr(`platform.workerState.${p.worker ?? 'app'}`)}
+              {p.worker === null && <p>{tr('platform.workerHint')}</p>}
+            </dd>
+            <dt>{tr('platform.saneBackends')}</dt>
+            <dd>{p.sane_backends.length ? p.sane_backends.join(', ') : tr('platform.none')}</dd>
+            <dt>{tr('platform.usb')}</dt>
+            <dd>{yesNo(p.usb_bus)}</dd>
+            <dt>{tr('platform.mdns')}</dt>
+            <dd>{yesNo(p.mdns)}</dd>
+            <dt>{tr('platform.scanners')}</dt>
+            <dd>{tr('platform.scannersValue', p.scanners)}</dd>
+          </dl>
+        )}
+      </section>
+
+      <section aria-labelledby="drv-h">
+        <h2 id="drv-h">{t('section')}</h2>
+        <p>{t('intro')}</p>
+        <Err error={drivers.error} />
+        {drivers.isPending && <p aria-busy="true">{tr('app.loading')}</p>}
+        {d && (
+          <>
+            <h3>{t('status')}</h3>
+            <p>
+              {t(`state.${d.status.state}`, {version: d.status.version ?? '', arch: d.status.arch ?? ''})}
+              {d.status.state === 'prepared' && ` ${t(d.status.plugin ? 'withPlugin' : 'withoutPlugin')}`}
+            </p>
+            {d.status.state === 'prepared' && <Lacks version={d.status.version} d={d} />}
+            {d.status.state === 'prepared' && d.status.unused.length > 0 && (
+              <p role="status">{t('unused', {files: d.status.unused.join(', '), version: d.status.version ?? ''})}</p>
+            )}
+            {d.status.log_tail.length > 0 && <pre>{d.status.log_tail.join('\n')}</pre>}
+            {d.status.state === 'failed' && d.status.kept && <p>{t('kept', {version: d.status.kept})}</p>}
+            {d.status.state === 'failed' && !d.status.pending && (
+              <button type="button" className="btn" disabled={retry.isPending} onClick={() => retry.mutate(undefined)}>
+                {t('retry')}
+              </button>
+            )}
+            <Err error={retry.error} />
+            {d.status.pending &&
+              (d.status.stalled ? (
+                <p role="status">
+                  {t('stalled')} <code>docker compose up -d</code>
+                </p>
+              ) : (
+                <p role="status" aria-busy="true">
+                  {t('preparing')}
+                </p>
+              ))}
+
+            <h3>{t('download')}</h3>
             <p>{t('downloadHelp', {newest: mine?.version ?? ''})}</p>
             <ul>
               {downloads.map((e) => (
@@ -103,45 +161,8 @@ export default function Page() {
               ))}
             </ul>
             <p>{t('windows')}</p>
-            <h3>{t('yourScanners')}</h3>
-            {d.scanners.length ? (
-              <ul>
-                {d.scanners.map((sc) => {
-                  const file = sc.releases && fileFor(d.allowlist, d.arch, sc.releases);
-                  const name = sc.usb && sc.usb !== sc.name ? `${sc.name} (USB ${sc.usb})` : sc.name;
-                  return (
-                    <li key={sc.name}>
-                      {sc.releases === null
-                        ? t('scanner.unknown', {name})
-                        : !sc.releases.length
-                          ? t('scanner.none', {name})
-                          : hasSupporting(d.files, d.arch, sc.releases)
-                            ? t('scanner.added', {name, versions: sc.releases.join(', ')})
-                            : t(file ? 'scanner.supported' : 'scanner.supportedNoFile', {
-                              name,
-                              versions: sc.releases.join(', '),
-                              file: file?.name ?? '',
-                            })}
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <p>{t('noScanners')}</p>
-            )}
-            <h3>{t('known')}</h3>
-            <ul>
-              {d.releases.map((r) => (
-                <li key={r.version}>
-                  {t('release', {version: r.version, devices: r.devices})}
-                  {r.models.length > 0 && ` ${t('releaseModels', {models: r.models.join(', ')})}`}
-                </li>
-              ))}
-            </ul>
-          </section>
 
-          <section aria-labelledby="up-h">
-            <h2 id="up-h">{t('files')}</h2>
+            <h3>{t('files')}</h3>
             <div
               className={over ? 'dropzone over' : 'dropzone'}
               onDragOver={(e) => {
@@ -230,26 +251,22 @@ export default function Page() {
               <p>{t('noFiles')}</p>
             )}
             <Err error={remove.error} />
-          </section>
 
-          <section aria-labelledby="lic-h">
-            <h2 id="lic-h">{t('licence')}</h2>
-            <p>{t('licenceText')}</p>
-            <label>
+            <h3>{t('licence')}</h3>
+            <p id={licenceHelpId}>{t('licenceText')}</p>
+            <label className="check">
               <input
                 type="checkbox"
                 checked={d.licence_accepted}
                 disabled={licence.isPending}
+                aria-describedby={licenceHelpId}
                 onChange={(e) => licence.mutate(e.target.checked)}
-              />{' '}
+              />
               {t('accept')}
             </label>
             <Err error={licence.error} />
-          </section>
 
-          <section aria-labelledby="net-h">
-            <h2 id="net-h">{t('network')}</h2>
-            <p>{t('networkHelp')}</p>
+            <h3>{t('network')}</h3>
             {d.network.length > 0 && (
               <ul>
                 {d.network.map((n) => (
@@ -272,47 +289,120 @@ export default function Page() {
                 if (ip.trim()) network.mutate([...d.network, ip.trim()]);
               }}
             >
-              <label>
-                {t('ip')}
-                <input value={ip} onChange={(e) => setIp(e.target.value)} inputMode="decimal" />
-              </label>{' '}
+              <div className="field">
+                <label htmlFor={ipId}>{t('ip')}</label>
+                <small className="hint" id={ipHelpId}>
+                  {t('networkHelp')}
+                </small>
+                <input
+                  id={ipId}
+                  value={ip}
+                  aria-describedby={ipHelpId}
+                  onChange={(e) => setIp(e.target.value)}
+                  inputMode="decimal"
+                />
+              </div>
               <button type="submit" className="btn" disabled={network.isPending}>
                 {t('add')}
               </button>
             </form>
             <Err error={network.error} />
-          </section>
+          </>
+        )}
+      </section>
 
-          <section aria-labelledby="st-h">
-            <h2 id="st-h">{t('status')}</h2>
-            <p>
-              {t(`state.${d.status.state}`, {version: d.status.version ?? '', arch: d.status.arch ?? ''})}
-              {d.status.state === 'prepared' && ` ${t(d.status.plugin ? 'withPlugin' : 'withoutPlugin')}`}
-            </p>
-            {d.status.state === 'prepared' && <Lacks version={d.status.version} d={d} />}
-            {d.status.state === 'prepared' && d.status.unused.length > 0 && (
-              <p role="status">{t('unused', {files: d.status.unused.join(', '), version: d.status.version ?? ''})}</p>
-            )}
-            {d.status.log_tail.length > 0 && <pre>{d.status.log_tail.join('\n')}</pre>}
-            {d.status.state === 'failed' && d.status.kept && <p>{t('kept', {version: d.status.kept})}</p>}
-            {d.status.state === 'failed' && !d.status.pending && (
-              <button type="button" className="btn" disabled={retry.isPending} onClick={() => retry.mutate(undefined)}>
-                {t('retry')}
-              </button>
-            )}
-            <Err error={retry.error} />
-            {d.status.pending &&
-              (d.status.stalled ? (
-                <p role="status">
-                  {t('stalled')} <code>docker compose up -d</code>
-                </p>
+      {(d || (p && !drivers.isPending)) && (
+        <section aria-labelledby="sup-h">
+          <h2 id="sup-h">{t('detectedSupport')}</h2>
+          {d && (
+            <>
+              <h3>{t('yourScanners')}</h3>
+              {d.scanners.length ? (
+                <ul>
+                  {d.scanners.map((sc) => {
+                    const file = sc.releases && fileFor(d.allowlist, d.arch, sc.releases);
+                    const name = sc.usb && sc.usb !== sc.name ? `${sc.name} (USB ${sc.usb})` : sc.name;
+                    return (
+                      <li key={sc.name}>
+                        {sc.releases === null
+                          ? t('scanner.unknown', {name})
+                          : !sc.releases.length
+                            ? t('scanner.none', {name})
+                            : hasSupporting(d.files, d.arch, sc.releases)
+                              ? t('scanner.added', {name, versions: sc.releases.join(', ')})
+                              : t(file ? 'scanner.supported' : 'scanner.supportedNoFile', {
+                                  name,
+                                  versions: sc.releases.join(', '),
+                                  file: file?.name ?? '',
+                                })}
+                      </li>
+                    );
+                  })}
+                </ul>
               ) : (
-                <p role="status" aria-busy="true">
-                  {t('preparing')}
-                </p>
-              ))}
-          </section>
-        </>
+                <p>{t('noScanners')}</p>
+              )}
+
+              <h3>{t('known')}</h3>
+              <ul>
+                {d.releases.map((r) => (
+                  <li key={r.version}>
+                    {t('release', {version: r.version, devices: r.devices})}
+                    {r.models.length > 0 && ` ${t('releaseModels', {models: r.models.join(', ')})}`}
+                  </li>
+                ))}
+              </ul>
+
+              <h3>{t('brands')}</h3>
+              <p>{t('brandsHelp')}</p>
+              <ul>
+                {d.brands.map((b) => (
+                  <li key={b.id}>
+                    {b.name} ({b.driver}): {t(`brand.${b.status}`)} (
+                    <a href={b.site} target="_blank" rel="noreferrer noopener">
+                      {t('brandSite', {name: b.name})}
+                    </a>
+                    )
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {p && (
+            <>
+              <h3>{tr('platform.matrix')}</h3>
+              <div className="scroll" role="region" tabIndex={0} aria-label={tr('platform.matrix')}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">{tr('platform.feature')}</th>
+                      {p.matrix.platforms.map((id) => (
+                        <th key={id} scope="col">
+                          {tr(`platform.platforms.${id}`)}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {p.matrix.features.map((f) => (
+                      <tr key={f.id}>
+                        <th scope="row">{tr(`platform.features.${f.id}`)}</th>
+                        {p.matrix.platforms.map((id) => (
+                          <td key={id}>{tr(`platform.values.${f.support[id]}`)}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <ul>
+                {p.matrix.notes.map((n) => (
+                  <li key={n}>{tr(`platform.notes.${n}`)}</li>
+                ))}
+              </ul>
+            </>
+          )}
+        </section>
       )}
     </>
   );

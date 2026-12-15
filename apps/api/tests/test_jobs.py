@@ -466,3 +466,227 @@ def test_worker_process_runs_jobs_beats_and_stops_on_sigterm(data_dir: Path) -> 
     finally:
         proc.kill()
         engine.dispose()
+
+
+def test_report_writes_progress_throttles_and_checks_ownership(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert jobs.report({}, 0.5) is True  # direct call without `_job`
+    engine = fresh_db(data_dir)
+    with Session(engine) as s, s.begin():
+        job = Job(kind="tile_region", payload={}, status="running", owner="api:1")
+        s.add(job)
+        s.flush()
+        job_id = job.id
+    clock = [100.0]
+    monkeypatch.setattr(jobs.time, "monotonic", lambda: clock[0])
+    payload = {"_job": [job_id, "api:1"]}
+
+    def progress() -> float:
+        with Session(engine) as s:
+            return s.get_one(Job, job_id).progress
+
+    assert jobs.report(payload, 0.25) is True
+    assert progress() == 0.25
+    clock[0] += jobs.REPORT_SECONDS / 2
+    assert jobs.report(payload, 0.6) is True  # throttled
+    assert progress() == 0.25
+    clock[0] += jobs.REPORT_SECONDS
+    assert jobs.report(payload, 0.75) is True
+    assert progress() == 0.75
+    with Session(engine) as s, s.begin():
+        s.get_one(Job, job_id).owner = "api:2"
+    clock[0] += jobs.REPORT_SECONDS
+    assert jobs.report(payload, 0.9) is False  # lost ownership
+    assert progress() == 0.75
+    engine.dispose()
+
+
+def _authed_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    from immascan_api.main import create_app
+
+    monkeypatch.setenv("IMMASCAN_DISPATCH", "worker")
+    c = TestClient(create_app())
+    return c
+
+
+def test_cancel_queued_job_is_not_claimed_or_requeued(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _authed_client(monkeypatch) as c:
+        engine: Engine = c.app.state.engine  # type: ignore[attr-defined]
+        with Session(engine) as s:
+            c.cookies.set(auth.COOKIE, auth.issue(c.app.state.secret_key, auth.binding(s)))  # type: ignore[attr-defined]
+        c.headers["X-ImmaScan"] = "1"
+        job_id = add_job(c, kind="tile_region", payload={})
+        r = c.post(f"/api/jobs/{job_id}/cancel")
+        assert r.status_code == 200
+        body = r.json()
+        assert (body["status"], body["error"]) == ("failed", "cancelled")
+        assert body["finished_at"] is not None
+        with Session(engine) as s:
+            assert s.get_one(Job, job_id).owner is None
+        jobs.requeue_own(engine, jobs.API)
+        jobs._tend(engine, "api", {}, true())
+        assert jobs._claim(engine, "w", true()) is None
+        with Session(engine) as s:
+            row = s.get_one(Job, job_id)
+            assert (row.status, row.error, row.owner) == ("failed", "cancelled", None)
+
+
+def test_cancel_rejects_finished_non_cancellable_and_missing(app_client: TestClient) -> None:
+    for status in ("done", "failed"):
+        job_id = add_job(app_client, kind="tile_region", payload={}, status=status)
+        r = app_client.post(f"/api/jobs/{job_id}/cancel")
+        assert (r.status_code, r.json()["detail"]) == (409, "job_already_finished")
+        assert r.headers["content-type"] == "application/problem+json"
+    for kind in ("noop", "scan"):
+        job_id = add_job(app_client, kind=kind, payload={}, status="running", owner="api:1")
+        r = app_client.post(f"/api/jobs/{job_id}/cancel")
+        assert (r.status_code, r.json()["detail"]) == (409, "job_not_cancellable")
+        assert r.headers["content-type"] == "application/problem+json"
+    r = app_client.post("/api/jobs/missing/cancel")
+    assert (r.status_code, r.json()["detail"]) == (404, "job_not_found")
+    assert r.headers["content-type"] == "application/problem+json"
+
+
+def test_cancel_after_requeue_stops_old_and_new_runs(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review Focus 2: after a stale dispatcher's job is re-queued and claimed again, the old run
+    stops on its next report, and cancelling the re-queued job stops the new run too."""
+    clock = [1000.0]
+    monkeypatch.setattr(jobs.time, "monotonic", lambda: clock[0])
+    with _authed_client(monkeypatch) as c:
+        engine: Engine = c.app.state.engine  # type: ignore[attr-defined]
+        with Session(engine) as s:
+            c.cookies.set(auth.COOKIE, auth.issue(c.app.state.secret_key, auth.binding(s)))  # type: ignore[attr-defined]
+        c.headers["X-ImmaScan"] = "1"
+        with Session(engine) as s, s.begin():
+            s.add(Dispatcher(role="w", beat=1))
+            job = Job(kind="tile_region", payload={}, status="running", owner="w:1")
+            s.add(job)
+            s.flush()
+            job_id = job.id
+        seen: dict[str, tuple[int, float]] = {}
+        jobs._tend(engine, "api", seen, true())
+        clock[0] += jobs.STALE_SECONDS
+        jobs._tend(engine, "api", seen, true())
+        claimed = jobs._claim(engine, "api", true())
+        assert claimed is not None and claimed[0] == job_id
+        new_owner = claimed[3]
+        assert jobs.report({"_job": [job_id, "w:1"]}, 0.4) is False  # old run stops
+        assert jobs.report({"_job": [job_id, new_owner]}, 0.3) is True
+        r = c.post(f"/api/jobs/{job_id}/cancel")
+        assert r.status_code == 200
+        assert (r.json()["status"], r.json()["error"]) == ("failed", "cancelled")
+        clock[0] += jobs.REPORT_SECONDS
+        assert jobs.report({"_job": [job_id, new_owner]}, 0.6) is False  # new run stops
+        jobs.requeue_own(engine, "api")
+        with Session(engine) as s:
+            row = s.get_one(Job, job_id)
+            assert (row.status, row.error, row.owner) == ("failed", "cancelled", None)
+
+
+def test_list_filters_by_kind(app_client: TestClient) -> None:
+    add_job(app_client, kind="noop", payload={}, status="done")
+    t1 = add_job(app_client, kind="tile_region", payload={}, status="done")
+    g1 = add_job(app_client, kind="geo_pack", payload={}, status="done")
+    t2 = add_job(app_client, kind="tile_region", payload={}, status="done")
+    page1 = app_client.get("/api/jobs", params={"kind": "tile_region", "limit": 1}).json()
+    assert [j["id"] for j in page1["items"]] == [t2]
+    assert page1["next_cursor"] == t2
+    page2 = app_client.get(
+        "/api/jobs", params={"kind": "tile_region", "limit": 1, "cursor": page1["next_cursor"]}
+    ).json()
+    assert [j["id"] for j in page2["items"]] == [t1]
+    assert page2["next_cursor"] is None
+    geo_page = app_client.get("/api/jobs", params={"kind": "geo_pack"}).json()
+    assert [j["id"] for j in geo_page["items"]] == [g1]
+    assert len(app_client.get("/api/jobs").json()["items"]) == 4
+
+
+def test_report_ignores_locked_db_operational_error(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    engine = fresh_db(data_dir)
+    with Session(engine) as s, s.begin():
+        job = Job(kind="tile_region", payload={}, status="running", owner="api:1")
+        s.add(job)
+        s.flush()
+        job_id = job.id
+    clock = [200.0]
+    monkeypatch.setattr(jobs.time, "monotonic", lambda: clock[0])
+    payload = {"_job": [job_id, "api:1"]}
+    calls = 0
+    real_execute = Session.execute
+
+    def locked_execute(self: Session, *args: object, **kw: object) -> object:
+        nonlocal calls
+        calls += 1
+        raise OperationalError("UPDATE", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(Session, "execute", locked_execute)
+    assert jobs.report(payload, 0.4) is True
+    assert calls == 1
+    clock[0] += jobs.REPORT_SECONDS / 2
+    assert jobs.report(payload, 0.45) is True
+    assert calls == 1  # throttled after the failed write too
+    monkeypatch.setattr(Session, "execute", real_execute)
+    clock[0] += jobs.REPORT_SECONDS
+    assert jobs.report(payload, 0.5) is True
+    with Session(engine) as s:
+        assert s.get_one(Job, job_id).progress == 0.5
+    engine.dispose()
+
+
+def test_retry_refuses_cancelled_job(app_client: TestClient) -> None:
+    job_id = add_job(app_client, kind="tile_region", payload={}, status="failed", error="cancelled")
+    r = app_client.post(f"/api/jobs/{job_id}/retry")
+    assert (r.status_code, r.json()["detail"]) == (409, "job_cancelled")
+    assert r.headers["content-type"] == "application/problem+json"
+    body = app_client.get(f"/api/jobs/{job_id}").json()
+    assert (body["status"], body["error"]) == ("failed", "cancelled")
+
+
+def test_finish_skips_lost_warning_when_cancelled(
+    data_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    engine = fresh_db(data_dir)
+    with Session(engine) as s, s.begin():
+        job = Job(kind="tile_region", payload={}, status="failed", error="cancelled", owner=None)
+        s.add(job)
+        s.flush()
+        job_id = job.id
+    with caplog.at_level(logging.WARNING, logger="immascan_api.jobs"):
+        jobs._finish(engine, job_id, "api:1", "cancelled", warn_lost=False)
+    assert not caplog.records
+    with caplog.at_level(logging.WARNING, logger="immascan_api.jobs"):
+        jobs._finish(engine, job_id, "api:1", "late", warn_lost=True)
+    assert any("taken for dead" in r.message for r in caplog.records)
+    engine.dispose()
+
+
+def test_complete_marks_done_and_finish_accepts_it(
+    app_client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    job_id = add_job(app_client, kind="tile_region", payload={}, status="running", owner="api:1")
+    with Session(engine) as s, s.begin():
+        assert jobs.complete(s, {}) is True
+        assert jobs.complete(s, {"_job": [job_id, "api:1"]}) is True
+        assert jobs.complete(s, {"_job": [job_id, "api:1"]}) is False  # already done
+    r = app_client.post(f"/api/jobs/{job_id}/cancel")
+    assert (r.status_code, r.json()["detail"]) == (409, "job_already_finished")
+    with caplog.at_level(logging.WARNING, logger="immascan_api.jobs"):
+        jobs._finish(engine, job_id, "api:1", None)
+    assert not caplog.records
+    body = app_client.get(f"/api/jobs/{job_id}").json()
+    assert (body["status"], body["progress"], body["error"]) == ("done", 1.0, None)
+    assert body["finished_at"] is not None

@@ -1,7 +1,7 @@
 'use client';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
-import {useState} from 'react';
+import {useId, useState} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 
@@ -12,6 +12,7 @@ export function StageSettings() {
   const t = useTranslations('stageSettings');
   const te = useTranslations();
   const qc = useQueryClient();
+  const helpId = useId();
   const saved = useQuery({queryKey: ['stage-thresholds'], queryFn: () => api<Thresholds>('/settings/stage_thresholds')});
   const [draft, setDraft] = useState<{youth: string; adult: string} | null>(null);
   const save = useMutation({
@@ -27,7 +28,9 @@ export function StageSettings() {
   return (
     <section>
       <h2>{t('title')}</h2>
-      <p>{t('text')}</p>
+      <small className="hint" id={helpId}>
+        {t('text')}
+      </small>
       <form
         className="row"
         onSubmit={(e) => {
@@ -37,11 +40,27 @@ export function StageSettings() {
       >
         <label>
           {t('youth')}
-          <input type="number" min={1} max={100} required value={form.youth} onChange={(e) => setDraft({...form, youth: e.target.value})} />
+          <input
+            type="number"
+            min={1}
+            max={100}
+            required
+            value={form.youth}
+            aria-describedby={helpId}
+            onChange={(e) => setDraft({...form, youth: e.target.value})}
+          />
         </label>
         <label>
           {t('adult')}
-          <input type="number" min={2} max={120} required value={form.adult} onChange={(e) => setDraft({...form, adult: e.target.value})} />
+          <input
+            type="number"
+            min={2}
+            max={120}
+            required
+            value={form.adult}
+            aria-describedby={helpId}
+            onChange={(e) => setDraft({...form, adult: e.target.value})}
+          />
         </label>
         <button type="submit" className="btn" disabled={save.isPending}>
           {t('save')}

@@ -2,7 +2,7 @@
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {ConfirmDialog, confirmDialog} from 'primereact/confirmdialog';
-import {useState} from 'react';
+import {useId, useState} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {canDownloadAgain, showLicence} from '@/lib/models';
@@ -37,6 +37,9 @@ export function ModelsSettings() {
   const t = useTranslations('models');
   const te = useTranslations();
   const qc = useQueryClient();
+  const id = useId();
+  const urlId = `${id}-url`;
+  const urlHelpId = `${id}-url-help`;
   const [url, setUrl] = useState('');
   const data = useQuery({
     queryKey: ['models'],
@@ -221,13 +224,21 @@ export function ModelsSettings() {
           add.mutate();
         }}
       >
-        <label>
-          {t('runnerUrl')}
-          <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} required placeholder="http://HOST-IP:8471" />
-        </label>
-        <p>
-          <small>{t('runnerUrlHelp')}</small>
-        </p>
+        <div className="field">
+          <label htmlFor={urlId}>{t('runnerUrl')}</label>
+          <small className="hint" id={urlHelpId}>
+            {t('runnerUrlHelp')}
+          </small>
+          <input
+            id={urlId}
+            type="url"
+            value={url}
+            aria-describedby={urlHelpId}
+            onChange={(e) => setUrl(e.target.value)}
+            required
+            placeholder="http://HOST-IP:8471"
+          />
+        </div>
         <button type="submit" className="btn" disabled={add.isPending}>
           {t('addRunner')}
         </button>

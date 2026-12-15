@@ -45,7 +45,7 @@ export default function Jobs() {
                   </td>
                   <td>{format.dateTime(new Date(j.created_at), {dateStyle: 'short', timeStyle: 'short'})}</td>
                   <td>
-                    {j.status === 'failed' && !j.kind.startsWith('scan_') && (
+                    {j.status === 'failed' && j.error !== 'cancelled' && !j.kind.startsWith('scan_') && (
                       <button type="button" className="btn" disabled={retry.isPending} onClick={() => retry.mutate(j.id)}>
                         {t('jobs.retry')}
                       </button>

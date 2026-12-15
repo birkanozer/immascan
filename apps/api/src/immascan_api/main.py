@@ -75,9 +75,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # the `drivers` service mounts this (it starts after the app is healthy); made here it belongs
     # to the app's user, not to root
     (settings.data / "drivers" / "files").mkdir(parents=True, exist_ok=True)
-    # nothing is running yet, so every .part left in scans/ is debris of a killed process
-    for part in (settings.data / "scans").glob("*.part"):
-        part.unlink(missing_ok=True)
+    # nothing of this process runs yet, so its folders' .part files are crash debris; with a
+    # worker container, tiles/ and geo/ belong to it (it sweeps them when it starts)
+    jobs.sweep_parts(
+        settings.data, "scans", *(("tiles", "geo") if settings.dispatch == "api" else ())
+    )
     app.state.secret_key = auth.load_secret_key(settings.data / "secret.key")
     app.state.engine = engine = make_engine(settings.data / "immascan.db")
     migrate(engine)

@@ -1,6 +1,7 @@
 'use client';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
+import {useId} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 
@@ -10,6 +11,10 @@ export function WorkflowSettings() {
   const t = useTranslations('workflow');
   const te = useTranslations();
   const qc = useQueryClient();
+  const id = useId();
+  const splitHelp = `${id}-split-help`;
+  const daysId = `${id}-days`;
+  const daysHelp = `${id}-days-help`;
   const split = useQuery({queryKey: ['auto-split'], queryFn: () => api<{enabled: boolean}>('/settings/auto_split')});
   const saveSplit = useMutation({
     mutationFn: (enabled: boolean) => api<{enabled: boolean}>('/settings/auto_split', 'PUT', {enabled}),
@@ -25,33 +30,38 @@ export function WorkflowSettings() {
     <section>
       <h2>{t('title')}</h2>
       {split.data && (
-        <>
+        <div className="field">
           <label className="check">
-            <input type="checkbox" checked={split.data.enabled} disabled={saveSplit.isPending} onChange={(e) => saveSplit.mutate(e.target.checked)} />
+            <input
+              type="checkbox"
+              checked={split.data.enabled}
+              disabled={saveSplit.isPending}
+              aria-describedby={splitHelp}
+              onChange={(e) => saveSplit.mutate(e.target.checked)}
+            />
             {t('autoSplit')}
           </label>
-          <p>
-            <small>{t('autoSplitHelp')}</small>
-          </p>
-        </>
+          <small className="hint" id={splitHelp}>
+            {t('autoSplitHelp')}
+          </small>
+        </div>
       )}
       {versions.data && (
-        <>
-          <label>
-            {t('versionDays')}
-            <input
-              type="number"
-              min={0}
-              max={365}
-              defaultValue={versions.data.days}
-              aria-describedby="version-days-help"
-              onBlur={(e) => e.target.value && Number(e.target.value) !== versions.data.days && saveDays.mutate(Number(e.target.value))}
-            />
-          </label>
-          <p id="version-days-help">
-            <small>{t('versionDaysHelp')}</small>
-          </p>
-        </>
+        <div className="field">
+          <label htmlFor={daysId}>{t('versionDays')}</label>
+          <small className="hint" id={daysHelp}>
+            {t('versionDaysHelp')}
+          </small>
+          <input
+            id={daysId}
+            type="number"
+            min={0}
+            max={365}
+            defaultValue={versions.data.days}
+            aria-describedby={daysHelp}
+            onBlur={(e) => e.target.value && Number(e.target.value) !== versions.data.days && saveDays.mutate(Number(e.target.value))}
+          />
+        </div>
       )}
       {error && <p role="alert">{te(errorKey(errorCode(error)))}</p>}
     </section>

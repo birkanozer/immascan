@@ -97,7 +97,6 @@
     "size": "{width} × {height} piksel"
   },
   "platform": {
-    "title": "Platform desteği",
     "thisInstall": "Bu kurulum",
     "arch": "Mimari",
     "version": "Sürüm",
@@ -107,7 +106,6 @@
     "mdns": "mDNS keşfi mümkün",
     "scanners": "Bulunan tarayıcılar",
     "scannersValue": "{sane} SANE ile, {escl} adresle eklenmiş",
-    "epsonscan2": "Epson Scan 2 sürücüsü",
     "worker": "Arka plan işçisi",
     "workerHint": "İsteğe bağlı: worker compose profili ağır işleri ikinci bir konteynerde çalıştırır; belleği tükenen bir iş web arayüzünü düşürmez. 4 GB veya daha fazla belleği olan bir Raspberry Pi'de ya da çok yüz etiketlemede işe yarar (README, Worker container).",
     "workerState": {"app": "Uygulama konteynerinde", "up": "Ayrı konteyner, çalışıyor", "down": "Ayrı konteyner, çalışmıyor: taramalar dışındaki işler bekliyor"},
@@ -126,7 +124,7 @@
       "escl_url": "eSCL ağ taraması, adresle",
       "escl_mdns": "eSCL ağ taraması, mDNS keşfi",
       "usb_sane": "USB tarama (ücretsiz SANE sürücüleri)",
-      "epsonscan2": "Epson Scan 2 sürücüsü (Ayarlar > Tarayıcı sürücüleri)",
+      "epsonscan2": "Epson Scan 2 sürücüsü (Ayarlar > Sürücüler ve platform)",
       "model_runners": "Yüz tanıma çalıştırıcısı (InsightFace, varsayılan olarak açık)"
     },
     "values": {
@@ -320,6 +318,10 @@
     "secret_unreadable": "Kayıtlı parola okunamıyor. Yeniden girin.",
     "job_not_found": "Bu iş artık yok.",
     "job_not_retryable": "Bu iş burada yeniden denenemez. Bölme ekranından yeniden yapın.",
+    "job_not_cancellable": "Bu iş iptal edilemez.",
+    "job_already_finished": "Bu iş zaten tamamlandı.",
+    "job_cancelled": "İptal edilen bir iş yeniden denenemez.",
+    "cancelled": "İptal edildi",
     "scanner_unreachable": "Tarayıcıya ulaşılamıyor. Açık olduğunu ve aynı ağda bulunduğunu kontrol edin.",
     "scanner_busy": "Tarayıcı meşgul. Bir dakika sonra yeniden deneyin.",
     "scanner_unsupported": "Bu tarayıcı desteklenmiyor.",
@@ -502,8 +504,11 @@
     "coordsInvalid": "Enlem −90 ile 90, boylam −180 ile 180 arasında olmalıdır."
   },
   "settings": {
+    "movedTo": "<link>{target}</link> sayfasına taşındı.",
     "drivers": {
-      "title": "Tarayıcı sürücüleri",
+      "title": "Sürücüler ve platform",
+      "section": "Tarayıcı sürücüleri",
+      "detectedSupport": "Algılanan tarayıcılar ve destek",
       "intro": "Bazı Epson tarayıcılar (örneğin USB ile EcoTank L3350) yalnızca Epson'un kendi sürücüsü Epson Scan 2 ile çalışır. ImmaScan bu sürücüyü dağıtamaz, ama Epson'dan indirdiğiniz resmî dosyaları kullanabilir. Yalnızca ImmaScan'in sağlama toplamından tanıdığı dosyalar kabul edilir.",
       "brands": "Tarayıcı markaları",
       "brandsHelp": "Çoğu tarayıcının burada sürücüye ihtiyacı yoktur: eSCL (AirScan) konuşan ağ tarayıcıları ve özgür SANE arka uçlarının tanıdığı USB tarayıcılar doğrudan Ayarlar › Tarayıcılar altında eklenir. Bu sayfa yalnızca üreticisinin kendi Linux sürücüsüyle çalışan tarayıcılar içindir.",
@@ -512,7 +517,7 @@
         "planned": "planlandı, henüz desteklenmiyor"
       },
       "brandSite": "{name} sürücü sitesi",
-      "download": "1. Epson'dan indirin",
+      "download": "Epson'dan indirin",
       "downloadHelp": "Epson'un indirme merkezinde tarayıcınızın modelini arayın ve Epson Scan 2'nin Linux indirmesini seçin. ImmaScan {newest} sürümüne kadar olanları tanır: bu sürümü ya da aşağıda adı geçen dosyayı indirin. Epson'un daha yeni bir sürümü bir ImmaScan güncellemesiyle eklenir. Dosyayı açmayın.",
       "thisSystem": "bu sistem",
       "windows": "Windows'ta Gezgin bir .tar.gz dosyasını klasör gibi açar. İndirdiğiniz dosyanın kendisini İndirilenler klasöründen sürükleyin; açılan klasörü ya da içindeki dosyaları değil.",
@@ -536,7 +541,7 @@
         "arm64": "Linux arm64, ör. Raspberry Pi (kaynak kod, yalnızca USB)"
       },
       "epsonPage": "Epson'un indirme merkezi",
-      "files": "2. Dosyaları ekleyin",
+      "files": "Dosyaları ekleyin",
       "drop": "Epson Scan 2 dosyalarını buraya bırakın",
       "choose": "Dosya seçin",
       "uploading": "Yükleniyor…",
@@ -559,10 +564,10 @@
       "ip": "IP adresi",
       "add": "Ekle",
       "remove": "Kaldır",
-      "licence": "3. Epson eklenti lisansı",
+      "licence": "Epson eklenti lisansı",
       "licenceText": "amd64 paketi, ağ (Wi-Fi) taraması için gereken, Epson'un özgür olmayan eklentisini içerir. Lisansı (paketteki COPYING.EPSON) tek bir konumda kişisel kullanıma izin verir; yeniden dağıtmayı, değiştirmeyi ve tersine mühendisliği yasaklar. ImmaScan eklentiyi yalnızca siz bu lisansı kabul ettikten sonra kurar.",
       "accept": "Özgür olmayan eklenti için Epson'un lisansını kabul ediyorum",
-      "status": "4. Durum",
+      "status": "Durum",
       "state": {
         "absent": "Hazırlanmış bir sürücü yok.",
         "prepared": "Epson Scan 2 {version} ({arch}) hazır.",
@@ -578,7 +583,6 @@
     "title": "Ayarlar",
     "general": "Genel",
     "maps": {
-      "title": "Haritalar",
       "online": "Çevrimiçi harita",
       "onlineTiles": "Çevrimiçi harita karolarını kullan",
       "onlineHelp": "Çevrimiçi karolar varsayılan olarak açıktır: harita açıldığında karolar tarayıcınızda OpenFreeMap'ten yüklenir (© OpenStreetMap katkıcıları), yani o sunucu hangi alana baktığınızı görür. Yalnızca indirilmiş bir bölgeyi kullanmak için kapatın. Bölge (Protomaps) veya yer paketi (GeoNames) indirme yalnızca siz başlattığınızda olur.",
@@ -599,16 +603,17 @@
       "east": "Doğu (boylam)",
       "north": "Kuzey (enlem)",
       "maxzoom": "Ayrıntı düzeyi (yakınlaştırma)",
+      "zoomShort": "yakınlaştırma {z}",
+      "regionDownloads": "Harita bölgesi indirmeleri",
+      "cancelDownload": "Vazgeç: {name}",
       "zoomHelp": "Her ek düzey boyutu yaklaşık iki katına çıkarır. 12 civarı sokakları gösterir.",
       "estimate": "Boyutu tahmin et",
       "estimateResult": "{tiles} karo, yaklaşık {size}.",
       "download": "İndir",
-      "downloading": "İndiriliyor…",
-      "failed": "İndirme başarısız oldu. Kaynağı kontrol edip yeniden deneyin.",
       "credit": "Harita verisi © OpenStreetMap katkıcıları (ODbL). Çevrimdışı haritalarda etiket yoktur."
     },
     "places": {
-      "title": "Yerler",
+      "title": "Yerler ve haritalar",
       "favourites": "Favori yerler",
       "noFavourites": "Henüz favori yok. Saklamak için fotoğraf panelinde bir yeri yıldızlayın.",
       "favouriteName": "Favori adı",
@@ -621,8 +626,9 @@
       "rows": "{n} yer",
       "download": "İndir",
       "downloading": "İndiriliyor…",
-      "packFailed": "İndirme başarısız oldu. Bağlantıyı kontrol edip yeniden deneyin.",
+      "packDownloads": "Yer paketi indirmeleri",
       "credit": "Yer adları kaynağı:",
+      "online": "Çevrimiçi",
       "nominatim": "Nominatim (çevrimiçi arama)",
       "nominatimOn": "Çevrimiçi yer aramasını kullan (Nominatim)",
       "nominatimHelp": "Varsayılan olarak kapalıdır: yer araması yer paketlerinizle çevrimdışı çalışır. Açıkken fotoğraf panelinde Enter veya “Çevrimiçi ara” aşağıdaki sunucuya da sorar; kurulu paketlerinizin dışında haritaya tıkladığınızda da en yakın yer oradan sorulur. Genel sunucu saniyede en fazla bir isteğe izin verir, yazarken arama yapılmaz ve kişisel veri içermeyen “ImmaScan” kullanıcı aracısı gönderilir; yalnızca aradığınız metin ya da haritada tıkladığınız koordinatlar iletilir.",
@@ -631,7 +637,7 @@
   },
   "maps": {
     "loading": "Harita yükleniyor…",
-    "noSource": "Harita yok. Ayarlar → Haritalar'dan çevrimiçi karoları açın veya bir bölge indirin.",
+    "noSource": "Harita yok. Ayarlar → Yerler ve haritalar'dan çevrimiçi karoları açın veya bir bölge indirin.",
     "map": "Harita: yeri belirlemek için tıklayın, ayarlamak için iğneyi sürükleyin"
   },
   "faces": {

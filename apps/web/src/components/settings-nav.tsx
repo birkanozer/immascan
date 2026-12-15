@@ -5,10 +5,8 @@ import {Link, usePathname} from '@/i18n/navigation';
 const pages = [
   ['/settings', 'settings.general'],
   ['/settings/scanners', 'scanners.title'],
-  ['/settings/places', 'settings.places.title'],
-  ['/settings/maps', 'settings.maps.title'],
   ['/settings/drivers', 'settings.drivers.title'],
-  ['/settings/platform', 'platform.title'],
+  ['/settings/places', 'settings.places.title'],
 ] as const;
 
 /** Tabs between the settings pages. */
