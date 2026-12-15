@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.12.0] - 2026-12-15
+
+### Added
+
+- Scanner records (m21): one scanner is one record with its ways in (USB Epson Scan 2, USB SANE, Wi-Fi eSCL), kept in a new `scanner_paths` table. Settings > Scanners shows one card per scanner with its ways in order, the first marked preferred, and a Remove button per way (the last way removes the scanner). A detected device or eSCL address whose serial number matches a scanner becomes a way of that scanner; "These are the same scanner" (`POST /api/scanners/{id}/merge`) merges two scanners by hand and keeps the name and defaults of the one you pick.
+- Scan fallback (m21): a scan takes the preferred way and moves to the next only when the device cannot be reached or is not found; the job records the way used and why it moved on, and the Scan page shows that note. A resolution the way does not offer snaps to the nearest one.
+
+### Changed
+
+- Migration 0010 moves every scanner's device into one way and merges legacy scanners whose serial numbers match. Ways added before this version usually have no stored serial, so merge them once with "These are the same scanner"; new ways merge automatically by serial. Serial numbers are not stored in git or logs and are not shown on scanner cards; the detected-devices list shows device names, which can contain one. `GET /api/scanners` no longer returns device names or URLs.
+- Settings > Scanners offers the repair for a replugged USB way ("Find it again" or pick the device) even when an eSCL way of the same scanner still answers: `GET /api/scanners/{id}/options` carries `missing_path`, and the repair is `POST /api/scanners/{id}/paths/{pid}/rebind`. `POST /api/scanners/{id}/rebind` and `PATCH` with `sane_device` are gone.
+
 ## [v1.11.0] - 2026-12-15
 
 ### Added

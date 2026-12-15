@@ -46,6 +46,7 @@ export const knownErrors = [
   'invalid_scanner_url',
   'scanner_exists',
   'scanner_not_found',
+  'scanner_path_not_found',
   'scanner_not_detected',
   'scanner_device_missing',
   'scanner_device_ambiguous',

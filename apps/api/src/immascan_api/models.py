@@ -13,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
     false,
+    text,
     true,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -76,10 +77,35 @@ class Setting(Base):
 
 class Scanner(Base):
     __tablename__ = "scanners"
-    __table_args__ = (CheckConstraint("kind IN ('sane', 'escl_manual')", name="scanners_kind"),)
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
     name: Mapped[str] = mapped_column(String)
+    presets: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)  # Scan page defaults
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class ScannerPath(Base):
+    __tablename__ = "scanner_paths"
+    __table_args__ = (
+        CheckConstraint("kind IN ('sane', 'escl_manual')", name="scanner_paths_kind"),
+        Index("scanner_paths_scanner_id", "scanner_id"),
+        Index("scanner_paths_serial", "serial"),
+        Index(
+            "scanner_paths_url_uniq",
+            "url",
+            unique=True,
+            sqlite_where=text("url IS NOT NULL"),
+        ),
+        Index(
+            "scanner_paths_sane_device_uniq",
+            "sane_device",
+            unique=True,
+            sqlite_where=text("sane_device IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    scanner_id: Mapped[str] = mapped_column(ForeignKey("scanners.id", ondelete="CASCADE"))
     kind: Mapped[str] = mapped_column(String)
     sane_device: Mapped[str | None] = mapped_column(String, default=None)
     url: Mapped[str | None] = mapped_column(String, default=None)
@@ -87,7 +113,8 @@ class Scanner(Base):
     tls_verify: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     # eSCL capabilities; SANE rows hold only {"make_model": the SANE display name}
     capabilities: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
-    presets: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)  # Scan page defaults
+    # never logged or sent in API responses; used only to attach/merge paths of one device
+    serial: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[str] = mapped_column(String, default=now)
 
 

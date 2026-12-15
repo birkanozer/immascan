@@ -20,6 +20,7 @@
     "failed": "Failed"
   },
   "scan": {
+    "pathNote": "Scanned over {used}{dpi, select, none {} other { at {dpi} dpi}}{failed, select, none {} other { ({failed} was not reachable)}}",
     "scanner": "Scanner",
     "noScanners": "No scanner added yet.",
     "manage": "Manage scanners in Settings",
@@ -44,6 +45,24 @@
     "job": "Scan"
   },
   "scanners": {
+    "ways": "Ways to reach this scanner, in the order a scan tries them",
+    "paths": {
+      "epsonscan2_usb": "USB · Epson Scan 2",
+      "epsonscan2_network": "Network · Epson Scan 2",
+      "sane": "USB · SANE",
+      "escl": "Wi-Fi · eSCL"
+    },
+    "preferred": "preferred",
+    "backup": "backup",
+    "removePath": "Remove {path} from {name}",
+    "same": "These are the same scanner",
+    "sameTitle": "Merge two scanners into one",
+    "sameHint": "Both scanners become one scanner with all their ways in. Scans already made stay.",
+    "sameOther": "The other scanner",
+    "sameKeep": "Keep the name and defaults of",
+    "keepThis": "{name} (this one)",
+    "keepOther": "{name}",
+    "merge": "Merge",
     "title": "Scanners",
     "intro": "Add your scanners here and give them names. Each scanner keeps its own defaults for the Scan page, where you only pick one (and can still change them for a single scan).",
     "added": "Your scanners",
@@ -54,6 +73,7 @@
     "save": "Save",
     "saved": "Saved",
     "remove": "Remove",
+    "removeScanner": "Remove scanner",
     "confirmRemove": "Remove the scanner “{name}”? Scans already made stay.",
     "detected": "Detected scanners",
     "detectedHelp": "Scanners connected by USB, or through a prepared driver, that are not added yet.",
@@ -330,6 +350,7 @@
     "scanner_exists": "This scanner is already added.",
     "driver_file_not_found": "That driver file is no longer there.",
     "scanner_not_found": "The scanner no longer exists.",
+    "scanner_path_not_found": "That way into the scanner no longer exists.",
     "scanner_not_detected": "That scanner is not connected any more. Look again and pick it from the list.",
     "invalid_scanner": "Give either a detected scanner or a network address.",
     "scanner_device_missing": "Scanner not found under its device name (plugged into another port?). Pick its device in Settings › Scanners.",

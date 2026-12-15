@@ -137,6 +137,16 @@ services:
 
 Add each scanner once under **Settings > Scanners**: give it a name and its defaults for resolution, colour mode and automatic colour correction. The Scan page then only asks which scanner to use. What this install can reach (architecture, SANE backends, USB bus, mDNS, scanners) is under **Settings > Drivers & platform**.
 
+### One scanner, several ways in
+
+One physical scanner is one card under Settings > Scanners, however many ways reach it: USB through Epson Scan 2, USB through an open-source SANE backend, or Wi-Fi through eSCL. The card lists its ways in the order a scan tries them: the maker's driver over USB first, then other SANE devices, then Wi-Fi; the first is marked "preferred", the others "backup". The order is fixed.
+
+- **Automatic merge:** a detected device or an eSCL address that reports the same serial number as a scanner you already added becomes another way of that scanner, not a new one. Nothing is merged on a model name alone.
+- **After the upgrade:** ways added before this version usually have no stored serial, so merge each pair once with "These are the same scanner". Ways added from now on merge automatically by serial.
+- **Manual merge:** if two cards are one scanner but report no serial, press "These are the same scanner" on one of them, pick the other, and choose whose name and defaults stay. Scans already made stay.
+- **Remove:** each way has its own Remove button; removing the last way removes the scanner (after a confirmation).
+- **Fallback:** a scan moves to the next way only when the device cannot be reached or is not found on that way (for example it is switched off at the USB side, or unplugged). A scan that fails for another reason, such as an empty platen, does not fall back. If a resolution is not offered by the way that is used, the nearest one is used. When a scan did not go the preferred way, the Scan page says which way it used and which one was not reachable.
+
 ### Network scanners (eSCL / AirScan)
 
 Network scanners that speak eSCL work from every platform. Add one by address under Settings > Scanners, for example `https://<scanner-ip>/eSCL`. Only addresses on your local network are accepted. Scanners usually have a self-signed certificate: ImmaScan then asks whether to trust it, for this scanner only. Discovery by mDNS is planned and needs the host network on Linux, so for now add scanners by address.

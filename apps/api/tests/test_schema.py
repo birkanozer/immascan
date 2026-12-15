@@ -1,13 +1,15 @@
+import json
 import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import immascan_api.db
 import pytest
+from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from immascan_api import geo
-from immascan_api.db import make_engine, migrate
+from immascan_api.db import _alembic, make_engine, migrate
 from immascan_api.models import (
     Base,
     Export,
@@ -19,15 +21,17 @@ from immascan_api.models import (
     PhotoFace,
     Place,
     Scan,
+    Scanner,
+    ScannerPath,
 )
 from sqlalchemy import Engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 TABLES = {
-    "settings", "jobs", "scanners", "scans", "photos", "places", "people", "face_samples",
-    "face_embeddings", "photo_faces", "export_targets", "exports", "export_hashes", "geo_packs",
-    "geo_names", "tile_regions", "models", "albums",
+    "settings", "jobs", "scanners", "scanner_paths", "scans", "photos", "places", "people",
+    "face_samples", "face_embeddings", "photo_faces", "export_targets", "exports", "export_hashes",
+    "geo_packs", "geo_names", "tile_regions", "models", "albums",
 }  # fmt: skip
 
 
@@ -190,7 +194,12 @@ def test_0006_keeps_sane_scanners_and_their_model(
     monkeypatch.setattr(immascan_api.db, "__file__", str(real))
     migrate(engine)
     with engine.connect() as c:
-        row = c.execute(text("SELECT name, capabilities, presets FROM scanners")).one()
+        row = c.execute(
+            text(
+                "SELECT s.name, p.capabilities, s.presets "
+                "FROM scanners s JOIN scanner_paths p ON p.scanner_id = s.id"
+            )
+        ).one()
     assert row == ("Acme Flatbed 1", '{"make_model":"Acme Flatbed 1"}', None)
     engine.dispose()
 
@@ -288,4 +297,307 @@ def test_0009_backfills_geo_coords(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         hit = geo.nearest_local(s, 40.19, 29.06)
         assert hit is not None
         assert hit.name == "Bursa, Turkey"
+    engine.dispose()
+
+
+def test_deleting_a_scanner_removes_its_paths(engine: Engine) -> None:
+    with Session(engine) as s, s.begin():
+        scanner = Scanner(name="Flatbed")
+        s.add(scanner)
+        s.flush()
+        s.add(
+            ScannerPath(scanner_id=scanner.id, kind="escl_manual", url="https://scanner.test/eSCL")
+        )
+        s.flush()
+        s.execute(text("DELETE FROM scanners"))
+        assert s.execute(text("SELECT count(*) FROM scanner_paths")).scalar() == 0
+
+
+def test_scanner_paths_partial_unique_indexes(engine: Engine) -> None:
+    """Duplicate non-null url or sane_device is rejected, while multiple NULLs are allowed."""
+    with Session(engine) as s, s.begin():
+        s1, s2 = Scanner(name="A"), Scanner(name="B")
+        s.add_all([s1, s2])
+        s.flush()
+        sid1 = s1.id
+        s.add_all(
+            [
+                ScannerPath(scanner_id=sid1, kind="escl_manual", url="https://a.test/eSCL"),
+                ScannerPath(scanner_id=s2.id, kind="escl_manual", url="https://b.test/eSCL"),
+                ScannerPath(scanner_id=sid1, kind="sane", sane_device="fake:usb:1"),
+                ScannerPath(scanner_id=s2.id, kind="sane", sane_device="fake:usb:2"),
+            ]
+        )
+    with pytest.raises(IntegrityError), Session(engine) as s, s.begin():
+        s.add(ScannerPath(scanner_id=sid1, kind="escl_manual", url="https://a.test/eSCL"))
+    with pytest.raises(IntegrityError), Session(engine) as s, s.begin():
+        s.add(ScannerPath(scanner_id=sid1, kind="sane", sane_device="fake:usb:1"))
+
+
+def test_0010_merges_by_serial_keeps_top_ranked_presets_and_downgrades(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review Focus 1 & 2 on migration 0010:
+    - An Epson Scan 2 USB row and an eSCL row sharing a serial merge into one scanner keeping
+      the USB row's name and presets, both paths, and every reference (albums, scan jobs, scans).
+    - Two same-model rows without serials stay two separate scanners.
+    - Downgrade restores one row per path, and re-upgrade works cleanly."""
+    real = Path(immascan_api.db.__file__)
+    shutil.copytree(
+        real.parent / "migrations",
+        tmp_path / "migrations",
+        ignore=from_revision("0010"),
+    )
+    engine = make_engine(tmp_path / "old.db")
+    monkeypatch.setattr(immascan_api.db, "__file__", str(tmp_path / "db.py"))
+    migrate(engine)  # up to 0009
+
+    usb_dev = "epsonscan2:L3350 Series:X0TEST0001:esci2:usb:ES02AC:5127"
+    escl_caps = json.dumps(
+        {
+            "make_model": "EPSON L3350 Series",
+            "serial": "X0TEST0001",
+            "width": 2550,
+            "height": 3510,
+            "resolutions": [300, 600],
+            "color_modes": ["RGB24"],
+            "formats": ["image/jpeg"],
+            "compression": [1, 3],
+            "intents": ["Photo"],
+        }
+    )
+    usb_presets = json.dumps({"dpi": 600, "mode": "color", "auto_colour": True})
+    escl_presets = json.dumps({"dpi": 300, "mode": "gray", "auto_colour": False})
+
+    with engine.begin() as c:
+        c.execute(
+            text(
+                "INSERT INTO scanners (id, name, kind, url, tls_verify, capabilities, presets, "
+                "created_at) VALUES (:id, :name, 'escl_manual', :url, 0, :caps, :presets, 't1')"
+            ),
+            {
+                "id": "s_escl",
+                "name": "Living Room Wi-Fi",
+                "url": "https://scanner.test/eSCL",
+                "caps": escl_caps,
+                "presets": escl_presets,
+            },
+        )
+        c.execute(
+            text(
+                "INSERT INTO scanners (id, name, kind, sane_device, tls_verify, capabilities, "
+                "presets, created_at) VALUES (:id, :name, 'sane', :dev, 1, :caps, :presets, 't2')"
+            ),
+            {
+                "id": "s_usb",
+                "name": "Desk USB",
+                "dev": usb_dev,
+                "caps": json.dumps({"make_model": "EPSON L3350 Series"}),
+                "presets": usb_presets,
+            },
+        )
+        for sid, dev, dpi in (("s_no1", "fake:usb:1", 300), ("s_no2", "fake:usb:2", 600)):
+            c.execute(
+                text(
+                    "INSERT INTO scanners (id, name, kind, sane_device, tls_verify, capabilities, "
+                    "presets, created_at) VALUES (:id, 'Acme Flatbed', 'sane', :dev, 1, :caps, "
+                    ":presets, 't3')"
+                ),
+                {
+                    "id": sid,
+                    "dev": dev,
+                    "caps": json.dumps({"make_model": "Acme Flatbed"}),
+                    "presets": json.dumps({"dpi": dpi}),
+                },
+            )
+        c.execute(
+            text(
+                "INSERT INTO albums (id, name, presets, date_kind, created_at) "
+                "VALUES ('alb1', 'Family', :presets, 'none', 't1')"
+            ),
+            {"presets": json.dumps({"scanner_id": "s_escl", "dpi": 300})},
+        )
+        c.execute(
+            text(
+                "INSERT INTO scans (id, source, path, width, height, status, created_at) "
+                "VALUES ('scan1', 'scan', 'scans/1.jpg', 40, 30, 'new', 't1')"
+            )
+        )
+        c.execute(
+            text(
+                "INSERT INTO jobs (id, kind, payload, status, progress, created_at) "
+                "VALUES ('job1', 'scan', :payload, 'done', 1.0, 't1')"
+            ),
+            {"payload": json.dumps({"scanner_id": "s_escl", "scan_id": "scan1", "dpi": 300})},
+        )
+
+    monkeypatch.setattr(immascan_api.db, "__file__", str(real))
+    migrate(engine)  # upgrade to 0010
+
+    with engine.connect() as c:
+        scanners = c.execute(text("SELECT id, name, presets FROM scanners ORDER BY id")).all()
+        assert [r.id for r in scanners] == ["s_no1", "s_no2", "s_usb"]
+        merged = next(r for r in scanners if r.id == "s_usb")
+        assert merged.name == "Desk USB"
+        assert json.loads(merged.presets) == {"dpi": 600, "mode": "color", "auto_colour": True}
+
+        paths = c.execute(
+            text(
+                "SELECT scanner_id, kind, sane_device, url, tls_verify, serial "
+                "FROM scanner_paths ORDER BY scanner_id, kind DESC"
+            )
+        ).all()
+        usb_paths = [p for p in paths if p.scanner_id == "s_usb"]
+        assert len(usb_paths) == 2
+        assert {(p.kind, p.sane_device, p.url, p.tls_verify, p.serial) for p in usb_paths} == {
+            ("sane", usb_dev, None, 1, "X0TEST0001"),
+            ("escl_manual", None, "https://scanner.test/eSCL", 0, "X0TEST0001"),
+        }
+        # no-serial twins stay separate with one path each
+        assert [p.serial for p in paths if p.scanner_id in ("s_no1", "s_no2")] == [None, None]
+        # references to the merged-away scanner id moved to s_usb; scan stays intact
+        alb_presets = json.loads(
+            c.execute(text("SELECT presets FROM albums WHERE id = 'alb1'")).scalar_one()
+        )
+        assert alb_presets["scanner_id"] == "s_usb"
+        job_payload = json.loads(
+            c.execute(text("SELECT payload FROM jobs WHERE id = 'job1'")).scalar_one()
+        )
+        assert job_payload["scanner_id"] == "s_usb" and job_payload["scan_id"] == "scan1"
+        assert c.execute(text("SELECT count(*) FROM scans WHERE id = 'scan1'")).scalar() == 1
+
+    # Downgrade to 0009: restores one scanner row per path
+    cfg = _alembic()
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        try:
+            conn.exec_driver_sql("BEGIN")
+            cfg.attributes["connection"] = conn
+            command.downgrade(cfg, "0009")
+            assert conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
+            conn.exec_driver_sql("COMMIT")
+        finally:
+            conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+
+    assert "scanner_paths" not in inspect(engine).get_table_names()
+    with engine.connect() as c:
+        restored = c.execute(
+            text("SELECT id, name, kind, sane_device, url, tls_verify, presets FROM scanners")
+        ).all()
+        assert len(restored) == 4  # one row per path
+        usb_row = next(r for r in restored if r.sane_device == usb_dev)
+        escl_row = next(r for r in restored if r.url == "https://scanner.test/eSCL")
+        assert usb_row.id == "s_usb"
+        assert escl_row.id != "s_usb" and escl_row.tls_verify == 0
+        assert json.loads(usb_row.presets) == {"dpi": 600, "mode": "color", "auto_colour": True}
+
+    # Re-upgrade back to 0010 merges cleanly again
+    migrate(engine)
+    with engine.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM scanners")).scalar() == 3
+        assert c.execute(text("SELECT count(*) FROM scanner_paths")).scalar() == 4
+    engine.dispose()
+
+
+def test_0010_deduplicates_legacy_rows_sharing_sane_device_or_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Legacy `scanners` had no uniqueness on `sane_device` or `url`: duplicate rows fold into the
+    first row (keeping its name and presets), leave one path, and repoint albums and scan jobs."""
+    real = Path(immascan_api.db.__file__)
+    shutil.copytree(
+        real.parent / "migrations",
+        tmp_path / "migrations",
+        ignore=from_revision("0010"),
+    )
+    engine = make_engine(tmp_path / "dup.db")
+    monkeypatch.setattr(immascan_api.db, "__file__", str(tmp_path / "db.py"))
+    migrate(engine)  # up to 0009
+
+    with engine.begin() as c:
+        for sid, name, dpi in (("s_dev1", "USB First", 600), ("s_dev2", "USB Dup", 300)):
+            c.execute(
+                text(
+                    "INSERT INTO scanners (id, name, kind, sane_device, tls_verify, capabilities, "
+                    "presets, created_at) VALUES (:id, :name, 'sane', 'fake:usb:1', 1, :caps, "
+                    ":presets, 't1')"
+                ),
+                {
+                    "id": sid,
+                    "name": name,
+                    "caps": json.dumps({"make_model": "Acme Flatbed"}),
+                    "presets": json.dumps({"dpi": dpi}),
+                },
+            )
+        for sid, name, dpi in (("s_url1", "Wi-Fi First", 600), ("s_url2", "Wi-Fi Dup", 300)):
+            c.execute(
+                text(
+                    "INSERT INTO scanners (id, name, kind, url, tls_verify, capabilities, "
+                    "presets, created_at) VALUES (:id, :name, 'escl_manual', "
+                    "'https://scanner.test/eSCL', 1, :caps, :presets, 't1')"
+                ),
+                {
+                    "id": sid,
+                    "name": name,
+                    "caps": json.dumps({"make_model": "Acme Wi-Fi", "resolutions": [300, 600]}),
+                    "presets": json.dumps({"dpi": dpi}),
+                },
+            )
+        for alb_id, sid in (("alb_dev", "s_dev2"), ("alb_url", "s_url2")):
+            c.execute(
+                text(
+                    "INSERT INTO albums (id, name, presets, date_kind, created_at) "
+                    "VALUES (:id, :id, :presets, 'none', 't1')"
+                ),
+                {"id": alb_id, "presets": json.dumps({"scanner_id": sid})},
+            )
+        for job_id, sid in (("job_dev", "s_dev2"), ("job_url", "s_url2")):
+            c.execute(
+                text(
+                    "INSERT INTO jobs (id, kind, payload, status, progress, created_at) "
+                    "VALUES (:id, 'scan', :payload, 'done', 1.0, 't1')"
+                ),
+                {"id": job_id, "payload": json.dumps({"scanner_id": sid, "dpi": 300})},
+            )
+
+    monkeypatch.setattr(immascan_api.db, "__file__", str(real))
+    migrate(engine)  # upgrade to 0010 without UNIQUE constraint failure
+
+    with engine.connect() as c:
+        scanners = c.execute(text("SELECT id, name, presets FROM scanners ORDER BY id")).all()
+        assert [(r.id, r.name, json.loads(r.presets)) for r in scanners] == [
+            ("s_dev1", "USB First", {"dpi": 600}),
+            ("s_url1", "Wi-Fi First", {"dpi": 600}),
+        ]
+        paths = c.execute(
+            text("SELECT scanner_id, kind, sane_device, url FROM scanner_paths ORDER BY scanner_id")
+        ).all()
+        assert [(p.scanner_id, p.kind, p.sane_device, p.url) for p in paths] == [
+            ("s_dev1", "sane", "fake:usb:1", None),
+            ("s_url1", "escl_manual", None, "https://scanner.test/eSCL"),
+        ]
+        assert (
+            json.loads(
+                c.execute(text("SELECT presets FROM albums WHERE id = 'alb_dev'")).scalar_one()
+            )["scanner_id"]
+            == "s_dev1"
+        )
+        assert (
+            json.loads(
+                c.execute(text("SELECT presets FROM albums WHERE id = 'alb_url'")).scalar_one()
+            )["scanner_id"]
+            == "s_url1"
+        )
+        assert (
+            json.loads(
+                c.execute(text("SELECT payload FROM jobs WHERE id = 'job_dev'")).scalar_one()
+            )["scanner_id"]
+            == "s_dev1"
+        )
+        assert (
+            json.loads(
+                c.execute(text("SELECT payload FROM jobs WHERE id = 'job_url'")).scalar_one()
+            )["scanner_id"]
+            == "s_url1"
+        )
     engine.dispose()

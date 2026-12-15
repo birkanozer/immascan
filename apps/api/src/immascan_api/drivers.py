@@ -26,7 +26,7 @@ from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, now
 from immascan_api.imports import Upload, clean_name, receive
-from immascan_api.models import Scanner
+from immascan_api.models import ScannerPath
 
 router = APIRouter(prefix="/api/drivers", tags=["drivers"], dependencies=[Depends(require_session)])
 _ALLOW = json.loads(Path(__file__).with_name("drivers_allowlist.json").read_text())
@@ -219,7 +219,7 @@ def connected(db: Db) -> list[Connected]:
     for _, pid, name in sane.usb_devices("04b8"):
         usb = f"04b8:{pid}"
         seen.setdefault(model_key(name) or usb, (name or usb, usb))
-    for caps, device in db.execute(select(Scanner.capabilities, Scanner.sane_device)):
+    for caps, device in db.execute(select(ScannerPath.capabilities, ScannerPath.sane_device)):
         name = (caps or {}).get("make_model") or ""
         key = model_key(name)
         epson = "EPSON" in name.upper() or (device or "").startswith("epsonscan2:")

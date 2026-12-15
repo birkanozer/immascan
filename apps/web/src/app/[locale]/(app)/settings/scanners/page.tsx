@@ -1,15 +1,17 @@
 'use client';
-import {useQuery} from '@tanstack/react-query';
+import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {ConfirmDialog, confirmDialog} from 'primereact/confirmdialog';
 import {useState} from 'react';
 import {AddScanner} from '@/components/add-scanner';
 import {ColourSelect} from '@/components/colour-select';
+import {MergeScanner} from '@/components/merge-scanner';
 import {SettingsNav} from '@/components/settings-nav';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {useApi} from '@/lib/geo';
 import {colourChoice, colourValue, type Detected, type Options, type Presets, type Scanner} from '@/lib/scan';
+import {deviceLabels, mergeCandidates, pathLabelKey} from '@/lib/scanner-paths';
 
 const MODES = ['color', 'gray', 'lineart'];
 
@@ -20,8 +22,9 @@ function Err({error}: {error: unknown}) {
 
 /** One added scanner: its name and the Scan page's defaults. Choices come from the device when
  * it answers; when it is off, any dpi can be typed (a scan checks it against the device). */
-function ScannerCard({scanner}: {scanner: Scanner}) {
+function ScannerCard({scanner, all}: {scanner: Scanner; all: Scanner[]}) {
   const t = useTranslations();
+  const qc = useQueryClient();
   const options = useQuery({
     queryKey: ['options', scanner.id],
     queryFn: () => api<Options>(`/scanners/${scanner.id}/options`),
@@ -29,9 +32,26 @@ function ScannerCard({scanner}: {scanner: Scanner}) {
   });
   const [name, setName] = useState(scanner.name);
   const [presets, setPresets] = useState<Presets>(scanner.presets);
+  // a merge that keeps the other scanner's name and defaults changes them under this card
+  const sig = JSON.stringify([scanner.name, scanner.presets]);
+  const [seen, setSeen] = useState(sig);
+  if (seen !== sig) {
+    setSeen(sig);
+    setName(scanner.name);
+    setPresets(scanner.presets);
+  }
   const save = useApi(() => api(`/scanners/${scanner.id}`, 'PATCH', {name, presets}), 'scanners');
   const remove = useApi(() => api(`/scanners/${scanner.id}`, 'DELETE'), 'scanners');
+  const removePath = useApi((pid: string) => api(`/scanners/${scanner.id}/paths/${pid}`, 'DELETE'), 'scanners');
+  // not awaited: an offline scanner's options answer late and would keep the buttons disabled
+  const dropPath = (pid: string) => removePath.mutate(pid, {onSuccess: () => void qc.invalidateQueries({queryKey: ['options']})});
+  const others = mergeCandidates(scanner, all);
   const opts = options.data;
+  // a way that moved (replugged USB), even when another way still answers; when every way is
+  // gone the options fail with scanner_device_missing and the first SANE way is the one to repair
+  const movedPath =
+    opts?.missing_path ??
+    (options.isError && errorCode(options.error) === 'scanner_device_missing' ? scanner.paths.find((p) => p.kind === 'sane')?.id : undefined);
   const set = (change: Partial<Presets>) => {
     save.reset();
     setPresets((p) => ({...p, ...change}));
@@ -41,9 +61,45 @@ function ScannerCard({scanner}: {scanner: Scanner}) {
   return (
     <fieldset className="panel" aria-labelledby={`${id}-legend`}>
       <legend id={`${id}-legend`}>{scanner.name}</legend>
-      <small>
-        {scanner.model} · <code>{scanner.device}</code>
-      </small>
+      <small>{scanner.model}</small>
+      <ul className="ways" aria-label={t('scanners.ways')}>
+        {scanner.paths.map((p) => {
+          const label = pathLabelKey(p.label);
+          const text = label ? t(label) : p.label;
+          return (
+            <li key={p.id}>
+              <span>
+                {text} · <strong>{t(p.preferred ? 'scanners.preferred' : 'scanners.backup')}</strong>
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={removePath.isPending}
+                aria-label={t('scanners.removePath', {path: text, name: scanner.name})}
+                onClick={() =>
+                  scanner.paths.length > 1
+                    ? dropPath(p.id)
+                    : confirmDialog({
+                        group: 'scanners',
+                        message: t('scanners.confirmRemove', {name: scanner.name}),
+                        acceptLabel: t('app.confirm'),
+                        rejectLabel: t('app.cancel'),
+                        acceptClassName: 'p-button-danger',
+                        accept: () => dropPath(p.id),
+                      })
+                }
+              >
+                {t('scanners.remove')}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {others.length > 0 && (
+        <div>
+          <MergeScanner scanner={scanner} others={others} />
+        </div>
+      )}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -90,7 +146,7 @@ function ScannerCard({scanner}: {scanner: Scanner}) {
           </label>
         </div>
         <ColourSelect value={colourChoice(presets.auto_colour)} onChange={(c) => set({auto_colour: colourValue(c)})} />
-        {options.isError && (errorCode(options.error) === 'scanner_device_missing' ? <MovedDevice scanner={scanner} /> : <p>{t('scanners.offline')}</p>)}
+        {movedPath ? <MovedDevice scanner={scanner} pathId={movedPath} /> : options.isError && <p>{t('scanners.offline')}</p>}
         <div className="row">
           <button type="submit" className="btn primary" disabled={save.isPending}>
             {t('scanners.save')}
@@ -110,24 +166,26 @@ function ScannerCard({scanner}: {scanner: Scanner}) {
               })
             }
           >
-            {t('scanners.remove')}
+            {t('scanners.removeScanner')}
           </button>
           {save.isSuccess && <span role="status">{t('scanners.saved')}</span>}
         </div>
       </form>
-      <Err error={save.error ?? remove.error} />
+      <Err error={save.error ?? remove.error ?? removePath.error} />
     </fieldset>
   );
 }
 
-/** A USB scanner no longer listed under its device name (plugged into another port): find it
+/** A USB way no longer listed under its device name (plugged into another port): find it
  * again when the match is clear, or pick its device by hand. */
-function MovedDevice({scanner}: {scanner: Scanner}) {
+function MovedDevice({scanner, pathId}: {scanner: Scanner; pathId: string}) {
   const t = useTranslations();
   const found = useQuery({queryKey: ['scanners', 'detected'], queryFn: () => api<Detected[]>('/scanners/detected')});
   const [device, setDevice] = useState('');
-  const rebind = useApi(() => api(`/scanners/${scanner.id}/rebind`, 'POST'), 'scanners', 'options');
-  const pick = useApi(() => api(`/scanners/${scanner.id}`, 'PATCH', {sane_device: device}), 'scanners', 'options');
+  const labels = deviceLabels(found.data ?? []);
+  const url = `/scanners/${scanner.id}/paths/${pathId}/rebind`;
+  const rebind = useApi(() => api(url, 'POST'), 'scanners', 'options');
+  const pick = useApi(() => api(url, 'POST', {sane_device: device}), 'scanners', 'options');
   return (
     <div role="group" aria-label={t('scanners.moved')}>
       <p>{t('errors.scanner_device_missing')}</p>
@@ -139,9 +197,9 @@ function MovedDevice({scanner}: {scanner: Scanner}) {
           {t('scanners.device')}
           <select value={device} onChange={(e) => setDevice(e.target.value)}>
             <option value="">{t('scanners.pickDevice')}</option>
-            {found.data?.map((d) => (
+            {found.data?.map((d, i) => (
               <option key={d.device} value={d.device}>
-                {d.model} · {d.device}
+                {labels[i]}
               </option>
             ))}
           </select>
@@ -199,7 +257,7 @@ export default function Page() {
         <h2 id="added-h">{t('scanners.added')}</h2>
         {scanners.data?.length === 0 && <p>{t('scanners.none')}</p>}
         {scanners.data?.map((s) => (
-          <ScannerCard key={s.id} scanner={s} />
+          <ScannerCard key={s.id} scanner={s} all={scanners.data} />
         ))}
         <Err error={scanners.error} />
       </section>

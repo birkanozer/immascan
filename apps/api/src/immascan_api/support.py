@@ -14,7 +14,7 @@ from immascan_api import drivers, jobs, sane
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db
-from immascan_api.models import Scanner
+from immascan_api.models import ScannerPath
 
 router = APIRouter(tags=["platform"], dependencies=[Depends(require_session)])
 SYS_NET = Path("/sys/class/net")
@@ -75,7 +75,7 @@ def get_platform(db: Db) -> dict[str, Any]:
         "mdns": mdns_possible(),
         "scanners": {
             "sane": len(sane.list_devices() or []),
-            "escl": db.scalar(select(func.count()).where(Scanner.kind == "escl_manual")),
+            "escl": db.scalar(select(func.count()).where(ScannerPath.kind == "escl_manual")),
         },
         "epsonscan2": drivers.status(),
         "worker": jobs.worker_state(),

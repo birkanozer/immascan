@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -65,15 +66,30 @@ def _env() -> dict[str, str]:
     return os.environ | {"SANE_CONFIG_DIR": f"{conf}:", "LC_ALL": "C", "HOME": str(home)}
 
 
-def _run(args: list[str], timeout: float, **kw: Any) -> subprocess.CompletedProcess[Any]:
+def _run(
+    args: list[str], timeout: float, *, on_timeout: str = "scanner_unreachable", **kw: Any
+) -> subprocess.CompletedProcess[Any]:
     try:
         return subprocess.run(["scanimage", *args], env=_env(), timeout=timeout, check=False, **kw)
-    except (OSError, subprocess.TimeoutExpired) as e:  # no scanimage, or a hung backend
+    except OSError as e:  # no scanimage
         raise JobError("scanner_unreachable") from e
+    except subprocess.TimeoutExpired as e:
+        raise JobError(on_timeout) from e
 
 
-def list_devices() -> list[tuple[str, str]] | None:
-    """(device name, display name) of every scanner SANE sees; None when the listing failed
+def serial_from_device(device: str) -> str | None:
+    """Serial inside an Epson Scan 2 device name (`epsonscan2:<model>:<serial>:esci2:...`)."""
+    if not device.startswith("epsonscan2:"):
+        return None
+    head, sep, _ = device.partition(":esci2:")
+    if not sep:
+        return None
+    _, colon, serial = head.removeprefix("epsonscan2:").rpartition(":")
+    return serial.strip() or None if colon else None
+
+
+def discover() -> list[tuple[str, str, str | None]] | None:
+    """(device name, display name, serial) of every scanner SANE sees; None when the listing failed
     (no scanimage, timeout, error), which is not the same as "nothing plugged in"."""
     try:
         # -f alone: with -L, scanimage ignores the format
@@ -84,16 +100,30 @@ def list_devices() -> list[tuple[str, str]] | None:
         return None
     if r.returncode != 0:
         return None
-    out = []
+    out: list[tuple[str, str, str | None]] = []
     for line in r.stdout.splitlines():
         dev, sep, name = line.partition("|")
-        if sep and dev.strip():  # "No scanners were identified" has no |
+        dev = dev.strip()
+        if sep and dev:  # "No scanners were identified" has no |
+            serial: str | None = None
             if dev.startswith("epsonscan2:"):  # its model name ends in ":<serial>"
-                name = name.split(":")[0]
                 if ":network:" in dev and not netif.exists():
                     continue
-            out.append((dev.strip(), name.strip() or dev.strip()))
+                head, colon, tail = name.rpartition(":")
+                if colon:
+                    name = head
+                    serial = tail.strip() or None
+                if serial is None:
+                    serial = serial_from_device(dev)
+            out.append((dev, name.strip() or dev, serial))
     return out
+
+
+def list_devices() -> list[tuple[str, str]] | None:
+    """(device name, display name) of every scanner SANE sees; None when the listing failed
+    (no scanimage, timeout, error), which is not the same as "nothing plugged in"."""
+    found = discover()
+    return None if found is None else [(d, m) for d, m, _ in found]
 
 
 def _dpi(spec: str) -> list[int]:
@@ -105,12 +135,21 @@ def _dpi(spec: str) -> list[int]:
     return []
 
 
+def _open_error(device: str, stderr: str | bytes) -> JobError:
+    if "Device busy" in (stderr if isinstance(stderr, str) else stderr.decode(errors="replace")):
+        return JobError("scanner_busy")  # in use: not a reason to try another way
+    listing = list_devices()
+    if listing is not None and device not in dict(listing):
+        return JobError("scanner_device_missing")
+    return JobError("scanner_unreachable")
+
+
 def _parse(device: str) -> tuple[dict[str, Any], dict[str, str], list[str]]:
     """`scanimage -A` as (normalised options, our mode -> the device's mode name, extra scan
     arguments the device needs for a lossless page)."""
     r = _run([f"--device-name={device}", "-A"], LIST_SECONDS, capture_output=True, text=True)
     if r.returncode != 0:
-        raise JobError("scanner_unreachable")
+        raise _open_error(device, r.stderr)
     res: list[int] = []
     names: dict[str, str] = {}
     area: dict[str, float] = {}
@@ -187,20 +226,43 @@ def usb_reset(device: str) -> bool:
     return False
 
 
-def scan(device: str, dpi: int, mode: str, out_path: Path) -> Path:
+def scan(
+    device: str,
+    dpi: int,
+    mode: str,
+    out_path: Path,
+    *,
+    pick_dpi: Callable[[list[int]], int] | None = None,
+    on_started: Callable[[], None] | None = None,
+) -> Path:
     """Scan the full geometry to TIFF. `out_path` is the target without extension. An Epson
     Scan 2 USB device that stalls is reset and tried once more."""
     try:
-        return _scan(device, dpi, mode, out_path)
+        return _scan(device, dpi, mode, out_path, pick_dpi=pick_dpi, on_started=on_started)
     except Stall:
         if not (device.startswith("epsonscan2:") and usb_reset(device)):
             raise
         time.sleep(RESET_SECONDS)  # the device comes back on the bus
-        return _scan(device, dpi, mode, out_path)
+        try:
+            return _scan(device, dpi, mode, out_path, pick_dpi=pick_dpi, on_started=on_started)
+        except JobError as e:  # not back yet: it was reset mid-scan, so no other way either
+            if str(e) in ("scanner_unreachable", "scanner_device_missing"):
+                raise JobError("scan_failed") from e
+            raise
 
 
-def _scan(device: str, dpi: int, mode: str, out_path: Path) -> Path:
+def _scan(
+    device: str,
+    dpi: int,
+    mode: str,
+    out_path: Path,
+    *,
+    pick_dpi: Callable[[list[int]], int] | None = None,
+    on_started: Callable[[], None] | None = None,
+) -> Path:
     opts, names, extra = _parse(device)
+    if pick_dpi is not None:
+        dpi = pick_dpi(opts["resolutions"])
     area = opts["max_area_mm"]
     path = out_path.with_suffix(EXT)
     tmp = out_path.with_suffix(".part")  # a killed worker must not leave a file with the final name
@@ -213,10 +275,14 @@ def _scan(device: str, dpi: int, mode: str, out_path: Path) -> Path:
         "--format=tiff",
         *extra,
     ]  # fmt: skip
+    if on_started is not None:
+        on_started()
     try:
         with tmp.open("wb") as f:
-            r = _run(args, 300 + dpi, stdout=f, stderr=subprocess.PIPE)
+            r = _run(args, 300 + dpi, on_timeout="scan_failed", stdout=f, stderr=subprocess.PIPE)
         if r.returncode != 0 or tmp.stat().st_size == 0:
+            if b"open of device" in r.stderr:
+                raise _open_error(device, r.stderr)
             raise (Stall if any(s in r.stderr for s in STALL) else JobError)("scan_failed")
         tmp.replace(path)
     finally:

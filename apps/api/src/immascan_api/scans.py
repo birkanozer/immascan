@@ -15,8 +15,16 @@ from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, new_id
 from immascan_api.imaging import open_image
 from immascan_api.jobs import HANDLERS, JobError, JobLost, JobOut, owns
-from immascan_api.models import Album, Job, JobStatus, Scan, Scanner, Setting
-from immascan_api.scanners import get_scanner, http_error, options_for
+from immascan_api.models import Album, Job, JobStatus, Scan, Scanner, ScannerPath, Setting
+from immascan_api.scanners import (
+    get_scanner,
+    http_error,
+    is_unreachable,
+    options_for,
+    ordered_paths,
+    path_label,
+    sync_escl_serial,
+)
 
 PREVIEW_SIDE = 1600  # long side in px, at most ~100 dpi when the scan's dpi is known
 
@@ -154,6 +162,28 @@ def finish_ingest(db: Session, data: Path, scan: Scan) -> None:
         db.commit()
 
 
+def snap_resolution(requested: int, supported: list[int]) -> int:
+    """Nearest supported DPI to `requested`; ties pick the higher resolution."""
+    if not supported or requested in supported:
+        return requested
+    return min(supported, key=lambda d: (abs(d - requested), -d))
+
+
+def _record_job_meta(db: Session, payload: dict[str, Any], meta: dict[str, Any]) -> None:
+    if (job_ref := payload.get("_job")) is None:
+        return
+    row = db.scalar(
+        select(Job).where(
+            Job.id == job_ref[0],
+            Job.owner == job_ref[1],
+            Job.status == JobStatus.RUNNING,
+        )
+    )
+    if row is not None:
+        row.payload = {**row.payload, **meta}
+        db.commit()
+
+
 def scan_job(payload: dict[str, Any]) -> None:
     """Job handler (worker process): scan, store the bytes as received, insert the row."""
     settings = Settings.from_env()
@@ -163,6 +193,9 @@ def scan_job(payload: dict[str, Any]) -> None:
         with Session(engine) as db:
             if (scanner := db.get(Scanner, payload["scanner_id"])) is None:
                 raise JobError("scanner_not_found")
+            paths = ordered_paths(db, scanner.id)
+            if not paths:
+                raise JobError("scanner_not_found")
             # the id comes with the job, so the Scan page can open this scan once it is done
             scan_id = str(payload.get("scan_id") or new_id())
             if (saved := db.get(Scan, scan_id)) is not None:  # a re-run after the scan was saved
@@ -171,15 +204,89 @@ def scan_job(payload: dict[str, Any]) -> None:
             (settings.data / "scans").mkdir(parents=True, exist_ok=True)
             # a file name of this run's own: a run that lost its job deletes only its own file
             target = settings.data / "scans" / new_id()
-            if scanner.kind == "sane":
-                path = sane.scan(scanner.sane_device or "", dpi, mode, target)
-            else:
-                path = escl.scan(scanner.url or "", scanner.tls_verify, dpi, mode, target)
+            fallback_reason: str | None = None
+            failed_label: str | None = None
+            last_err: JobError | None = None
+            used_kind: str | None = None
+            used_stored: dict[str, Any] = {}
+            used_dpi = dpi
+            live_caps: dict[str, Any] | None = None
+            path: Path | None = None
+            for way in paths:
+                state: dict[str, Any] = {"dpi": dpi, "caps": None}
+                # read now: a commit during the scan expires `way`, and the way may be removed
+                kind, label, stored = way.kind, path_label(way), way.capabilities or {}
+
+                def _pick_dpi(supported: list[int], _s: dict[str, Any] = state) -> int:
+                    _s["dpi"] = snap_resolution(dpi, supported)
+                    return int(_s["dpi"])
+
+                def _on_started(
+                    _kind: str = kind,
+                    _label: str = label,
+                    _reason: str | None = fallback_reason,
+                    _failed: str | None = failed_label,
+                    _s: dict[str, Any] = state,
+                ) -> None:
+                    _record_job_meta(
+                        db,
+                        payload,
+                        {
+                            "path_kind": _kind,
+                            "path_label": _label,
+                            "fallback_reason": _reason,
+                            "failed_label": _failed,
+                            "resolution_used": _s["dpi"],
+                        },
+                    )
+
+                def _on_caps(
+                    caps: dict[str, Any],
+                    _way: ScannerPath = way,
+                    _s: dict[str, Any] = state,
+                ) -> None:
+                    _s["caps"] = caps
+                    sync_escl_serial(db, _way, caps)
+
+                try:
+                    if kind == "sane":
+                        path = sane.scan(
+                            way.sane_device or "",
+                            dpi,
+                            mode,
+                            target,
+                            pick_dpi=_pick_dpi,
+                            on_started=_on_started,
+                        )
+                    else:
+                        path = escl.scan(
+                            way.url or "",
+                            way.tls_verify,
+                            dpi,
+                            mode,
+                            target,
+                            on_caps=_on_caps,
+                            pick_dpi=_pick_dpi,
+                            on_started=_on_started,
+                        )
+                    used_kind, used_stored = kind, stored
+                    used_dpi = int(state["dpi"])
+                    live_caps = state["caps"]
+                    break
+                except JobError as e:
+                    if not is_unreachable(str(e)):
+                        raise
+                    if fallback_reason is None:
+                        fallback_reason, failed_label = str(e), label
+                    last_err = e
+            if path is None or used_kind is None:
+                assert last_err is not None
+                raise last_err
             try:
-                if scanner.kind != "sane":  # the device sets the size: no more than the platen
+                if used_kind != "sane":  # the device sets the size: no more than the platen
                     img = open_image(path)
                     if img.width * img.height * 3 > escl.max_scan_bytes(
-                        scanner.capabilities or {}, dpi
+                        live_caps or used_stored, used_dpi
                     ):
                         raise JobError("scan_failed")
                 ingest(
@@ -187,15 +294,19 @@ def scan_job(payload: dict[str, Any]) -> None:
                     settings.data,
                     path,
                     source="scan",
-                    dpi=dpi,
+                    dpi=used_dpi,
                     scan_id=scan_id,
                     auto_colour=payload.get("auto_colour"),
                     album_id=payload.get("album_id"),
                     job=payload,
                 )
-            except JobError as e:  # not a usable image, or a lost job: nothing to keep
-                path.unlink(missing_ok=True)
-                raise JobError("scan_failed") from e
+            except Exception as e:  # not a usable image, a lost job, a way removed mid-scan
+                db.rollback()
+                if db.get(Scan, scan_id) is None:  # never drop the raw file of a saved scan
+                    path.unlink(missing_ok=True)
+                if isinstance(e, JobError):
+                    raise JobError("scan_failed") from e
+                raise
     finally:
         engine.dispose()
 
@@ -207,7 +318,7 @@ HANDLERS["scan"] = scan_job
 def start_scan(body: ScanRequest, db: Db) -> JobOut:
     scanner = get_scanner(db, body.scanner_id)
     try:
-        opts = options_for(db, scanner)
+        opts = options_for(db, scanner, check_missing=False)
     except JobError as e:
         raise http_error(e) from e
     if body.dpi not in opts["resolutions"] or body.mode not in opts["modes"]:

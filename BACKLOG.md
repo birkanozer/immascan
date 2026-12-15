@@ -7,12 +7,6 @@
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
 <!-- Agreed order (2026-12-14): Fixes + m18 in parallel, then m20 + m19, then m16 + m17 (both shipped), m15 last. One release per milestone. Review-screen fixes (loupe, slider, render status, face-box undo) are done inside m16. -->
 
-### m21-scanner-records — one record per physical scanner · status: planned
-Source: user request 2026-12-14 (triaged from Incoming).
-- [ ] t01 group every entry found for the same device (USB via Epson Scan 2, USB via an open-source SANE backend, Wi-Fi/eSCL) under one scanner in Settings; today each entry is a separate scanner and a scan uses exactly the one the user added
-- [ ] t02 scans prefer the vendor driver over an open-source backend, and USB over Wi-Fi; the other paths are fallbacks (user decision 2026-12-14); migration of existing scanner rows keeps presets
-
-
 ### m15-orientation-v2 — orientation model v2 on DINOv2 · status: planned (start after the weekly token reset)
 - [ ] t01 compare DINOv2 ViT-S/14 and ViT-B/14 (registers, Apache-2.0) on the orientation held-out set (clean + old-print look) and Pi-relevant timings; pick one or ship S with B optional
 - [ ] t02 frozen backbone + small head trained on the CC BY 2.0 set, four-turn averaging; target ≥ 95 % clean / ≥ 90 % degraded; orientation-v1 stays as the fallback
@@ -24,6 +18,8 @@ Source: user request 2026-12-14 (triaged from Incoming).
 - [ ] Scan: when the device sends no image (Epson Scan 2 says "Document feeder out of documents" for any empty first page, seen on an L3350 with no paper/ink while on the flatbed), answer a `scanner_not_ready` code with "check the scanner's panel" instead of the generic `scan_failed`.
 
 ## Later
+- Scanners: when every way of a scanner fails and it has two SANE ways, Settings offers the repair for the first SANE way, which can be the wrong one (m21 final review R3; rare).
+- Places: the nearest-place lookup prefers rows with population > 0, so an unpopulated hamlet loses to a populated place farther away within 25 km; storing the GeoNames feature class would let it prefer class P (m16 review, fixes round).
 - Restoration presets (m20 leftovers): Strong colour cast renders no better than Faded colour on the synthetic set, and the Dark preset scores worse than Faded; tune or drop them after real scans show it. A yellowed colour portrait can be taken for Sepia (auto leaves it nearly uncorrected, ΔE 20). Kept tones clip at the ends on strongly toned prints and the browser preview can miss by up to ~33 levels on a few edge pixels (shortcut in restore.py).
 - Faces: two runner re-keys at the same moment (a face job and a Models page load) can hit a database integrity error; one failed request or job, no data lost, the next batch heals it (m19 known edge).
 - Faces: buffalo_s uses buffalo_l's 0.35 match cut-off; tune it on real photos. The model runner image is 476 MB; look for a dependency trim.

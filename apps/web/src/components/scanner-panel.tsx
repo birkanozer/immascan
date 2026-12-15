@@ -8,6 +8,7 @@ import {Link} from '@/i18n/navigation';
 import type {Album} from '@/lib/albums';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
+import {pathLabelKey, scanNote} from '@/lib/scanner-paths';
 import {
   type ColourChoice,
   colourChoice,
@@ -67,6 +68,16 @@ export function ScannerPanel({album, onScanned}: {album: Album; onScanned?: (job
     onSuccess: (job) => setJobs((j) => [job.id, ...j]),
   });
   const error = scanners.error ?? options.error ?? scan.error;
+  // a scan that went another way than the scanner's first: which way, and why
+  const note = (job: Job) => {
+    if (job.status !== 'done') return null; // a failed run may carry an earlier attempt's meta
+    const n = scanNote(job.payload, list.find((s) => s.id === job.payload?.scanner_id)?.paths[0]?.label);
+    const name = (code: string) => {
+      const key = pathLabelKey(code);
+      return key ? t(key) : '';
+    };
+    return n && t('scan.pathNote', {used: name(n.used), failed: n.failed ? name(n.failed) : 'none', dpi: n.dpi ?? 'none'});
+  };
   const pick = (next: string) => {
     setChoices({...fresh, scanner: next});
     localStorage.setItem(LAST_SCANNER, next);
@@ -133,7 +144,7 @@ export function ScannerPanel({album, onScanned}: {album: Album; onScanned?: (job
       {error && <p role="alert">{t(errorKey(errorCode(error)))}</p>}
       <ul className="jobs">
         {jobs.map((j) => (
-          <JobLine key={j} id={j} label={t('scan.job')} onDone={onScanned} />
+          <JobLine key={j} id={j} label={t('scan.job')} onDone={onScanned} note={note} />
         ))}
       </ul>
     </section>

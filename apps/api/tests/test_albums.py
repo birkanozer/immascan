@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from immascan_api import imports, jobs, split
-from immascan_api.models import Album, Job, Photo, Scan, Scanner
+from immascan_api.models import Album, Job, Photo, Scan, Scanner, ScannerPath
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -63,7 +63,8 @@ def test_presets_are_checked_by_shape_and_scanner(app_client: TestClient) -> Non
     assert app_client.post("/api/albums", json={"name": " "}).status_code == 422
     assert app_client.post("/api/albums", json={"name": "A", "description": "x"}).status_code == 422
     with Session(engine_of(app_client)) as s, s.begin():
-        s.add(Scanner(id="sc", name="Flatbed", kind="escl_manual", url="https://x/eSCL"))
+        s.add(Scanner(id="sc", name="Flatbed"))
+        s.add(ScannerPath(scanner_id="sc", kind="escl_manual", url="https://x/eSCL"))
     presets = {"scanner_id": "sc", "dpi": 600, "mode": "gray", "auto_colour": True,
                "colour_preset": "sepia"}  # fmt: skip
     a = album(app_client, presets={**presets, "auto_split": False})

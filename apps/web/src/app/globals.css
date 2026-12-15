@@ -91,6 +91,9 @@ section > :is(label, .field) { margin-block: 0.5rem; } /* stacked fields outside
 .map { height: 20rem; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 0.5rem; }
 h1 { font-size: 1.5rem; margin: 0 0 1rem; }
 h2 { font-size: 1.15rem; margin: 1.5rem 0 0.5rem; }
+.ways { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.25rem; max-width: 32rem; } /* one way per row: label left, Remove right */
+.ways li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.25rem 0.75rem; }
+.ways li > span { flex: 1 1 10rem; min-width: 0; }
 .row { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; margin: 0.5rem 0; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #121225; font-weight: 600; } /* brand: ink on carnelian, 5.0:1 */
 .btn.primary:enabled:hover { background: color-mix(in srgb, var(--accent) 85%, #fff); }

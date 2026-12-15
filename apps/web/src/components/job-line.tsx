@@ -8,7 +8,7 @@ import {type Job, jobActive} from '@/lib/scan';
 
 /** One job, polled until it ends; a finished job refreshes the scans list. `onDone` runs once
  * when this line sees the job go from queued or running to done (not for one done already). */
-export function JobLine({id, label, onDone}: {id: string; label: string; onDone?: (job: Job) => void}) {
+export function JobLine({id, label, onDone, note}: {id: string; label: string; onDone?: (job: Job) => void; note?: (job: Job) => string | null}) {
   const t = useTranslations();
   const qc = useQueryClient();
   const job = useQuery({
@@ -46,6 +46,11 @@ export function JobLine({id, label, onDone}: {id: string; label: string; onDone?
           {/* no value while active: progress only jumps from 0 to 1 */}
           <progress aria-label={label} {...(status === 'done' ? {value: 1, max: 1} : {})} />{' '}
           <span role="status">{t(`job.${status ?? 'queued'}`)}</span>
+          {status === 'done' && job.data && note?.(job.data) && (
+            <small className="hint" role="status">
+              {note(job.data)}
+            </small>
+          )}
         </>
       )}
     </li>

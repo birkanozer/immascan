@@ -20,6 +20,7 @@
     "failed": "Başarısız oldu"
   },
   "scan": {
+    "pathNote": "{used} üzerinden{dpi, select, none {} other { {dpi} dpi ile}} tarandı{failed, select, none {} other { ({failed} yoluna ulaşılamadı)}}",
     "scanner": "Tarayıcı",
     "noScanners": "Henüz tarayıcı eklenmedi.",
     "manage": "Tarayıcıları Ayarlar'da yönet",
@@ -44,6 +45,24 @@
     "job": "Tarama"
   },
   "scanners": {
+    "ways": "Bu tarayıcıya ulaşma yolları, bir taramanın denediği sırayla",
+    "paths": {
+      "epsonscan2_usb": "USB · Epson Scan 2",
+      "epsonscan2_network": "Ağ · Epson Scan 2",
+      "sane": "USB · SANE",
+      "escl": "Wi-Fi · eSCL"
+    },
+    "preferred": "tercih edilen",
+    "backup": "yedek",
+    "removePath": "{name} tarayıcısından {path} yolunu kaldır",
+    "same": "Bunlar aynı tarayıcı",
+    "sameTitle": "İki tarayıcıyı birleştir",
+    "sameHint": "İki tarayıcı, tüm yollarıyla tek bir tarayıcı olur. Yapılmış taramalar kalır.",
+    "sameOther": "Diğer tarayıcı",
+    "sameKeep": "Şunun adı ve varsayılanları kalsın",
+    "keepThis": "{name} (bu)",
+    "keepOther": "{name}",
+    "merge": "Birleştir",
     "title": "Tarayıcılar",
     "intro": "Tarayıcılarınızı buradan ekleyin ve adlandırın. Her tarayıcı Tara sayfası için kendi varsayılanlarını saklar; orada yalnızca birini seçersiniz (tek bir tarama için yine değiştirebilirsiniz).",
     "added": "Tarayıcılarınız",
@@ -54,6 +73,7 @@
     "save": "Kaydet",
     "saved": "Kaydedildi",
     "remove": "Kaldır",
+    "removeScanner": "Tarayıcıyı kaldır",
     "confirmRemove": "“{name}” tarayıcısı kaldırılsın mı? Yapılmış taramalar kalır.",
     "detected": "Algılanan tarayıcılar",
     "detectedHelp": "USB ile ya da hazırlanmış bir sürücüyle bağlı, henüz eklenmemiş tarayıcılar.",
@@ -330,6 +350,7 @@
     "scanner_exists": "Bu tarayıcı zaten ekli.",
     "driver_file_not_found": "Bu sürücü dosyası artık yok.",
     "scanner_not_found": "Tarayıcı artık yok.",
+    "scanner_path_not_found": "Tarayıcıya giden bu yol artık yok.",
     "scanner_not_detected": "Bu tarayıcı artık bağlı değil. Yeniden arayıp listeden seçin.",
     "invalid_scanner": "Ya algılanan bir tarayıcı ya da bir ağ adresi verin.",
     "scanner_device_missing": "Tarayıcı aygıt adıyla bulunamadı (başka bir porta mı takıldı?). Aygıtını Ayarlar › Tarayıcılar'da seçin.",

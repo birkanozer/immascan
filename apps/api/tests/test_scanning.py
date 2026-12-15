@@ -4,6 +4,7 @@ fake `scanimage`. All data is synthetic; no real device address appears here."""
 import io
 import ssl
 import stat
+import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -12,9 +13,9 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from immascan_api import escl, jobs, outbound, sane, scans
+from immascan_api import escl, jobs, outbound, sane, scanners, scans
 from immascan_api.jobs import JobError
-from immascan_api.models import Job, Scan, Scanner
+from immascan_api.models import Album, Job, JobStatus, Scan, ScannerPath
 from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -605,6 +606,13 @@ def test_sane_missing_program_means_the_listing_failed(
 # API ------------------------------------------------------------------------------------------
 
 
+def device_of(client: TestClient, pid: str) -> str | None:
+    """A path's stored device name or URL (the API does not return them)."""
+    with Session(client.app.state.engine) as s:  # type: ignore[attr-defined]
+        p = s.get_one(ScannerPath, pid)
+        return p.sane_device or p.url
+
+
 def add_escl(client: TestClient, **kw: Any) -> Any:
     return client.post("/api/scanners", json={"url": BASE, **kw})
 
@@ -615,14 +623,17 @@ def test_registry_add_list_options_delete(app_client: TestClient, mock_escl: Any
     assert r.status_code == 201 and r.json()["name"] == "Acme Test Series"
     sid = r.json()["id"]
     assert add_escl(app_client).status_code == 409  # same URL
-    assert app_client.get("/api/scanners").json() == [
+    listed = app_client.get("/api/scanners").json()
+    assert len(listed) == 1
+    pid = listed[0]["paths"][0]["id"]
+    assert listed == [
         {
             "id": sid,
             "kind": "escl_manual",
             "name": "Acme Test Series",
             "model": "Acme Test Series",
-            "device": BASE,
             "presets": {"dpi": None, "mode": None, "auto_colour": None},
+            "paths": [{"id": pid, "kind": "escl_manual", "label": "escl", "preferred": True}],
         }
     ]
     opts = app_client.get(f"/api/scanners/{sid}/options").json()
@@ -670,7 +681,7 @@ def test_registry_normalises_url_and_stores_tls_choice_only_on_opt_in(
     assert r.status_code == 201
     assert seen[0] == "https://192.168.1.50/eSCL/ScannerCapabilities"  # leak-scan: allow
     with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
-        row = s.get(Scanner, r.json()["id"])
+        row = s.scalar(select(ScannerPath).where(ScannerPath.scanner_id == r.json()["id"]))
         assert row is not None and row.tls_verify is False and row.url == BASE
 
 
@@ -736,7 +747,8 @@ def listing(fake: Path, *devices: str) -> None:
 def test_replugged_usb_scanner_is_never_rebound_silently(
     app_client: TestClient, fake_scanimage: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sid = add_sane(app_client).json()["id"]
+    created = add_sane(app_client).json()
+    sid, pid = created["id"], created["paths"][0]["id"]
     url = f"/api/scanners/{sid}"
     listing(fake_scanimage, "fake:usb:2")  # replugged: a new device name
     before = app_client.get("/api/scanners").json()
@@ -747,32 +759,39 @@ def test_replugged_usb_scanner_is_never_rebound_silently(
     assert (r.status_code, r.json()["detail"]) == (409, "scanner_device_missing")
     assert app_client.get("/api/scanners").json() == before  # reads only
     # the user asks: one added row of the model missing, one unadded device of it listed
-    assert app_client.post(f"{url}/rebind").json()["device"] == "fake:usb:2"
+    assert app_client.post(f"{url}/paths/{pid}/rebind").status_code == 200
+    assert device_of(app_client, pid) == "fake:usb:2"
     listing(fake_scanimage, "a", "b")  # two candidates: no guessing
-    assert app_client.post(f"{url}/rebind").json()["detail"] == "scanner_device_ambiguous"
+    assert app_client.post(f"{url}/paths/{pid}/rebind").json()["detail"] == (
+        "scanner_device_ambiguous"
+    )
     listing(fake_scanimage, "fake:usb:2", "fake:usb:3")  # still listed: a passing failure
-    assert app_client.post(f"{url}/rebind").json()["detail"] == "scanner_device_ambiguous"
+    assert app_client.post(f"{url}/paths/{pid}/rebind").json()["detail"] == (
+        "scanner_device_ambiguous"
+    )
     r = app_client.get(f"{url}/options")
     assert (r.status_code, r.json()["detail"]) == (502, "scanner_unreachable")
     # or the user picks the device by hand
-    assert (
-        app_client.patch(url, json={"sane_device": "fake:usb:3"}).json()["device"] == "fake:usb:3"
-    )
-    assert app_client.patch(url, json={"sane_device": "zz"}).json()["detail"] == (
-        "scanner_not_detected"
-    )
+    body = {"sane_device": "fake:usb:3"}
+    assert app_client.post(f"{url}/paths/{pid}/rebind", json=body).status_code == 200
+    assert device_of(app_client, pid) == "fake:usb:3"
+    r = app_client.post(f"{url}/paths/{pid}/rebind", json={"sane_device": "zz"})
+    assert r.json()["detail"] == "scanner_not_detected"
 
 
 def test_rebind_needs_the_only_missing_row_of_its_model(
     app_client: TestClient, fake_scanimage: Path
 ) -> None:
     listing(fake_scanimage, "fake:usb:1", "fake:usb:2")
-    one, two = (add_sane(app_client, d).json()["id"] for d in ("fake:usb:1", "fake:usb:2"))
+    one, two = (add_sane(app_client, d).json() for d in ("fake:usb:1", "fake:usb:2"))
     listing(fake_scanimage, "fake:usb:7")  # both twins gone, one new device: which is it?
-    assert app_client.post(f"/api/scanners/{one}/rebind").status_code == 409
-    assert app_client.post(f"/api/scanners/{two}/rebind").status_code == 409
+    for sc in (one, two):
+        r = app_client.post(f"/api/scanners/{sc['id']}/paths/{sc['paths'][0]['id']}/rebind")
+        assert r.status_code == 409
     listing(fake_scanimage, "fake:usb:1", "fake:usb:7")  # only `two` is missing
-    assert app_client.post(f"/api/scanners/{two}/rebind").json()["device"] == "fake:usb:7"
+    pid = two["paths"][0]["id"]
+    assert app_client.post(f"/api/scanners/{two['id']}/paths/{pid}/rebind").status_code == 200
+    assert device_of(app_client, pid) == "fake:usb:7"
 
 
 def test_scan_job_end_to_end_with_mocked_device(
@@ -977,3 +996,903 @@ def test_auto_split_setting_defaults_on(app_client: TestClient) -> None:
     assert app_client.put("/api/settings/auto_split", json={"enabled": False}).status_code == 200
     assert app_client.get("/api/settings/auto_split").json() == {"enabled": False}
     assert app_client.put("/api/settings/auto_split", json={"enabled": "x"}).status_code == 422
+
+
+# m21 scanner_paths ----------------------------------------------------------------------------
+
+
+def _caps_with_serial(serial: str, model: str = "EPSON L3350 Series") -> str:
+    return CAPS.replace(
+        "<pwg:MakeAndModel>Acme Test Series</pwg:MakeAndModel>",
+        f"<pwg:MakeAndModel>{model}</pwg:MakeAndModel>"
+        f"<pwg:SerialNumber>{serial}</pwg:SerialNumber>",
+    )
+
+
+def _write_listing(fake: Path, lines: list[tuple[str, str]], options_ok: bool = True) -> None:
+    rows = "".join(f"{d}|{m}\\n" for d, m in lines)
+    opt = f"cat {fake}/options.txt" if options_ok else "exit 1"
+    (fake / "scanimage").write_text(
+        f'#!/bin/sh\ncase "$*" in\n'
+        f"-f*) printf '{rows}';;\n"
+        f"*-A*) {opt};;\n"
+        f"*) cat {fake}/scan.tif;;\nesac\n"
+    )
+
+
+def test_rank_orders_all_four_path_kinds() -> None:
+    usb = ScannerPath(
+        id="p4",
+        scanner_id="s",
+        kind="sane",
+        sane_device="epsonscan2:L3350 Series:X0TEST0001:esci2:usb:ES02AC:5127",
+    )
+    net = ScannerPath(
+        id="p3",
+        scanner_id="s",
+        kind="sane",
+        sane_device="epsonscan2:networkscanner:esci2:network:scanner.test",
+    )
+    other = ScannerPath(id="p2", scanner_id="s", kind="sane", sane_device="epson2:libusb:001:004")
+    wifi = ScannerPath(id="p1", scanner_id="s", kind="escl_manual", url=BASE)
+    ordered = sorted([wifi, other, net, usb], key=scanners.rank)
+    assert [scanners.rank(p) for p in ordered] == [0, 1, 2, 3]
+    assert [scanners.path_label(p) for p in ordered] == [
+        "epsonscan2_usb",
+        "epsonscan2_network",
+        "sane",
+        "escl",
+    ]
+
+
+def test_serial_read_from_epsonscan2_and_escl_and_never_exposed(
+    app_client: TestClient, fake_scanimage: Path, mock_escl: Any
+) -> None:
+    usb = "epsonscan2:L3350 Series:X0TEST0001:esci2:usb:ES02AC:5127"
+    _write_listing(fake_scanimage, [(usb, "EPSON L3350 Series:X0TEST0001")])
+    # discover keeps serial internally; list_devices & /detected strip it from display name
+    assert sane.discover() == [(usb, "EPSON L3350 Series", "X0TEST0001")]
+    assert sane.list_devices() == [(usb, "EPSON L3350 Series")]
+    found = app_client.get("/api/scanners/detected").json()
+    assert found == [{"device": usb, "model": "EPSON L3350 Series"}]
+    assert "X0TEST0001" not in found[0]["model"]
+    # fallback to device name when model name omits :<serial>
+    _write_listing(fake_scanimage, [(usb, "EPSON L3350 Series")])
+    assert sane.discover() == [(usb, "EPSON L3350 Series", "X0TEST0001")]
+
+    dev = Device()
+    dev.caps = _caps_with_serial("X0TEST0002")
+    mock_escl(dev)
+    assert escl.capabilities(BASE, True)["serial"] == "X0TEST0002"
+    r = add_escl(app_client)
+    assert r.status_code == 201
+    # serial is stored on the path and never leaked in API responses
+    assert "X0TEST0002" not in r.text
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        path = s.scalar(select(ScannerPath).where(ScannerPath.scanner_id == r.json()["id"]))
+        assert path is not None and path.serial == "X0TEST0002"
+
+
+def test_attach_by_serial_both_directions_and_duplicate_is_409(
+    app_client: TestClient, fake_scanimage: Path, mock_escl: Any
+) -> None:
+    """Adding a SANE device or eSCL URL whose serial matches an existing path attaches it to that
+    scanner (201) in rank order; re-adding the exact same device or URL returns 409."""
+    usb = "epsonscan2:L3350 Series:X0TEST0001:esci2:usb:ES02AC:5127"
+    _write_listing(fake_scanimage, [(usb, "EPSON L3350 Series:X0TEST0001")])
+    dev = Device()
+    dev.caps = _caps_with_serial("X0TEST0001")
+    mock_escl(dev)
+
+    # eSCL first, then Epson Scan 2 USB attaches and becomes preferred
+    r1 = add_escl(app_client, name="Study Scanner")
+    assert r1.status_code == 201
+    sid = r1.json()["id"]
+    app_client.patch(f"/api/scanners/{sid}", json={"presets": {"dpi": 600, "mode": "color"}})
+
+    r2 = add_sane(app_client, usb)
+    assert r2.status_code == 201
+    body = r2.json()
+    assert body["id"] == sid
+    assert body["name"] == "Study Scanner"
+    assert body["presets"]["dpi"] == 600
+    assert body["kind"] == "sane"
+    assert [(p["label"], p["preferred"]) for p in body["paths"]] == [
+        ("epsonscan2_usb", True),
+        ("escl", False),
+    ]
+    assert not {"device"} & body.keys() and not {"sane_device", "url"} & body["paths"][0].keys()
+    assert len(app_client.get("/api/scanners").json()) == 1
+    # Exact duplicates still fail with 409 scanner_exists
+    dup_sane = add_sane(app_client, usb)
+    assert (dup_sane.status_code, dup_sane.json()["detail"]) == (409, "scanner_exists")
+    dup_escl = add_escl(app_client)
+    assert (dup_escl.status_code, dup_escl.json()["detail"]) == (409, "scanner_exists")
+
+    # Reverse direction: USB first, then eSCL attaches behind it
+    usb2 = "epsonscan2:L3350 Series:X0TEST0009:esci2:usb:ES02AC:5128"
+    _write_listing(
+        fake_scanimage,
+        [(usb, "EPSON L3350 Series:X0TEST0001"), (usb2, "EPSON L3350 Series:X0TEST0009")],
+    )
+    dev2 = Device()
+    dev2.caps = _caps_with_serial("X0TEST0009")
+    mock_escl(dev2)
+    r3 = add_sane(app_client, usb2)
+    assert r3.status_code == 201
+    r4 = app_client.post("/api/scanners", json={"url": "https://scanner-two.test/eSCL"})
+    assert r4.status_code == 201 and r4.json()["id"] == r3.json()["id"]
+    assert [p["label"] for p in r4.json()["paths"]] == ["epsonscan2_usb", "escl"]
+
+
+def test_same_model_without_serial_stays_separate_and_manual_merge_keeps_choice(
+    app_client: TestClient, fake_scanimage: Path, mock_escl: Any
+) -> None:
+    """Review Focus 2: two scanners of the same model without serials stay two scanners; manual
+    merge moves paths, keeps the chosen name and presets, repoints references, deletes the other."""
+    _write_listing(fake_scanimage, [("fake:usb:1", "Acme Test Series")])
+    mock_escl(Device())  # CAPS has no SerialNumber
+
+    sane_r = app_client.post("/api/scanners", json={"sane_device": "fake:usb:1", "name": "USB One"})
+    escl_r = app_client.post("/api/scanners", json={"url": BASE, "name": "Wi-Fi One"})
+    assert sane_r.status_code == 201 and escl_r.status_code == 201
+    sane_id, escl_id = sane_r.json()["id"], escl_r.json()["id"]
+    assert sane_id != escl_id
+    assert len(app_client.get("/api/scanners").json()) == 2
+
+    app_client.patch(f"/api/scanners/{sane_id}", json={"presets": {"dpi": 600, "mode": "color"}})
+    app_client.patch(f"/api/scanners/{escl_id}", json={"presets": {"dpi": 300, "mode": "gray"}})
+
+    # Seed an album and a scan job referencing escl_id so merge must repoint them
+    alb_id = app_client.post(
+        "/api/albums", json={"name": "Box 1", "presets": {"scanner_id": escl_id}}
+    ).json()["id"]
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        job = Job(kind="scan", payload={"scanner_id": escl_id, "dpi": 300}, status="queued")
+        running = Job(kind="scan", payload={"scanner_id": escl_id, "dpi": 300}, status="running")
+        s.add_all([job, running])
+        s.flush()
+        job_id, running_id = job.id, running.id
+
+    # Self-merge and missing target are rejected
+    assert (
+        app_client.post(
+            f"/api/scanners/{sane_id}/merge", json={"other": sane_id, "keep": "this"}
+        ).status_code
+        == 422
+    )
+    assert (
+        app_client.post(
+            f"/api/scanners/{sane_id}/merge", json={"other": "nope", "keep": "this"}
+        ).status_code
+        == 404
+    )
+
+    # Merge keeping "other"'s name and presets
+    merged = app_client.post(
+        f"/api/scanners/{sane_id}/merge", json={"other": escl_id, "keep": "other"}
+    )
+    assert merged.status_code == 200
+    body = merged.json()
+    assert body["id"] == sane_id
+    assert body["name"] == "Wi-Fi One"
+    assert body["presets"] == {"dpi": 300, "mode": "gray", "auto_colour": None}
+    assert [(p["label"], p["preferred"]) for p in body["paths"]] == [
+        ("sane", True),
+        ("escl", False),
+    ]
+    assert len(app_client.get("/api/scanners").json()) == 1
+    assert app_client.get(f"/api/scanners/{escl_id}/options").status_code == 404
+
+    # Album preset and scan job payload now point at sane_id
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        assert s.get_one(Album, alb_id).presets["scanner_id"] == sane_id  # type: ignore[index]
+        assert s.get_one(Job, job_id).payload["scanner_id"] == sane_id
+        # a running job writes its own payload: the merge leaves it alone
+        assert s.get_one(Job, running_id).payload["scanner_id"] == escl_id
+
+    # Also test keep="this"
+    third = app_client.post(
+        "/api/scanners", json={"url": "https://scanner-third.test/eSCL", "name": "Third"}
+    ).json()["id"]
+    m2 = app_client.post(f"/api/scanners/{sane_id}/merge", json={"other": third, "keep": "this"})
+    assert m2.status_code == 200
+    assert m2.json()["name"] == "Wi-Fi One"
+    assert len(m2.json()["paths"]) == 3
+
+
+def test_delete_preferred_path_keeps_scanner_and_delete_last_removes_it(
+    app_client: TestClient, fake_scanimage: Path, mock_escl: Any
+) -> None:
+    """Review Focus 5: removing the preferred path leaves the scanner with the remaining path
+    promoted to preferred; removing the last path removes the scanner."""
+    usb = "epsonscan2:L3350 Series:X0TEST0001:esci2:usb:ES02AC:5127"
+    _write_listing(fake_scanimage, [(usb, "EPSON L3350 Series:X0TEST0001")])
+    dev = Device()
+    dev.caps = _caps_with_serial("X0TEST0001")
+    mock_escl(dev)
+
+    add_escl(app_client, name="My Epson")
+    both = add_sane(app_client, usb).json()
+    sid = both["id"]
+    app_client.patch(f"/api/scanners/{sid}", json={"presets": {"dpi": 600}})
+    usb_pid, escl_pid = both["paths"][0]["id"], both["paths"][1]["id"]
+    assert both["paths"][0]["preferred"] is True
+
+    # Unknown path id returns 404
+    assert app_client.delete(f"/api/scanners/{sid}/paths/nope").status_code == 404
+
+    # Remove the preferred USB path: scanner stays with presets and eSCL becomes preferred
+    assert app_client.delete(f"/api/scanners/{sid}/paths/{usb_pid}").status_code == 204
+    remaining = app_client.get("/api/scanners").json()
+    assert len(remaining) == 1
+    assert remaining[0]["id"] == sid and remaining[0]["name"] == "My Epson"
+    assert remaining[0]["presets"]["dpi"] == 600
+    assert remaining[0]["kind"] == "escl_manual"
+    assert remaining[0]["paths"] == [
+        {"id": escl_pid, "kind": "escl_manual", "label": "escl", "preferred": True}
+    ]
+
+    # Remove the last path: the scanner itself is deleted
+    assert app_client.delete(f"/api/scanners/{sid}/paths/{escl_pid}").status_code == 204
+    assert app_client.get("/api/scanners").json() == []
+    assert app_client.get(f"/api/scanners/{sid}/options").status_code == 404
+
+
+def test_missing_sane_way_is_reported_while_escl_answers_and_rebinds_per_path(
+    app_client: TestClient, fake_scanimage: Path, mock_escl: Any
+) -> None:
+    """With a SANE way missing and an eSCL way answering, `/options` still works and names the
+    missing way (`missing_path`); per-path rebind repairs only that SANE way."""
+    usb1 = "epsonscan2:L3350 Series:X0TEST0001:esci2:usb:ES02AC:5127"
+    usb2 = "epsonscan2:L3350 Series:X0TEST0001:esci2:usb:ES02AC:5128"
+    other_usb = "epsonscan2:L3350 Series:X0TEST9999:esci2:usb:ES02AC:5129"
+    _write_listing(fake_scanimage, [(usb1, "EPSON L3350 Series:X0TEST0001")])
+    dev = Device()
+    dev.caps = _caps_with_serial("X0TEST0001")
+    mock_escl(dev)
+
+    add_escl(app_client)
+    scanner = add_sane(app_client, usb1).json()
+    sid = scanner["id"]
+    sane_pid, escl_pid = scanner["paths"][0]["id"], scanner["paths"][1]["id"]
+
+    # USB replugged under a new device name (and a different scanner of the same model is present)
+    _write_listing(
+        fake_scanimage,
+        [(other_usb, "EPSON L3350 Series:X0TEST9999")],
+        options_ok=False,
+    )
+    # the eSCL way answers, and the options name the SANE way that moved
+    opts = app_client.get(f"/api/scanners/{sid}/options")
+    assert opts.status_code == 200 and opts.json()["resolutions"] == [300, 600]
+    assert opts.json()["missing_path"] == sane_pid
+    assert app_client.get(f"/api/scanners/{sid}/paths/{sane_pid}/options").status_code in (404, 405)
+
+    # Different serial must NOT match our path on rebind
+    assert app_client.post(f"/api/scanners/{sid}/paths/{sane_pid}/rebind").status_code == 409
+    # eSCL path cannot be rebound
+    assert app_client.post(f"/api/scanners/{sid}/paths/{escl_pid}/rebind").status_code == 409
+
+    # Our device returns under usb2: per-path rebind matches by serial despite another unit
+    _write_listing(
+        fake_scanimage,
+        [
+            (other_usb, "EPSON L3350 Series:X0TEST9999"),
+            (usb2, "EPSON L3350 Series:X0TEST0001"),
+        ],
+    )
+    rebound = app_client.post(f"/api/scanners/{sid}/paths/{sane_pid}/rebind")
+    assert rebound.status_code == 200
+    assert device_of(app_client, sane_pid) == usb2
+    assert device_of(app_client, escl_pid) == BASE
+    assert app_client.get(f"/api/scanners/{sid}/options").json()["missing_path"] is None
+
+
+def test_escl_serial_backfilled_on_scan_without_auto_merge(
+    app_client: TestClient, fake_scanimage: Path, mock_escl: Any
+) -> None:
+    """/options reads stored eSCL capabilities without contacting the device; scanning backfills
+    the reported pwg serial when NULL or changed without auto-merging, and manual merge keeps it."""
+    usb = "epsonscan2:L3350 Series:X0TEST0001:esci2:usb:ES02AC:5127"
+    _write_listing(fake_scanimage, [(usb, "EPSON L3350 Series:X0TEST0001")])
+    usb_sid = add_sane(app_client, usb).json()["id"]
+
+    # Add a legacy-style eSCL path whose capabilities initially had no SerialNumber
+    dev = Device()
+    mock_escl(dev)
+    escl_sid = add_escl(app_client).json()["id"]
+    assert escl_sid != usb_sid
+    engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    with Session(engine) as s:
+        epath = s.scalar(select(ScannerPath).where(ScannerPath.scanner_id == escl_sid))
+        assert epath is not None and epath.serial is None
+        escl_pid = epath.id
+
+    # /options reads stored capabilities and never contacts the device live
+    dev.calls.clear()
+    dev.caps = _caps_with_serial("X0TEST0001")
+    r = app_client.get(f"/api/scanners/{escl_sid}/options")
+    assert r.status_code == 200 and r.json()["resolutions"] == [300, 600]
+    assert dev.calls == []
+    with Session(engine) as s:
+        assert s.get_one(ScannerPath, escl_pid).serial is None
+
+    # A scan fetches live capabilities and backfills ScannerPath.serial without auto-merging
+    scans.scan_job({"scanner_id": escl_sid, "dpi": 300, "mode": "color"})
+    assert len(app_client.get("/api/scanners").json()) == 2  # never auto-merged
+    with Session(engine) as s:
+        assert s.get_one(ScannerPath, escl_pid).serial == "X0TEST0001"
+
+    # A later scan seeing a changed serial updates ScannerPath.serial too
+    dev.pages = 1
+    dev.caps = _caps_with_serial("X0TEST0002")
+    scans.scan_job({"scanner_id": escl_sid, "dpi": 300, "mode": "color"})
+    with Session(engine) as s:
+        assert s.get_one(ScannerPath, escl_pid).serial == "X0TEST0002"
+    assert len(app_client.get("/api/scanners").json()) == 2  # still never auto-merged
+
+    # Manual merge keeps the eSCL path's serial as-is
+    merged = app_client.post(
+        f"/api/scanners/{usb_sid}/merge", json={"other": escl_sid, "keep": "this"}
+    )
+    assert merged.status_code == 200
+    with Session(engine) as s:
+        assert s.get_one(ScannerPath, escl_pid).serial == "X0TEST0002"
+
+
+def test_duplicate_url_or_device_returns_409_and_leaves_one_path(
+    app_client: TestClient, fake_scanimage: Path, mock_escl: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fix 2: adding the same URL or SANE device twice returns 409 scanner_exists and leaves one
+    path — both via normal checks and when a race hits the partial unique index (IntegrityError)."""
+    mock_escl(Device())
+    r1 = add_escl(app_client)
+    assert r1.status_code == 201
+    dup_url = add_escl(app_client)
+    assert (dup_url.status_code, dup_url.json()["detail"]) == (409, "scanner_exists")
+
+    # Simulate a race bypassing the pre-check for eSCL attach and SANE add/rebind so IntegrityError
+    # fires from the partial unique indexes and maps to 409 scanner_exists
+    orig_add = scanners._attach_or_create
+
+    def add_dup_escl(db: Session, name: str, path: ScannerPath) -> Any:
+        path.url = BASE
+        return orig_add(db, name, path)
+
+    monkeypatch.setattr(scanners, "_attach_or_create", add_dup_escl)
+    race_url = app_client.post("/api/scanners", json={"url": "https://other.test/eSCL"})
+    assert (race_url.status_code, race_url.json()["detail"]) == (409, "scanner_exists")
+    monkeypatch.setattr(scanners, "_attach_or_create", orig_add)
+
+    _write_listing(
+        fake_scanimage, [("fake:usb:1", "Acme Flatbed 1"), ("fake:usb:2", "Acme Flatbed 1")]
+    )
+    s1 = add_sane(app_client, "fake:usb:1")
+    assert s1.status_code == 201
+    dup_dev = add_sane(app_client, "fake:usb:1")
+    assert (dup_dev.status_code, dup_dev.json()["detail"]) == (409, "scanner_exists")
+
+    s2 = add_sane(app_client, "fake:usb:2").json()
+    s2_pid = s2["paths"][0]["id"]
+    monkeypatch.setattr(scanners, "_bound", lambda db: set())
+    race_add = add_sane(app_client, "fake:usb:1")
+    assert (race_add.status_code, race_add.json()["detail"]) == (409, "scanner_exists")
+    race_rebind = app_client.post(
+        f"/api/scanners/{s2['id']}/paths/{s2_pid}/rebind", json={"sane_device": "fake:usb:1"}
+    )
+    assert (race_rebind.status_code, race_rebind.json()["detail"]) == (409, "scanner_exists")
+
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        urls = list(s.scalars(select(ScannerPath.url).where(ScannerPath.url == BASE)))
+        devs = list(
+            s.scalars(
+                select(ScannerPath.sane_device).where(ScannerPath.sane_device == "fake:usb:1")
+            )
+        )
+        assert urls == [BASE]
+        assert devs == ["fake:usb:1"]
+
+
+def test_patch_and_path_rebind_update_serial_unconditionally_and_reject_patch_path_id(
+    app_client: TestClient, fake_scanimage: Path
+) -> None:
+    """/paths/{id}/rebind re-picks assign path.serial unconditionally (None when the newly picked
+    device reports none), and ScannerPatch rejects sane_device and path_id."""
+    usb1 = "epsonscan2:L3350 Series:X0TEST0001:esci2:usb:ES02AC:5127"
+    usb2 = "epsonscan2:L3350 Series:X0TEST0002:esci2:usb:ES02AC:5128"
+    _write_listing(
+        fake_scanimage,
+        [
+            (usb1, "EPSON L3350 Series:X0TEST0001"),
+            (usb2, "EPSON L3350 Series:X0TEST0002"),
+            ("fake:usb:1", "Acme Flatbed 1"),
+            ("fake:usb:2", "Acme Flatbed 1"),
+        ],
+    )
+    created = add_sane(app_client, usb1).json()
+    sid, pid = created["id"], created["paths"][0]["id"]
+    engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    with Session(engine) as s:
+        assert s.get_one(ScannerPath, pid).serial == "X0TEST0001"
+
+    # ScannerPatch no longer accepts path_id
+    bad = app_client.patch(f"/api/scanners/{sid}", json={"sane_device": usb2, "path_id": pid})
+    assert bad.status_code == 422
+
+    # a re-pick to a device with no serial clears path.serial to None
+    r = app_client.post(
+        f"/api/scanners/{sid}/paths/{pid}/rebind", json={"sane_device": "fake:usb:1"}
+    )
+    assert r.status_code == 200 and device_of(app_client, pid) == "fake:usb:1"
+    with Session(engine) as s:
+        assert s.get_one(ScannerPath, pid).serial is None
+
+    # /paths/{pid}/rebind manual re-pick to a device with a serial sets path.serial
+    r2 = app_client.post(f"/api/scanners/{sid}/paths/{pid}/rebind", json={"sane_device": usb2})
+    assert r2.status_code == 200 and device_of(app_client, pid) == usb2
+    with Session(engine) as s:
+        assert s.get_one(ScannerPath, pid).serial == "X0TEST0002"
+
+    # /paths/{pid}/rebind manual re-pick back to a no-serial device clears path.serial to None
+    r3 = app_client.post(
+        f"/api/scanners/{sid}/paths/{pid}/rebind", json={"sane_device": "fake:usb:2"}
+    )
+    assert r3.status_code == 200 and device_of(app_client, pid) == "fake:usb:2"
+    with Session(engine) as s:
+        assert s.get_one(ScannerPath, pid).serial is None
+
+    # Auto-rebind from a no-serial path to a newly listed Epson device also updates path.serial
+    usb3 = "epsonscan2:L3350 Series:X0TEST0003:esci2:usb:ES02AC:5129"
+    _write_listing(fake_scanimage, [(usb3, "EPSON L3350 Series:X0TEST0003")])
+    r4 = app_client.post(f"/api/scanners/{sid}/paths/{pid}/rebind")
+    assert r4.status_code == 200 and device_of(app_client, pid) == usb3
+    with Session(engine) as s:
+        assert s.get_one(ScannerPath, pid).serial == "X0TEST0003"
+
+
+# m21 t03 scan fallback & resolution snap ------------------------------------------------------
+
+
+def _run_scan_job(client: TestClient, job_id: str) -> None:
+    """Run a scan job inline through the production `_job` ownership path."""
+    engine = client.app.state.engine  # type: ignore[attr-defined]
+    owner = "api:test"
+    with Session(engine) as s, s.begin():
+        row = s.get_one(Job, job_id)
+        row.status = JobStatus.RUNNING
+        row.owner = owner
+        row.error = None
+        payload = dict(row.payload)
+    try:
+        scans.scan_job({**payload, "_job": [job_id, owner]})
+    except JobError as e:
+        jobs._finish(engine, job_id, owner, str(e))
+        raise
+    jobs._finish(engine, job_id, owner, None)
+
+
+def _add_dual_path_scanner(
+    client: TestClient, fake: Path, mock_escl: Any
+) -> tuple[str, str, Device]:
+    """Register one scanner with Epson Scan 2 USB (preferred) and eSCL (fallback) via serial."""
+    usb = "epsonscan2:L3350 Series:X0TEST0001:esci2:usb:ES02AC:5127"
+    (fake / "options.txt").write_text(EPSON_OPTIONS)
+    _write_listing(fake, [(usb, "EPSON L3350 Series:X0TEST0001")])
+    dev = Device()
+    dev.caps = _caps_with_serial("X0TEST0001")
+    mock_escl(dev)
+    add_escl(client, name="Living Room")
+    created = add_sane(client, usb).json()
+    assert [p["label"] for p in created["paths"]] == ["epsonscan2_usb", "escl"]
+    dev.calls.clear()
+    return created["id"], usb, dev
+
+
+def test_scan_falls_back_to_escl_when_usb_missing(
+    app_client: TestClient,
+    fake_scanimage: Path,
+    mock_escl: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review Focus 3: USB unplugged -> options and scan fall back to eSCL, recording codes only."""
+    sid, usb, dev = _add_dual_path_scanner(app_client, fake_scanimage, mock_escl)
+    _write_listing(fake_scanimage, [], options_ok=False)  # USB unplugged
+
+    # /options falls back to stored eSCL capabilities without contacting the device live
+    opts = app_client.get(f"/api/scanners/{sid}/options")
+    assert opts.status_code == 200 and opts.json()["resolutions"] == [300, 600]
+    assert dev.calls == []
+
+    monkeypatch.setitem(jobs.HANDLERS, "scan", jobs.noop)
+    job = app_client.post(
+        "/api/scans", json={"scanner_id": sid, "dpi": 300, "mode": "color"}
+    ).json()
+    _run_scan_job(app_client, job["id"])
+
+    job_resp = app_client.get(f"/api/jobs/{job['id']}")
+    assert job_resp.status_code == 200 and job_resp.json()["status"] == "done"
+    payload = job_resp.json()["payload"]
+    assert payload["path_kind"] == "escl_manual"
+    assert payload["path_label"] == "escl"
+    assert payload["fallback_reason"] == "scanner_device_missing"
+    assert payload["resolution_used"] == 300
+    assert payload["failed_label"] == "epsonscan2_usb"
+    # Codes only: never expose serials, SANE device names, or scanner URLs/IPs
+    for secret in ("X0TEST0001", usb, BASE, "192.168.1.50"):  # leak-scan: allow
+        assert secret not in job_resp.text
+    assert ("POST", "/ScanJobs") in dev.calls
+    scan = app_client.get(f"/api/scans/{payload['scan_id']}").json()
+    assert scan["dpi"] == 300
+
+
+def test_empty_platen_does_not_fall_back(
+    app_client: TestClient,
+    fake_scanimage: Path,
+    mock_escl: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review Focus 3: a real scan error (empty platen / feeder) stops without falling back."""
+    sid, usb, dev = _add_dual_path_scanner(app_client, fake_scanimage, mock_escl)
+    exe = fake_scanimage / "scanimage"
+    exe.write_text(
+        f'#!/bin/sh\ncase "$*" in\n'
+        f"-f*) printf '{usb}|EPSON L3350 Series:X0TEST0001\\n';;\n"
+        f"*-A*) cat {fake_scanimage}/options.txt;;\n"
+        f"*) echo 'scanimage: sane_start: Document feeder out of documents' >&2; exit 1;;\nesac\n"
+    )
+    monkeypatch.setitem(jobs.HANDLERS, "scan", jobs.noop)
+    job = app_client.post(
+        "/api/scans", json={"scanner_id": sid, "dpi": 300, "mode": "color"}
+    ).json()
+    with pytest.raises(JobError, match="scan_failed"):
+        _run_scan_job(app_client, job["id"])
+    assert dev.calls == []  # eSCL fallback was never contacted
+    assert app_client.get("/api/scans").json()["items"] == []
+
+
+def test_preferred_path_used_without_fallback_reason(
+    app_client: TestClient,
+    fake_scanimage: Path,
+    mock_escl: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the preferred path succeeds, fallback_reason is null and fallbacks are untouched."""
+    sid, usb, dev = _add_dual_path_scanner(app_client, fake_scanimage, mock_escl)
+    monkeypatch.setitem(jobs.HANDLERS, "scan", jobs.noop)
+    job = app_client.post(
+        "/api/scans", json={"scanner_id": sid, "dpi": 600, "mode": "color"}
+    ).json()
+    _run_scan_job(app_client, job["id"])
+
+    job_resp = app_client.get(f"/api/jobs/{job['id']}")
+    assert job_resp.json()["status"] == "done"
+    payload = job_resp.json()["payload"]
+    assert payload["path_kind"] == "sane"
+    assert payload["path_label"] == "epsonscan2_usb"
+    assert payload["fallback_reason"] is None
+    assert payload["resolution_used"] == 600
+    assert dev.calls == []
+    for secret in ("X0TEST0001", usb, BASE):
+        assert secret not in job_resp.text
+
+
+def test_resolution_snaps_to_nearest_supported(
+    app_client: TestClient,
+    fake_scanimage: Path,
+    mock_escl: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review Focus 4: unsupported DPI on the used path snaps to nearest (ties pick higher)."""
+    assert scans.snap_resolution(300, [300, 600]) == 300
+    assert scans.snap_resolution(400, [300, 600]) == 300
+    assert scans.snap_resolution(450, [300, 600]) == 600  # tie -> higher
+    assert scans.snap_resolution(150, [100, 200]) == 200  # tie -> higher
+    assert scans.snap_resolution(1200, [300, 600]) == 600
+    assert scans.snap_resolution(75, [300, 600]) == 300
+
+    sid, _, dev = _add_dual_path_scanner(app_client, fake_scanimage, mock_escl)
+    monkeypatch.setitem(jobs.HANDLERS, "scan", jobs.noop)
+
+    # Queue while USB (50..1200 dpi) is plugged in, then unplug before the worker runs
+    job_near = app_client.post(
+        "/api/scans", json={"scanner_id": sid, "dpi": 400, "mode": "color"}
+    ).json()
+    job_high = app_client.post(
+        "/api/scans", json={"scanner_id": sid, "dpi": 1200, "mode": "color"}
+    ).json()
+    # Direct job row with tie DPI (450 between eSCL's 300 and 600)
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        tie_scan_id = "01a00000-0000-7000-8000-000000000450"
+        tie_job = Job(
+            kind="scan",
+            payload={"scanner_id": sid, "dpi": 450, "mode": "color", "scan_id": tie_scan_id},
+        )
+        s.add(tie_job)
+        s.flush()
+        tie_job_id, tie_payload = tie_job.id, dict(tie_job.payload)
+
+    _write_listing(fake_scanimage, [], options_ok=False)  # USB gone -> falls back to eSCL
+
+    for job_id, payload, expected in (
+        (job_near["id"], job_near["payload"], 300),
+        (tie_job_id, tie_payload, 600),
+        (job_high["id"], job_high["payload"], 600),
+    ):
+        dev.pages = 1
+        _run_scan_job(app_client, job_id)
+        assert f"<scan:XResolution>{expected}</scan:XResolution>" in dev.bodies[-1]
+        got_payload = app_client.get(f"/api/jobs/{job_id}").json()["payload"]
+        assert got_payload["resolution_used"] == expected
+        assert got_payload["fallback_reason"] == "scanner_device_missing"
+        assert app_client.get(f"/api/scans/{payload['scan_id']}").json()["dpi"] == expected
+
+
+def test_all_paths_unreachable_reports_last_error(
+    app_client: TestClient,
+    fake_scanimage: Path,
+    mock_escl: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When every path fails with an unreachable/missing code, the last path's code is raised."""
+    sid, usb, _ = _add_dual_path_scanner(app_client, fake_scanimage, mock_escl)
+    _write_listing(fake_scanimage, [], options_ok=False)  # USB: scanner_device_missing
+
+    # eSCL: connection refused -> scanner_unreachable (last error)
+    def refused(req: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("connection refused")
+
+    mock_escl(refused)
+    with pytest.raises(JobError, match="scanner_unreachable"):
+        scans.scan_job({"scanner_id": sid, "dpi": 300, "mode": "color"})
+
+    # eSCL: HTTP 502 on POST /ScanJobs is unreachable too
+    mock_escl(Device(posts=[502]))
+    with pytest.raises(JobError, match="scanner_unreachable"):
+        scans.scan_job({"scanner_id": sid, "dpi": 300, "mode": "color"})
+
+    # Reverse last error: rank-0 Epson USB listed but cannot open (scanner_unreachable),
+    # rank-2 SANE path unlisted (scanner_device_missing) -> reports scanner_device_missing
+    _write_listing(fake_scanimage, [("fake:usb:1", "EPSON L3350 Series")])
+    other_sid = add_sane(app_client, "fake:usb:1").json()["id"]
+    app_client.delete(
+        f"/api/scanners/{sid}/paths/{app_client.get('/api/scanners').json()[0]['paths'][1]['id']}"
+    )
+    app_client.post(f"/api/scanners/{sid}/merge", json={"other": other_sid, "keep": "this"})
+    _write_listing(
+        fake_scanimage, [(usb, "EPSON L3350 Series:X0TEST0001")], options_ok=False
+    )  # usb listed (-A fails -> unreachable), fake:usb:1 unlisted (-> device_missing)
+    with pytest.raises(JobError, match="scanner_device_missing"):
+        scans.scan_job({"scanner_id": sid, "dpi": 300, "mode": "color"})
+    assert app_client.get("/api/scans").json()["items"] == []
+
+
+def test_sane_scan_timeout_does_not_fall_back(
+    app_client: TestClient,
+    fake_scanimage: Path,
+    mock_escl: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TimeoutExpired during the actual SANE scan gives `scan_failed` (no fallback); a timeout
+    during `-A` option probing still gives `scanner_unreachable` and falls back."""
+    sid, _, dev = _add_dual_path_scanner(app_client, fake_scanimage, mock_escl)
+    monkeypatch.setitem(jobs.HANDLERS, "scan", jobs.noop)
+    real_run = subprocess.run
+
+    def timeout_on_scan(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[Any]:
+        if "--format=tiff" in cmd:
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 300))
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(sane.subprocess, "run", timeout_on_scan)
+    job = app_client.post(
+        "/api/scans", json={"scanner_id": sid, "dpi": 300, "mode": "color"}
+    ).json()
+    with pytest.raises(JobError, match="scan_failed"):
+        _run_scan_job(app_client, job["id"])
+    assert dev.calls == []  # stalled USB scan never falls back to eSCL
+    assert app_client.get("/api/scans").json()["items"] == []
+
+    # Timeout during `-A` probe IS unreachable and falls back to eSCL
+    def timeout_on_probe(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[Any]:
+        if "-A" in cmd:
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 30))
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(sane.subprocess, "run", timeout_on_probe)
+    job2 = app_client.post(
+        "/api/scans", json={"scanner_id": sid, "dpi": 300, "mode": "color"}
+    ).json()
+    _run_scan_job(app_client, job2["id"])
+    got = app_client.get(f"/api/jobs/{job2['id']}").json()
+    assert got["status"] == "done"
+    assert got["payload"]["path_label"] == "escl"
+    assert got["payload"]["fallback_reason"] == "scanner_unreachable"
+
+
+def test_escl_post_timeout_reset_and_5xx_classification(
+    app_client: TestClient,
+    mock_escl: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On eSCL POST /ScanJobs, ReadTimeout/connection reset and any 5xx but 502/503 give
+    `scan_failed` (no fallback, 504 included: the device may hold the job); only connect errors,
+    DNS failures and HTTP 502 fall back; 503 stays busy."""
+    url_a, url_b = "https://scanner-a.test/eSCL", "https://scanner-b.test/eSCL"
+    dev_a, dev_b = Device(), Device()
+    by_host = {"scanner-a.test": dev_a, "scanner-b.test": dev_b}
+    post_fault: dict[str, Any] = {}
+
+    def router(req: httpx2.Request) -> httpx2.Response:
+        host = req.headers["host"]
+        path = req.url.path.removeprefix("/eSCL")
+        if (
+            host == first_host
+            and (req.method, path) == ("POST", "/ScanJobs")
+            and "action" in post_fault
+        ):
+            action = post_fault["action"]
+            if isinstance(action, Exception):
+                raise action
+            return httpx2.Response(int(action))
+        return by_host[host](req)
+
+    first_host = ""
+    mock_escl(router)
+    s1 = app_client.post("/api/scanners", json={"url": url_a}).json()["id"]
+    s2 = app_client.post("/api/scanners", json={"url": url_b}).json()["id"]
+    merged = app_client.post(f"/api/scanners/{s1}/merge", json={"other": s2, "keep": "this"}).json()
+    first_url, second_url = (device_of(app_client, p["id"]) for p in merged["paths"])
+    first_host = "scanner-a.test" if first_url == url_a else "scanner-b.test"
+    second_dev = dev_b if second_url == url_b else dev_a
+    monkeypatch.setitem(jobs.HANDLERS, "scan", jobs.noop)
+
+    # Non-fallback errors on POST /ScanJobs: ReadTimeout, connection resets, HTTP 500, HTTP 503
+    for fault, expected_code in (
+        (httpx2.ReadTimeout("slow"), "scan_failed"),
+        (httpx2.ReadError("connection reset"), "scan_failed"),
+        (httpx2.RemoteProtocolError("peer closed"), "scan_failed"),
+        (500, "scan_failed"),
+        (504, "scan_failed"),
+        (503, "scanner_busy"),
+    ):
+        post_fault["action"] = fault
+        second_dev.calls.clear()
+        job = app_client.post(
+            "/api/scans", json={"scanner_id": s1, "dpi": 300, "mode": "color"}
+        ).json()
+        with pytest.raises(JobError, match=expected_code):
+            _run_scan_job(app_client, job["id"])
+        assert second_dev.calls == [], fault
+
+    # Unreachable errors on path 0: ConnectError, ConnectTimeout, HTTP 502 -> fall back
+    for fault in (
+        httpx2.ConnectError("refused"),
+        httpx2.ConnectTimeout("timeout"),
+        502,
+    ):
+        post_fault["action"] = fault
+        second_dev.calls.clear()
+        second_dev.pages = 1
+        job = app_client.post(
+            "/api/scans", json={"scanner_id": s1, "dpi": 300, "mode": "color"}
+        ).json()
+        _run_scan_job(app_client, job["id"])
+        got = app_client.get(f"/api/jobs/{job['id']}").json()
+        assert got["status"] == "done", fault
+        assert got["payload"]["fallback_reason"] == "scanner_unreachable", fault
+        assert ("POST", "/ScanJobs") in second_dev.calls, fault
+
+    # DNS failure on path 0 -> falls back to path 1
+    post_fault.clear()
+    second_dev.calls.clear()
+    second_dev.pages = 1
+
+    def resolve(host: str) -> list[str]:
+        if host == first_host:
+            raise OSError("dns failure")
+        return ["192.168.1.50"]  # leak-scan: allow
+
+    monkeypatch.setattr(outbound, "_resolve", resolve)
+    job = app_client.post("/api/scans", json={"scanner_id": s1, "dpi": 300, "mode": "color"}).json()
+    _run_scan_job(app_client, job["id"])
+    got = app_client.get(f"/api/jobs/{job['id']}").json()
+    assert got["status"] == "done"
+    assert got["payload"]["fallback_reason"] == "scanner_unreachable"
+    assert ("POST", "/ScanJobs") in second_dev.calls
+
+
+def test_busy_usb_device_does_not_fall_back(
+    app_client: TestClient,
+    fake_scanimage: Path,
+    mock_escl: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`Device busy` from scanimage is `scanner_busy` (the device is in use), not unreachable."""
+    sid, usb, dev = _add_dual_path_scanner(app_client, fake_scanimage, mock_escl)
+    (fake_scanimage / "scanimage").write_text(
+        f'#!/bin/sh\ncase "$*" in\n-f*) printf "{usb}|EPSON L3350 Series:X0TEST0001\\n";;\n'
+        f"*) echo 'scanimage: open of device {usb} failed: Device busy' >&2; exit 1;;\nesac\n"
+    )
+    with pytest.raises(JobError, match="scanner_busy"):
+        sane.options(usb)
+    with pytest.raises(JobError, match="scanner_busy"):
+        scans.scan_job({"scanner_id": sid, "dpi": 300, "mode": "color"})
+    assert dev.calls == []
+
+
+def test_stall_then_device_not_back_fails_without_fallback(
+    app_client: TestClient,
+    fake_scanimage: Path,
+    mock_escl: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a stall and a USB reset, a device that has not come back is `scan_failed`: the
+    reset device must not be tried again over eSCL."""
+    sid, usb, dev = _add_dual_path_scanner(app_client, fake_scanimage, mock_escl)
+    gone = fake_scanimage / "reset"
+    (fake_scanimage / "scanimage").write_text(
+        f'#!/bin/sh\ncase "$*" in\n'
+        f'-f*) [ -e {gone} ] || printf "{usb}|EPSON L3350 Series:X0TEST0001\\n";;\n'
+        f"*-A*) [ -e {gone} ] && exit 1; cat {fake_scanimage}/options.txt;;\n"
+        f"*) echo 'Unable to send data' >&2; exit 1;;\nesac\n"
+    )
+    monkeypatch.setattr(sane, "RESET_SECONDS", 0)
+    monkeypatch.setattr(sane, "usb_reset", lambda d: gone.touch() or True)
+    with pytest.raises(JobError, match="scan_failed"):
+        scans.scan_job({"scanner_id": sid, "dpi": 300, "mode": "color"})
+    assert dev.calls == []
+
+
+def test_unexpected_error_after_the_scan_removes_the_raw_file(
+    app_client: TestClient,
+    mock_escl: Any,
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mock_escl(Device())
+    sid = add_escl(app_client).json()["id"]
+
+    def boom(*a: Any, **k: Any) -> None:
+        raise RuntimeError("way removed mid-scan")
+
+    monkeypatch.setattr(scans, "ingest", boom)
+    with pytest.raises(RuntimeError):
+        scans.scan_job({"scanner_id": sid, "dpi": 300, "mode": "color"})
+    assert list((data_dir / "scans").iterdir()) == []
+
+
+def test_error_after_the_scan_is_saved_keeps_the_raw_file(
+    app_client: TestClient,
+    mock_escl: Any,
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once ingest saved the scan row, a later failure must not delete its raw file."""
+    mock_escl(Device())
+    sid = add_escl(app_client).json()["id"]
+    real_ingest = scans.ingest
+
+    def save_then_fail(*a: Any, **k: Any) -> None:
+        real_ingest(*a, **k)
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(scans, "ingest", save_then_fail)
+    with pytest.raises(RuntimeError):
+        scans.scan_job({"scanner_id": sid, "dpi": 300, "mode": "color"})
+    assert [f for f in (data_dir / "scans").iterdir() if not f.name.endswith(".preview.jpg")]
+
+
+def test_escl_options_without_stored_capabilities_is_unreachable(
+    app_client: TestClient, mock_escl: Any
+) -> None:
+    """A row with missing or partial capabilities answers a code, not a 500."""
+    for caps in ({}, {"make_model": "Acme"}, {"resolutions": [300]}):
+        with pytest.raises(JobError, match="scanner_unreachable"):
+            escl.options(caps)
+    mock_escl(Device())
+    created = add_escl(app_client).json()
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        s.get_one(ScannerPath, created["paths"][0]["id"]).capabilities = {"make_model": "Acme"}
+    r = app_client.get(f"/api/scanners/{created['id']}/options")
+    assert (r.status_code, r.json()["detail"]) == (502, "scanner_unreachable")

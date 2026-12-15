@@ -8,6 +8,7 @@ import contextlib
 import re
 import ssl
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from xml.etree.ElementTree import Element  # type only; parsing goes through defusedxml
@@ -59,23 +60,36 @@ def scan_timeout(dpi: int) -> float:
     return 120 + dpi * 0.6
 
 
-def _code(e: httpx2.HTTPError) -> str:
+CONNECT_ERRORS: tuple[type[Exception], ...] = (httpx2.ConnectError, httpx2.ConnectTimeout)
+
+
+def _code(
+    e: httpx2.HTTPError, *, unreachable: tuple[type[Exception], ...] = (httpx2.HTTPError,)
+) -> str:
     seen: BaseException | None = e
     while seen is not None:
         if isinstance(seen, ssl.SSLCertVerificationError):
             return "scanner_tls_untrusted"
         seen = seen.__cause__ or seen.__context__
-    return "scan_failed" if isinstance(e, httpx2.ReadTimeout) else "scanner_unreachable"
+    return "scanner_unreachable" if isinstance(e, unreachable) else "scan_failed"
 
 
-def _send(client: httpx2.Client, dev: Device, method: str, url: str, **kw: Any) -> httpx2.Response:
+def _send(
+    client: httpx2.Client,
+    dev: Device,
+    method: str,
+    url: str,
+    *,
+    unreachable: tuple[type[Exception], ...] = (httpx2.HTTPError,),
+    **kw: Any,
+) -> httpx2.Response:
     """Open a streamed response; 503 (busy) is retried with backoff. The caller closes it."""
     waited, delay = 0.0, 1.0
     while True:
         try:
             r = client.send(dev.request(client, method, url, **kw), stream=True)
         except httpx2.HTTPError as e:
-            raise JobError(_code(e)) from e
+            raise JobError(_code(e, unreachable=unreachable)) from e
         if r.status_code != 503:
             return r
         r.close()
@@ -130,7 +144,7 @@ def _capabilities(dev: Device, verify: bool) -> dict[str, Any]:
             lo, hi = int(_text(rng, "{*}Min") or 0), int(_text(rng, "{*}Max") or 0)
             res = [d for d in STANDARD_DPI if lo <= d <= hi]
         comp = root.find("{*}CompressionFactorSupport")
-        return {
+        caps: dict[str, Any] = {
             "make_model": _text(root, "{*}MakeAndModel") or "eSCL scanner",
             "width": width,  # 1/300 inch
             "height": height,
@@ -150,21 +164,28 @@ def _capabilities(dev: Device, verify: bool) -> dict[str, Any]:
                 i.text for i in platen.findall(".//{*}SupportedIntents/{*}Intent") if i.text
             ],
         }
+        if serial := _text(root, "{*}SerialNumber"):
+            caps["serial"] = serial
+        return caps
     except (ET.ParseError, defusedxml.DefusedXmlException, ValueError) as e:
         raise JobError("scanner_unsupported") from e
 
 
 def options(caps: dict[str, Any]) -> dict[str, Any]:
-    """The stored capabilities as the normalised options the API serves."""
-    return {
-        "resolutions": caps["resolutions"],
-        "modes": [k for k, v in MODES.items() if v in caps["color_modes"]],
-        "max_area_mm": {
-            "width": round(caps["width"] * 25.4 / 300, 1),
-            "height": round(caps["height"] * 25.4 / 300, 1),
-        },
-        "formats": caps["formats"],
-    }
+    """The stored capabilities as the normalised options the API serves. A row without them (a
+    legacy or hand-made one) is `scanner_unreachable`, like a device that does not answer."""
+    try:
+        return {
+            "resolutions": caps["resolutions"],
+            "modes": [k for k, v in MODES.items() if v in caps["color_modes"]],
+            "max_area_mm": {
+                "width": round(caps["width"] * 25.4 / 300, 1),
+                "height": round(caps["height"] * 25.4 / 300, 1),
+            },
+            "formats": caps["formats"],
+        }
+    except (KeyError, TypeError) as e:
+        raise JobError("scanner_unreachable") from e
 
 
 def _settings_xml(caps: dict[str, Any], dpi: int, mode: str, fmt: str) -> bytes:
@@ -217,27 +238,48 @@ def max_scan_bytes(caps: dict[str, Any], dpi: int) -> int:
     return int(px * 3 * 1.1) + 1024 * 1024
 
 
-def scan(url: str, verify: bool, dpi: int, mode: str, out_path: Path) -> Path:
+def scan(
+    url: str,
+    verify: bool,
+    dpi: int,
+    mode: str,
+    out_path: Path,
+    *,
+    on_caps: Callable[[dict[str, Any]], None] | None = None,
+    pick_dpi: Callable[[list[int]], int] | None = None,
+    on_started: Callable[[], None] | None = None,
+) -> Path:
     """Scan the whole platen. `out_path` is the target without extension; the extension follows
     the format the device delivers. Bytes are stored exactly as received."""
     dev = pin(url)  # one resolution for the whole scan
     caps = _capabilities(dev, verify)
+    if on_caps is not None:
+        on_caps(caps)
+    if pick_dpi is not None:
+        dpi = pick_dpi(caps["resolutions"])
     fmt = next((f for f in FORMAT_ORDER if f in caps["formats"]), None)
     if fmt is None:
         raise JobError("scanner_unsupported")
     deadline = time.monotonic() + scan_timeout(dpi)
     tmp = out_path.with_suffix(".part")
     with _client(verify, scan_timeout(dpi)) as client:
+        # Only connect errors and 502 are unreachable: a ReadTimeout/reset or other 5xx on
+        # POST may mean the device already accepted the job, so never fall back to another path.
         r = _send(
             client,
             dev,
             "POST",
             f"{dev.base}/ScanJobs",
+            unreachable=CONNECT_ERRORS,
             content=_settings_xml(caps, dpi, mode, fmt),
             headers={"Content-Type": "text/xml"},
         )
         with contextlib.closing(r):
             location = r.headers.get("Location", "")
+            if r.status_code == 502:
+                raise JobError("scanner_unreachable")
+            if r.status_code == 504:  # a gateway timed out: the device may hold the job
+                raise JobError("scan_failed")
             if r.status_code != 201:
                 raise JobError("scan_failed")
         try:
@@ -248,8 +290,10 @@ def scan(url: str, verify: bool, dpi: int, mode: str, out_path: Path) -> Path:
             if m := JOB_ID.search(location):
                 _finish(client, dev, f"{dev.base}/ScanJobs/{m[1]}")
             raise
+        if on_started is not None:
+            on_started()
         try:
-            r = _send(client, dev, "GET", f"{job}/NextDocument")
+            r = _send(client, dev, "GET", f"{job}/NextDocument", unreachable=())
             with contextlib.closing(r):
                 if r.status_code != 200:
                     raise JobError("scan_failed")
@@ -262,7 +306,7 @@ def scan(url: str, verify: bool, dpi: int, mode: str, out_path: Path) -> Path:
             path = out_path.with_suffix(EXT.get(ctype, EXT[fmt]))
             tmp.replace(path)
         except httpx2.HTTPError as e:
-            raise JobError(_code(e)) from e
+            raise JobError(_code(e, unreachable=())) from e
         except OSError as e:
             raise JobError("scan_failed") from e
         finally:

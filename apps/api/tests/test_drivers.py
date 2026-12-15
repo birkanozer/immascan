@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from immascan_api import drivers, sane
-from immascan_api.models import Scanner
+from immascan_api.models import Scanner, ScannerPath
 from sqlalchemy.orm import Session
 from test_albums import engine_of
 
@@ -86,8 +86,15 @@ def test_connected_scanners_and_the_releases_that_support_them(
     monkeypatch.setattr(sane, "SYS_USB", root)
     with Session(engine_of(app_client)) as s, s.begin():
         for i, model in enumerate(("EPSON L3350 Series", "EPSON ET-9999 Series", "Acme Series")):
-            s.add(Scanner(id=f"s{i}", name="x", kind="escl_manual", url=f"https://{i}/eSCL",
-                          capabilities={"make_model": model}))  # fmt: skip
+            s.add(Scanner(id=f"s{i}", name="x"))
+            s.add(
+                ScannerPath(
+                    scanner_id=f"s{i}",
+                    kind="escl_manual",
+                    url=f"https://{i}/eSCL",
+                    capabilities={"make_model": model},
+                )
+            )
     got = app_client.get("/api/drivers").json()
     assert got["scanners"] == [
         {"name": "L3350 Series", "usb": "04b8:1407", "releases": ["1.0"]},  # also over Wi-Fi: once
