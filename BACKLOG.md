@@ -7,9 +7,38 @@
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
 <!-- Agreed order (2026-12-14): Fixes + m18 in parallel, then m20 + m19, then m16 + m17 (both shipped), m15 last. One release per milestone. Review-screen fixes (loupe, slider, render status, face-box undo) are done inside m16. -->
 
+<!-- Night run (user 2026-12-17): after the weekly token reset, work this queue top to bottom unattended; each milestone is gated, released to dev and promoted to main on its own. Items that need the user's hardware, data, accounts or a product decision stay in Later. -->
+
+### m23-compare-ab — A/B compare, alternate crossfade, unified Instagram-like Review · status: planned (plans/20261216_2227_m23-compare-ab)
+- [ ] t01 colour preview endpoint (CLAHE) · t02 compare sources logic · t03 compare bar + alternate + labels · t04 unified layout + preset strip · t05 dev-server verification
+
+### fix batch — Fixes section + flaky test + look pairing · status: planned
+- [ ] the three Fixes entries; `test_photos.py::test_export_carries_the_rotation` flake; look pairing records two looks when the server resolves keep_tone after > 400 ms (v1.15.0 final review)
+
 ### m15-orientation-v2 — orientation model v2 on DINOv2 · status: planned (start after the weekly token reset)
 - [ ] t01 compare DINOv2 ViT-S/14 and ViT-B/14 (registers, Apache-2.0) on the orientation held-out set (clean + old-print look) and Pi-relevant timings; pick one or ship S with B optional
 - [ ] t02 frozen backbone + small head trained on the CC BY 2.0 set, four-turn averaging; target ≥ 95 % clean / ≥ 90 % degraded; orientation-v1 stays as the fallback
+
+### m24-restore-presets — distinct presets and Pi speed · status: planned
+- [ ] Strong colour cast and Dark made measurably distinct from Faded on the synthetic + licensed set, or merged/dropped; "same as X" when two presets look alike on a photo; yellowed colour portrait not taken for Sepia; kept-tone clipping and preview edge misses (Later "Restoration presets")
+- [ ] store colour parameters / LUT for speed on a Pi; re-tile masters cut before v0.8.0
+
+### m25-export — export completeness · status: planned
+- [ ] pre-provisioned target secrets via `*_FILE`; SFTP key authentication; target edit form; hint when the Folder target's `/export` is missing
+- [ ] lossless export of the restored photo (TIFF with EXIF/XMP) and metadata on lossless master exports
+
+### m26-ops-polish — jobs, lists, theme, e2e, proxy · status: planned
+- [ ] Jobs screen paging and filter; Review beyond the first 200 photos; progress reporting from the remaining job handlers
+- [ ] manual dark mode switch; e2e in Turkish and a failed-export path; reverse-proxy example with TLS
+
+### m27-faces-places-scanners — loose ends · status: planned
+- [ ] runner re-key race; model runner image trim; nearest place prefers GeoNames class P; scanner repair offers the failing SANE way; mDNS discovery of network scanners
+- [ ] duplicates: rotation-invariant hashes, compare view for different aspect ratios; offline map labels
+
+### m28-import-phone — phone shots and other scans · status: planned
+- [ ] perspective (keystone) correction, glare handling, HEIC and EXIF orientation; multi-page TIFF/PDF, very large files, original EXIF date as a date hint
+
+### m29-ocr-dates — printed date/place text on borders · status: planned (only if time is left; permissive OCR model only)
 
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
