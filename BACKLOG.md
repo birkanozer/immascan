@@ -19,7 +19,7 @@
 - [ ] the three Fixes entries; `test_photos.py::test_export_carries_the_rotation` flake; look pairing records two looks when the server resolves keep_tone after > 400 ms (v1.15.0 final review)
 
 ### m25-restore-presets — distinct presets and Pi speed · status: planned
-- [ ] Strong colour cast and Dark made measurably distinct from Faded on the synthetic + licensed set (never remove a preset name unattended: stored colours, album presets and the setting validate against it); "same as X" when two presets look alike on a photo; yellowed colour portrait not taken for Sepia; kept-tone clipping and preview edge misses (Later "Restoration presets")
+- [ ] Strong colour cast and Dark made measurably distinct from Faded on the synthetic + licensed set ; if not clearly distinct, hide them from the preset lists but keep the names valid (user 2026-12-17: photos already on them keep working, nothing deleted); "same as X" when two presets look alike on a photo; yellowed colour portrait not taken for Sepia; kept-tone clipping and preview edge misses (Later "Restoration presets")
 - [ ] store colour parameters / LUT for speed on a Pi; re-tile masters cut before v0.8.0
 
 ### m26-export — export completeness · status: planned
@@ -28,7 +28,7 @@
 
 ### m27-ops-polish — jobs, lists, theme, e2e, proxy · status: planned
 - [ ] Jobs screen paging and filter; Review beyond the first 200 photos; progress reporting from the remaining job handlers
-- [ ] manual dark mode switch; e2e in Turkish and a failed-export path; reverse-proxy example with TLS
+- [ ] Settings help as tooltips only (user 2026-12-17): an (i) next to each setting shows its explanation on hover/tap/focus, the hint lines go (replaces the m17 hint-line ruling); manual dark mode switch; e2e in Turkish and a failed-export path; reverse-proxy example with TLS
 
 ### m28-faces-places-scanners — loose ends · status: planned
 - [ ] runner re-key race; model runner image trim; nearest place prefers GeoNames class P; scanner repair offers the failing SANE way; mDNS discovery of network scanners
@@ -62,4 +62,3 @@
 - Other scanner brands: test matrix and brand notes.
 
 ## Debate
-- Settings: every setting shows its explanation in a tooltip next to it (user 2026-12-16); conflicts with the m17 ruling 'hint line under the label, no tooltips' — decide at triage.
