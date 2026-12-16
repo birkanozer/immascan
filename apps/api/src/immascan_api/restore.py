@@ -712,6 +712,14 @@ def default_colour(db: Session, scan: Scan) -> dict[str, Any] | None:
     return ColourOut(enabled=False, preset="faded" if preset == "auto" else preset).model_dump()
 
 
+def default_dust(db: Session) -> dict[str, Any] | None:
+    """Dust settings of a newly cut photo: with the setting `auto_dust` on (off by default),
+    removal is on and the detected mask applied without a look first; the user can edit the
+    mask or turn it off per photo. None: off, as before (FR-14 opt-in)."""
+    row = db.get(Setting, "auto_dust")
+    return DustOut(enabled=True, approved=True).model_dump() if row and row.value else None
+
+
 def process(data: Path, photo: Photo) -> pyvips.Image:
     """The master with the photo's settings applied: full resolution, 8-bit sRGB, rotated."""
     master = imaging.open_image(data / photo.master_path, access="random")
@@ -1011,6 +1019,25 @@ def put_auto_colour(body: AutoColourIn, db: Db) -> AutoColourIn:
     change (a scan can override the switch, an album the preset)."""
     db.merge(Setting(key="auto_colour", value=body.enabled))
     db.merge(Setting(key="colour_preset", value=body.preset))
+    db.commit()
+    return body
+
+
+class AutoDustIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+@settings_router.get("/auto_dust")
+def get_auto_dust(db: Db) -> AutoDustIn:
+    row = db.get(Setting, "auto_dust")
+    return AutoDustIn(enabled=bool(row and row.value))
+
+
+@settings_router.put("/auto_dust")
+def put_auto_dust(body: AutoDustIn, db: Db) -> AutoDustIn:
+    """Remove dust automatically: for photos cut after the change."""
+    db.merge(Setting(key="auto_dust", value=body.enabled))
     db.commit()
     return body
 

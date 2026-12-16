@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [v1.14.0] - 2026-12-16
+
+### Added
+
+- Settings > General: "Remove dust automatically" (off by default), next to automatic colour correction (`GET`/`PUT /api/settings/auto_dust`). When on, every newly cut photo starts with dust removal on and its mask approved; the detection job runs right after the cut and the photo is re-rendered with the mask applied. The mask can still be edited, or removal turned off, per photo in Review.
+
 ## [v1.13.0] - 2026-12-16
 
 ### Added

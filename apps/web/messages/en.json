@@ -778,6 +778,11 @@
     "label": "Restore photos automatically",
     "help": "Off by default, so your photos stay as scanned. When on, each newly cut photo gets the restoration preset that suits it (faded colour, strong colour cast, black and white, sepia, dark), applied at once; Review says which one and why, and the before/after view compares it with the original. You can switch the preset or turn it off per photo. The Scan page can override this for one scan or import. Photos cut earlier keep their settings."
   },
+  "autoDust": {
+    "title": "Dust and scratches",
+    "label": "Remove dust automatically",
+    "help": "Off by default, so your photos stay as scanned. When on, dust and scratches are found on each newly cut photo and removed at once, without approving the mask first. In Review you can edit the mask or turn removal off per photo. Photos cut earlier keep their settings."
+  },
   "stageSettings": {
     "title": "Life stages",
     "text": "Faces are suggested as childhood below the first age, youth below the second and adulthood from there, using the person's birth year and the photo's date. You can always change a stage by hand.",

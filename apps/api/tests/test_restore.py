@@ -841,6 +841,17 @@ def test_setting_is_validated(app_client: TestClient) -> None:
     assert app_client.put("/api/settings/auto_colour", json={"on": True}).status_code == 422
 
 
+@pytest.mark.parametrize("on", [False, True])
+def test_automatic_dust_setting(app_client: TestClient, data_dir: Path, on: bool) -> None:
+    assert app_client.get("/api/settings/auto_dust").json() == {"enabled": False}
+    assert app_client.put("/api/settings/auto_dust", json={"enabled": on}).json() == {"enabled": on}
+    [photo] = faded_scan(app_client, data_dir, None)
+    dust = app_client.get(f"/api/photos/{photo.id}").json()["dust"]
+    # on: removal starts applied and the detection job (run by `idle`) has saved the mask
+    assert (dust["enabled"], dust["approved"], dust["mask"]) == (on, on, on)
+    assert app_client.put("/api/settings/auto_dust", json={"on": True}).status_code == 422
+
+
 def advanced_params(**adv: float) -> dict[str, Any]:
     faded = scene() * [0.78, 0.72, 0.52] + [0.14, 0.12, 0.06]
     return restore.colour_params(faded.astype(np.float32), restore.AdvancedIn(**adv))

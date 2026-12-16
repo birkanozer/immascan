@@ -778,6 +778,11 @@
     "label": "Fotoğrafları otomatik onar",
     "help": "Varsayılan olarak kapalıdır, fotoğraflarınız tarandığı gibi kalır. Açıkken yeni kesilen her fotoğrafa ona uyan onarım hazır ayarı (solmuş renk, güçlü renk kayması, siyah beyaz, sepya, karanlık) hemen uygulanır; Gözden geçir ekranı hangisinin neden seçildiğini gösterir, önce/sonra görünümü onu orijinalle karşılaştırır. Hazır ayarı fotoğraf başına değiştirebilir ya da kapatabilirsiniz. Tarama sayfası bunu tek bir tarama veya içe aktarma için geçersiz kılabilir. Daha önce kesilen fotoğraflar ayarlarını korur."
   },
+  "autoDust": {
+    "title": "Toz ve çizikler",
+    "label": "Tozu otomatik temizle",
+    "help": "Varsayılan olarak kapalıdır, fotoğraflarınız tarandığı gibi kalır. Açıkken yeni kesilen her fotoğraftaki toz ve çizikler bulunur ve maskeyi önce onaylamanız gerekmeden hemen temizlenir. Gözden geçir ekranında maskeyi düzenleyebilir ya da temizlemeyi fotoğraf başına kapatabilirsiniz. Daha önce kesilen fotoğraflar ayarlarını korur."
+  },
   "stageSettings": {
     "title": "Yaşam evreleri",
     "text": "Kişinin doğum yılı ve fotoğrafın tarihine göre, ilk yaşın altı çocukluk, ikinci yaşın altı gençlik, sonrası yetişkinlik olarak önerilir. Evreyi her zaman elle değiştirebilirsiniz.",

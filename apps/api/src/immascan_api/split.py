@@ -140,7 +140,7 @@ def apply_rects(
             photo.master_path = f"photos/{photo.id}/master.tif"
             photo.status = "review"  # a new crop is a new picture: it needs a look again
             # the render and the dust mask (master px) belong to the old master
-            photo.render_path, photo.dust = None, None
+            photo.render_path, photo.dust = None, restore.default_dust(s)
         for i in gone:
             crops += faces.drop_boxes(s, i)
             s.delete(old[i])
@@ -166,6 +166,8 @@ def apply_rects(
         shutil.rmtree(restore.versions_dir(data, i), ignore_errors=True)  # of the old master
         restore.enqueue_render(s, photo)  # first: faces then read the render, not rebuild it
         faces.enqueue_detect(s, i)
+        if photo.dust:  # automatic dust removal: the job's mask is applied as soon as found
+            restore.enqueue_dust(s, photo)
     s.commit()
 
 
