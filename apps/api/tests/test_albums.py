@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from immascan_api import imports, jobs, split
-from immascan_api.models import Album, Job, Photo, Scan, Scanner, ScannerPath
+from immascan_api.models import Album, Export, ExportTarget, Job, Photo, Scan, Scanner, ScannerPath
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -154,13 +154,24 @@ def test_move_is_all_or_nothing(app_client: TestClient) -> None:
     set_status(app_client, ready, "ready")
     set_status(app_client, exported, "exported")
     target = album(app_client)["id"]
-    for bad in (ready, exported):
-        r = app_client.post(f"/api/albums/{target}/photos", json={"ids": [a1, bad]})
-        assert (r.status_code, r.json()["detail"]) == (409, "photo_finished")
+    r = app_client.post(f"/api/albums/{target}/photos", json={"ids": [a1, exported]})
+    assert (r.status_code, r.json()["detail"]) == (409, "photo_exported")
+    with Session(engine_of(app_client)) as s, s.begin():
+        t = ExportTarget(kind="folder", name="t", config={})
+        s.add(t)
+        s.flush()
+        s.add(Export(photo_id=a1, target_id=t.id, status="queued"))
+    r = app_client.post(f"/api/albums/{target}/photos", json={"ids": [a1]})
+    assert (r.status_code, r.json()["detail"]) == (409, "photo_export_open")
+    with Session(engine_of(app_client)) as s, s.begin():
+        s.query(Export).delete()
     r = app_client.post(f"/api/albums/{target}/photos", json={"ids": [a1, "nope"]})
     assert r.status_code == 404
+    r = app_client.post(f"/api/albums/{target}/photos", json={"ids": [ready]})
+    assert (r.status_code, photo(app_client, ready)["album_id"]) == (200, target)  # ready moves
+    assert photo(app_client, ready)["status"] == "ready"
     assert app_client.post("/api/albums/nope/photos", json={"ids": [a1]}).status_code == 404
-    assert photo(app_client, a1)["album_id"] == "default"
+    assert photo(app_client, a1)["album_id"] == "default"  # all or nothing
 
 
 def test_deleting_an_album_keeps_photos_and_their_values(app_client: TestClient) -> None:

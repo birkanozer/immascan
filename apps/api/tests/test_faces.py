@@ -141,8 +141,7 @@ def test_job_handler_detects(app_client: TestClient, data_dir: Path) -> None:
     photo_id = add_photo(app_client, data_dir)
     faces.photo_faces({"photo_id": photo_id})
     assert len(rows(app_client, PhotoFace)) == 1  # YuNet finds the fixture's face
-    with pytest.raises(jobs.JobError, match="photo_not_found"):
-        faces.photo_faces({"photo_id": "nope"})
+    faces.photo_faces({"photo_id": "nope"})  # deleted meanwhile: nothing to do
 
 
 @needs_sface

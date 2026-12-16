@@ -687,7 +687,7 @@ def photo_faces(payload: dict[str, Any]) -> None:
     try:
         with Session(engine) as s:
             if (photo := s.get(Photo, payload["photo_id"])) is None:
-                raise jobs.JobError("photo_not_found")
+                return  # deleted meanwhile
             detect_photo(s, data, photo)
             if s.info.get("runner_key_missing"):  # boxes are saved; their vectors wait
                 raise jobs.JobError("runner_key_missing")

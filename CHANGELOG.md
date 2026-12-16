@@ -2,6 +2,27 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [v1.13.0] - 2026-12-16
+
+### Added
+
+- Photo delete: a Delete button with a confirm step in Review (the open photo or the ticked ones) and in the Gallery (per photo and in the large view), backed by `DELETE /api/photos/{id}` and `POST /api/photos/delete` (all or nothing). It refuses a photo that is still processing (409 `photo_processing`) or has an export waiting or failed (409 `photo_export_open`). Files and rows go as in cleanup: faces you named stay in People with their crops, unnamed ones go, and the raw scan goes with its last photo.
+
+### Changed
+
+- Ready photos can move to another album, in the Gallery and in Review's Ready list; only exported photos (409 `photo_exported`) and photos with an open export (409 `photo_export_open`) are refused now. `photo_finished` is gone.
+- Review: the loupe follows the pointer instantly. It loads the full-resolution render once (`GET /api/photos/{id}/image?variant=render`, now the stored JPEG as it is, cached for a year per version, 409 `render_pending` until the render exists instead of running the pipeline in the request) and shows it at 100 % in the lens. The `/api/photos/{id}/loupe` crop endpoint is removed.
+- Dust editor: zoom (wheel, pinch, buttons, `+` `-` `0`) and pan (middle mouse button, or the Move button); the brush keeps its size on screen. A finger paints only after a moment or a few px of movement, so a pinch leaves no dot.
+
+### Fixed
+
+- A change to a person's birth year recomputes the life stage of their face samples whose photo still exists (it was only set when a face was named); a stage you set by hand stays, and saving a person without a new year changes nothing. Samples whose photo is deleted keep their stage.
+- Deleting a photo clears the duplicate flag of the photos that pointed at it, keeps the raw scan when a deleted photo was never cut (no master file), and is refused while a render, dust or face job for it, or a split or crop of its scan, is waiting or running. A face job whose photo is gone ends quietly.
+- Tests: the scanner manual-merge test no longer races the job dispatcher.
+- Review: the album move also shows in the Ready list; the delete confirm is titled and starts on Cancel; after a delete the next photo opens only if you are still on the deleted one.
+
 ## [v1.12.1] - 2026-12-15
 
 ### Fixed

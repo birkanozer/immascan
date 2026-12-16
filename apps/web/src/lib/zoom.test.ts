@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test';
-import {clampView, FIT, keepInView, MAX_SCALE, panBy, toPhoto, wheelFactor, zoomAt} from './zoom';
+import {clampView, FIT, keepInView, loupeLayout, MAX_SCALE, panBy, toPhoto, wheelFactor, zoomAt} from './zoom';
 
 const W = 800;
 const H = 600;
@@ -47,4 +47,28 @@ test('wheel up zooms in, down zooms out', () => {
   expect(wheelFactor(-100)).toBeGreaterThan(1);
   expect(wheelFactor(100)).toBeLessThan(1);
   expect(wheelFactor(0)).toBe(1);
+});
+
+describe('loupeLayout', () => {
+  const R = 80;
+  test('the lens follows the photo point and the image centres on it', () => {
+    const l = loupeLayout(FIT, [0.5, 0.5], W, H, R, 0, 4000, 3000);
+    expect([l.left, l.top]).toEqual([400, 300]);
+    expect([l.bgX, l.bgY]).toEqual([R - 2000, R - 1500]);
+  });
+  test('the lens stays inside the frame and the image covers the lens at the corners', () => {
+    const a = loupeLayout(FIT, [0, 0], W, H, R, 0, 4000, 3000);
+    expect([a.left, a.top, a.bgX, a.bgY]).toEqual([R, R, 0, 0]);
+    const b = loupeLayout(FIT, [1, 1], W, H, R, 0, 4000, 3000);
+    expect([b.left, b.top, b.bgX, b.bgY]).toEqual([W - R, H - R, 2 * R - 4000, 2 * R - 3000]);
+  });
+  test('zoom moves the lens with the stage, and a finger lift raises it', () => {
+    const v = zoomAt(FIT, 2, 0, 0, W, H);
+    expect(loupeLayout(v, [0.25, 0.25], W, H, R, 0, 4000, 3000).left).toBe(400);
+    expect(loupeLayout(FIT, [0.5, 0.5], W, H, R, 96, 4000, 3000).top).toBe(204);
+  });
+  test('an image smaller than the lens sits in its middle', () => {
+    const l = loupeLayout(FIT, [0.9, 0.1], W, H, R, 0, 100, 120);
+    expect([l.bgX, l.bgY]).toEqual([30, 20]);
+  });
 });

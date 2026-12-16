@@ -4,7 +4,9 @@ import {useSearchParams} from 'next/navigation';
 import {useTranslations} from 'next-intl';
 import {Dialog} from 'primereact/dialog';
 import {Suspense, useState} from 'react';
+import {AlbumMove} from '@/components/album-move';
 import {useAlbumName} from '@/components/album-picker';
+import {PhotoDelete} from '@/components/photo-delete';
 import {useRouter} from '@/i18n/navigation';
 import {useAlbums} from '@/lib/albums';
 import {api} from '@/lib/api';
@@ -86,7 +88,8 @@ function Gallery() {
               <button type="button" className="btn" disabled={p.status === 'exported'} onClick={() => edit(p)}>
                 {t('backToEdit')}
               </button>
-              {p.status === 'exported' && <small>{t('exportedStays')}</small>}
+              {p.status === 'exported' ? <small>{t('exportedStays')}</small> : <AlbumMove ids={[p.id]} current={p.album_id} />}
+              <PhotoDelete ids={[p.id]} />
             </li>
           ))}
         </ul>
@@ -107,6 +110,7 @@ function Gallery() {
                 {t('backToEdit')}
               </button>
               {open.status === 'exported' && <small>{t('exportedStays')}</small>}
+              <PhotoDelete ids={[open.id]} onDone={() => setOpen(null)} />
             </div>
           </>
         )}

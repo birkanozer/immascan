@@ -1,4 +1,5 @@
 import hashlib
+import time
 from pathlib import Path
 
 import cv2
@@ -7,12 +8,23 @@ import pytest
 import pyvips
 from fastapi.testclient import TestClient
 from immascan_api import exports, imaging, restore, split
-from immascan_api.models import Photo
+from immascan_api.models import (
+    Export,
+    ExportTarget,
+    FaceEmbedding,
+    FaceSample,
+    Job,
+    Photo,
+    PhotoFace,
+    Scan,
+)
 from numpy.typing import NDArray
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from synthetic import Print
+from test_cleanup import BOX, seed
 from test_faces import FIXTURE
+from test_photo_meta import add_photos
 from test_split import THREE, add_scan, photos, run_job, wait_job
 
 
@@ -158,6 +170,10 @@ def test_rotation_is_stored_applied_and_kept_on_recut(
     assert app_client.patch(url, json={"colour": 1}).status_code == 422
     body = app_client.patch(url, json={"rotation": 90}).json()
     assert (body["rotation"], body["orientation_unsure"]) == (90, False)
+    for _ in range(600):  # the full render is there once the render job has run (409 before)
+        if app_client.get(f"{url}/image?variant=render").status_code == 200:
+            break
+        time.sleep(0.05)
     for variant in ("preview", "original", "render"):
         res = app_client.get(f"{url}/image?variant={variant}")
         assert res.headers["content-type"] == "image/jpeg"
@@ -207,3 +223,112 @@ def test_ready_and_back(app_client: TestClient, data_dir: Path) -> None:
     assert app_client.patch(f"/api/photos/{b.id}", json={"status": "review"}).status_code == 200
     res = app_client.patch(f"/api/photos/{b.id}", json={"status": "ready"})
     assert res.json()["detail"] == "photo_not_cut"
+
+
+def test_delete_photo_keeps_named_samples_and_drops_unnamed(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    ids = seed(app_client, data_dir, status="review")
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        unnamed = FaceSample(crop_path="m/unnamed.jpg", source_photo_id=ids["photo"])
+        s.add(unnamed)
+        s.flush()
+        s.add(PhotoFace(photo_id=ids["photo"], box=BOX, sample_id=unnamed.id))
+    (data_dir / "m" / "unnamed.jpg").write_bytes(b"x")
+    assert app_client.delete(f"/api/photos/{ids['photo']}").status_code == 204
+    assert app_client.get(f"/api/photos/{ids['photo']}").status_code == 404
+    for gone in ("scan.tif", "master.tif", "render.jpg", "unnamed.jpg"):
+        assert not (data_dir / "m" / gone).exists()
+    assert not (data_dir / "photos" / ids["photo"]).exists()
+    assert (data_dir / "m" / "face.jpg").exists()  # the named sample's crop stays
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        assert [x.id for x in s.query(FaceSample)] == [ids["sample"]]
+        assert s.query(FaceEmbedding).count() == 1 and s.query(Scan).count() == 0
+
+
+def test_delete_is_refused_while_processing_or_exporting_and_all_or_nothing(
+    app_client: TestClient,
+) -> None:
+    [a, busy, exporting] = add_photos(app_client, 3)
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        for pid in (a, exporting):  # photos start as processing
+            s.get_one(Photo, pid).status = "review"
+        target = ExportTarget(kind="folder", name="t", config={})
+        s.add(target)
+        s.flush()
+        s.add(Export(photo_id=exporting, target_id=target.id, status="failed"))
+    for bad, code in ((busy, "photo_processing"), (exporting, "photo_export_open")):
+        r = app_client.post("/api/photos/delete", json={"ids": [a, bad]})
+        assert (r.status_code, r.json()["detail"]) == (409, code)
+    assert app_client.post("/api/photos/delete", json={"ids": [a, "nope"]}).status_code == 404
+    assert app_client.delete("/api/photos/nope").status_code == 404
+    assert app_client.get(f"/api/photos/{a}").status_code == 200  # nothing was deleted
+    assert app_client.post("/api/photos/delete", json={"ids": [a, a]}).status_code == 204
+    assert app_client.get(f"/api/photos/{a}").status_code == 404
+
+
+def test_delete_clears_duplicate_pointers_and_keeps_raw_scans_that_are_still_needed(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    ids = seed(app_client, data_dir, status="ready")
+    (data_dir / "m" / "master2.tif").write_bytes(b"x")
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        first = s.get_one(Photo, ids["photo"])
+        pair = Photo(scan_id=first.scan_id, index=1, rect={}, master_path="m/master2.tif")
+        pair.status, pair.duplicate_of = "review", first.id
+        pair.duplicate_level, pair.duplicate_reason = "likely", "hash"
+        s.add(pair)
+        s.flush()
+        pair_id = pair.id
+    assert app_client.delete(f"/api/photos/{ids['photo']}").status_code == 204  # a ready photo
+    got = app_client.get(f"/api/photos/{pair_id}").json()
+    assert (got["duplicate_of"], got["duplicate_level"], got["duplicate_reason"]) == (None,) * 3
+    assert (data_dir / "m" / "scan.tif").exists()  # the scan still has a photo
+    assert app_client.delete(f"/api/photos/{pair_id}").status_code == 204
+    assert not (data_dir / "m" / "scan.tif").exists()  # its last photo went
+
+
+def test_delete_keeps_the_raw_scan_of_a_photo_without_master(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    ids = seed(app_client, data_dir, status="review")
+    (data_dir / "m" / "master.tif").unlink()  # never cut
+    assert app_client.delete(f"/api/photos/{ids['photo']}").status_code == 204
+    assert (data_dir / "m" / "scan.tif").exists()
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        assert s.query(Scan).count() == 1
+
+
+def test_exported_photo_with_a_done_export_can_be_deleted_but_a_job_blocks_it(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    ids = seed(app_client, data_dir, status="exported")
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        target = ExportTarget(kind="folder", name="t", config={})
+        s.add(target)
+        s.flush()
+        s.add(Export(photo_id=ids["photo"], target_id=target.id, status="done"))
+        job = Job(kind="photo_render", payload={"photo_id": ids["photo"]})
+        s.add(job)
+        s.flush()
+        job_id = job.id
+    r = app_client.delete(f"/api/photos/{ids['photo']}")
+    assert (r.status_code, r.json()["detail"]) == (409, "photo_processing")  # a job is queued
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        s.get_one(Job, job_id).status = "done"
+    assert app_client.delete(f"/api/photos/{ids['photo']}").status_code == 204
+
+
+def test_delete_is_refused_while_the_scan_is_re_cut(app_client: TestClient, data_dir: Path) -> None:
+    ids = seed(app_client, data_dir, status="review")
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        scan_id = s.get_one(Photo, ids["photo"]).scan_id
+        job = Job(kind="scan_crop", payload={"scan_id": scan_id})
+        s.add(job)
+        s.flush()
+        job_id = job.id
+    r = app_client.delete(f"/api/photos/{ids['photo']}")
+    assert (r.status_code, r.json()["detail"]) == (409, "photo_processing")
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        s.get_one(Job, job_id).status = "done"
+    assert app_client.delete(f"/api/photos/{ids['photo']}").status_code == 204

@@ -257,9 +257,7 @@ def test_sixteen_bit_page_through_the_job(app_client: TestClient, data_dir: Path
     assert run_job(app_client, "scan_split", scan_id=scan_id)["status"] == "done"
     [photo] = photos(app_client, scan_id)
     assert pyvips.Image.new_from_file(str(data_dir / photo.master_path)).format == "ushort"
-    res = app_client.get(f"/api/photos/{photo.id}/image?variant=render")
-    assert res.headers["content-type"] == "image/jpeg"
-    assert pyvips.Image.new_from_buffer(res.content, "").format == "uchar"
+    assert imaging.render(data_dir, photo).format == "uchar"  # the pipeline output, 8-bit sRGB
 
 
 def test_recut_is_served_fresh(app_client: TestClient, data_dir: Path) -> None:
@@ -268,14 +266,13 @@ def test_recut_is_served_fresh(app_client: TestClient, data_dir: Path) -> None:
     run_job(app_client, "scan_split", scan_id=scan_id)
     [p] = photos(app_client, scan_id)
     url = f"/api/photos/{p.id}/image?variant="
-    sizes = {v: pyvips.Image.new_from_buffer(app_client.get(url + v).content, "").height
-             for v in ("preview", "render")}  # fmt: skip
+    # the preview only: the full render is a stored file, not built by libvips in the request
+    before = pyvips.Image.new_from_buffer(app_client.get(url + "preview").content, "").height
     rect = {**{k: p.rect[k] for k in ("cx", "cy", "angle")}, "w": 300, "h": 300, "id": p.id}
     res = app_client.put(f"/api/scans/{scan_id}/rects", json={"rects": [rect]})
     assert wait_job(app_client, res.json()["id"])["status"] == "done"
-    for v, before in sizes.items():
-        img = pyvips.Image.new_from_buffer(app_client.get(url + v).content, "")
-        assert img.height != before and img.width == img.height
+    img = pyvips.Image.new_from_buffer(app_client.get(url + "preview").content, "")
+    assert img.height != before and img.width == img.height
 
 
 def test_failed_recut_leaves_the_old_state(

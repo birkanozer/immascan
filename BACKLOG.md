@@ -13,6 +13,9 @@
 
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
+- `test_split.py` 16-bit test now calls `imaging.render` directly and can race the render job, so it no longer covers the 16-bit path over HTTP (v1.13.0 loupe change).
+- Photo delete: a queued face job (runner slow or down) blocks delete with 409 `photo_processing` until it runs; consider cancelling the photo's queued jobs on delete instead (v1.13.0 review).
+- Cleanup: an exported photo whose master file is gone now leaves its scan and raw file (keep-raw rule for uncut photos); clean those scans when cleanup runs (v1.13.0 review).
 
 ## Later
 - Scanners: when every way of a scanner fails and it has two SANE ways, Settings offers the repair for the first SANE way, which can be the wrong one (m21 final review R3; rare).

@@ -10,6 +10,7 @@ import {type BeforeLeaveHandler, EditorContext, EditorTabs, isTabId, type TabId}
 import {useFaceEditor} from '@/components/face-editor';
 import {Filmstrip} from '@/components/filmstrip';
 import {MetadataPanel} from '@/components/metadata-panel';
+import {PhotoDelete} from '@/components/photo-delete';
 import {type Colour, ColourControls, type Dust, DustControls, DuplicateChip} from '@/components/restore-panel';
 import {Link} from '@/i18n/navigation';
 import {api, apiBytes} from '@/lib/api';
@@ -96,6 +97,11 @@ function Review() {
     [batchMode, items, activeSelected],
   );
   const effectiveTab: TabId = batchMode ? 'details' : tab;
+
+  const openRef = useRef<{photoId: string | null; selected: string[]}>({photoId: null, selected: []});
+  useEffect(() => {
+    openRef.current = {photoId: photo?.id ?? null, selected: activeSelected};
+  });
 
   // EditorContext: child panels (e.g. Details autosave) register guards checked before leaving
   const guardsRef = useRef(new Set<BeforeLeaveHandler>());
@@ -297,6 +303,24 @@ function Review() {
     });
   }
 
+  /** Photos deleted: like after Ready, the next photo shows, but only when the user is still on a
+   * deleted photo (the answer can arrive after they moved on: `live` has what is open now). */
+  function afterDelete(ids: string[]) {
+    const gone = new Set(ids);
+    const live = openRef.current;
+    const left = live.selected.filter((id) => !gone.has(id));
+    setSelected(left);
+    if (left.length === 0 && left.length < live.selected.length) setSelectMode(false);
+    setCurrentId(
+      nextPhotoAfterReady(
+        items.map((p) => p.id),
+        ids,
+        live.photoId,
+      ),
+    );
+    qc.setQueryData<{items: Photo[]}>(['photos', view], (d) => d && {items: d.items.filter((p) => !gone.has(p.id))});
+  }
+
   /** Batch ready / back to review for the selected photos; all or nothing (the API refuses the lot). */
   async function batchReady() {
     if (activeSelected.length === 0 || editing) return;
@@ -465,7 +489,7 @@ function Review() {
                     before={comparing ? `/api/photos/${photo.duplicate_of}/image?variant=preview` : src('original')}
                     beforeLabel={comparing ? t('restore.duplicateSide') : undefined}
                     after={`${src('preview')}&v=${photo.updated_at}`}
-                    loupe={`/api/photos/${photo.id}/loupe?v=${photo.updated_at}-${photo.rendered}`}
+                    loupe={`/api/photos/${photo.id}/image?variant=render&v=${photo.updated_at}-${photo.rendered}`}
                     overlay={photoOverlay}
                     live={
                       liveColour && (!liveColour.enabled || lut.data)
@@ -508,16 +532,20 @@ function Review() {
                         void qc.invalidateQueries({queryKey: ['photos']});
                       }}
                     />
-                    {view === 'review' &&
-                      (batchMode ? (
-                        <AlbumMove
-                          key={`move-${activeSelected.join(',')}`}
-                          ids={activeSelected}
-                          current={selectedPhotos.length === 1 ? selectedPhotos[0].album_id : undefined}
-                        />
-                      ) : (
-                        <AlbumMove key={`move-${photo.id}`} ids={[photo.id]} current={photo.album_id} />
-                      ))}
+                    {batchMode ? (
+                      <AlbumMove
+                        key={`move-${activeSelected.join(',')}`}
+                        ids={activeSelected}
+                        current={selectedPhotos.length === 1 ? selectedPhotos[0].album_id : undefined}
+                      />
+                    ) : (
+                      <AlbumMove key={`move-${photo.id}`} ids={[photo.id]} current={photo.album_id} />
+                    )}
+                    <PhotoDelete
+                      key={`delete-${batchMode ? activeSelected.join(',') : photo.id}`}
+                      ids={batchMode ? activeSelected : [photo.id]}
+                      onDone={() => afterDelete(batchMode ? activeSelected : [photo.id])}
+                    />
                   </div>
                 ),
                 faces: batchMode ? null : faces.panel,

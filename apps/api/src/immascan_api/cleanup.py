@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from immascan_api import auth, faces, jobs, restore
@@ -44,18 +44,28 @@ def _rmtree(data: Path, rel: str) -> None:
         shutil.rmtree(path, ignore_errors=True)
 
 
-def clear_photos(db: Session, data: Path, photo_ids: list[str]) -> int:
-    """Remove the given photos if they are `exported` (and the scans left without photos).
-    Rows go first and are committed, files after: a crash leaves orphan files, never rows
-    pointing at nothing. photo_faces cascade; face_samples.source_photo_id becomes null."""
-    photos = list(
-        db.scalars(select(Photo).where(Photo.id.in_(photo_ids), Photo.status == "exported"))
-    )
+def clear_photos(db: Session, data: Path, photo_ids: list[str], any_status: bool = False) -> int:
+    """Remove the given photos if they are `exported` (any status with `any_status`: the user's
+    delete) and the scans left without photos. Rows go first and are committed, files after:
+    a crash leaves orphan files, never rows pointing at nothing. photo_faces cascade;
+    face_samples.source_photo_id becomes null."""
+    stmt = select(Photo).where(Photo.id.in_(photo_ids))
+    photos = list(db.scalars(stmt if any_status else stmt.where(Photo.status == "exported")))
     files = [p.master_path for p in photos] + [p.render_path or "" for p in photos]
+    # a raw scan stays while any removed photo has no master crop on disk (never destroy a raw
+    # scan before its master crops exist)
     scan_ids = {p.scan_id for p in photos}
+    for p in photos:
+        if not (p.master_path and (data / p.master_path).is_file()):
+            scan_ids.discard(p.scan_id)
     crops = [c for p in photos for c in faces.drop_boxes(db, p.id)]  # unnamed samples go
     for p in photos:
         db.delete(p)
+    db.execute(  # no photo keeps pointing at a duplicate original that is gone
+        update(Photo)
+        .where(Photo.duplicate_of.in_([p.id for p in photos]))
+        .values(duplicate_of=None, duplicate_level=None, duplicate_reason=None)
+    )
     db.flush()
     for scan in db.scalars(select(Scan).where(Scan.id.in_(scan_ids))):
         if not db.scalar(select(func.count()).select_from(Photo).where(Photo.scan_id == scan.id)):

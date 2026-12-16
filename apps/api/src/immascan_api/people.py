@@ -17,7 +17,7 @@ from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db
 from immascan_api.faces import Stage
-from immascan_api.models import FaceSample, Person, PhotoFace, Setting
+from immascan_api.models import FaceSample, Person, Photo, PhotoFace, Setting
 
 router = APIRouter(prefix="/api", tags=["people"], dependencies=[Depends(require_session)])
 
@@ -182,11 +182,26 @@ def get_person(person_id: str, db: Db) -> PersonOut:
 @router.patch("/people/{person_id}")
 def patch_person(person_id: str, body: PersonPatch, db: Db) -> PersonOut:
     person = _person(db, person_id)
+    old_year = person.birth_year
     for key in body.model_fields_set:
         value = getattr(body, key)
         if key == "name" and value is None:
             continue  # a name is required
         setattr(person, key, value)
+    if person.birth_year != old_year:
+        # a hand-set stage (not what the old year gives) stays; shortcut: a sample whose photo
+        # was deleted keeps its stage (no year is stored on it), and one whose photo date changed
+        # after naming counts as hand-set; upgrade by storing the year the stage was computed from
+        thresholds = faces.stage_thresholds(db)
+        stmt = (
+            select(FaceSample, Photo)
+            .join(Photo, Photo.id == FaceSample.source_photo_id)
+            .where(FaceSample.person_id == person.id)
+        )
+        for sample, photo in db.execute(stmt):
+            year = faces.photo_year(photo)
+            if sample.stage == faces.stage_for(old_year, year, thresholds):
+                sample.stage = faces.stage_for(person.birth_year, year, thresholds)
     db.commit()
     return _out(person, _counts(db, person_id))
 

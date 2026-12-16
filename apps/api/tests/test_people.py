@@ -7,6 +7,7 @@ from immascan_api import faces, jobs
 from immascan_api.models import FaceEmbedding, FaceSample, Job, Person, Photo, PhotoFace
 from sqlalchemy.orm import Session
 from test_faces import FACE, add_photo, engine_of, needs_sface, rows
+from test_photo_meta import add_photos
 
 DAY = {"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}
 
@@ -66,6 +67,29 @@ def test_people_crud_and_validation(app_client: TestClient) -> None:
     )
     assert [p["id"] for p in app_client.get("/api/people").json()] == [pid]
     assert app_client.get("/api/people/nope").json()["detail"] == "person_not_found"
+
+
+def test_birth_year_change_recomputes_computed_stages_only(app_client: TestClient) -> None:
+    [photo_id] = add_photos(app_client)
+    with Session(engine_of(app_client)) as s, s.begin():
+        s.get_one(Photo, photo_id).date_from = "1990-01"
+    pid = make_person(app_client, birth_year=1980)  # ten in 1990: childhood
+    with Session(engine_of(app_client)) as s, s.begin():
+        s.add_all(
+            [
+                FaceSample(
+                    person_id=pid, crop_path="a", stage="childhood", source_photo_id=photo_id
+                ),
+                FaceSample(person_id=pid, crop_path="b", stage="youth", source_photo_id=photo_id),
+                FaceSample(person_id=pid, crop_path="c", stage="youth"),  # its photo is gone
+            ]
+        )
+    url = f"/api/people/{pid}"
+    for body in ({"name": "Renamed"}, {"name": "Renamed", "birth_year": 1980}):
+        got = app_client.patch(url, json=body).json()  # the form sends the year on every save
+        assert got["samples"] == {"childhood": 1, "youth": 2, "adulthood": 0, "unknown": 0}
+    got = app_client.patch(url, json={"birth_year": 1960}).json()  # thirty in 1990
+    assert got["samples"] == {"childhood": 0, "youth": 2, "adulthood": 1, "unknown": 0}
 
 
 @needs_sface

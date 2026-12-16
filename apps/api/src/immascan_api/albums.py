@@ -10,7 +10,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import photo_meta, photos, restore
+from immascan_api import cleanup, photo_meta, photos, restore
 from immascan_api.auth import require_session
 from immascan_api.db import Db
 from immascan_api.models import Album, Photo, Scan, Scanner
@@ -19,7 +19,6 @@ from immascan_api.photo_meta import DEFAULT_ALBUM, NO_DATE, DateIn, PlaceIn
 router = APIRouter(prefix="/api/albums", tags=["albums"], dependencies=[Depends(require_session)])
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
-FINISHED = ("ready", "exported")
 
 
 class AlbumPresets(BaseModel):
@@ -149,9 +148,9 @@ def delete_album(album_id: str, db: Db) -> None:
 
 @router.post("/{album_id}/photos")
 def move_photos(album_id: str, body: MoveIn, db: Db) -> list[photos.PhotoOut]:
-    """Move unfinished photos here; all or nothing (an unknown id is 404, a ready or exported
-    photo 409 `photo_finished`). Album values are swapped, photo-entered values stay; nothing is
-    rendered or detected again."""
+    """Move photos here, ready ones included; all or nothing (an unknown id is 404, an exported
+    photo 409 `photo_exported`, one with an export still open 409 `photo_export_open`). Album
+    values are swapped, photo-entered values stay; nothing is rendered or detected again."""
     target = None if album_id == DEFAULT_ALBUM else db.get(Album, album_id)
     if album_id != DEFAULT_ALBUM and target is None:
         raise HTTPException(404, "album_not_found")
@@ -159,8 +158,10 @@ def move_photos(album_id: str, body: MoveIn, db: Db) -> list[photos.PhotoOut]:
     rows = list(db.scalars(select(Photo).where(Photo.id.in_(ids))))
     if len(rows) != len(ids):
         raise HTTPException(404, "photo_not_found")
-    if any(p.status in FINISHED for p in rows):
-        raise HTTPException(409, "photo_finished")
+    if any(p.status == "exported" for p in rows):
+        raise HTTPException(409, "photo_exported")
+    if len(cleanup.settled(db, ids)) != len(ids):
+        raise HTTPException(409, "photo_export_open")
     for p in rows:
         p.album_id = target.id if target else None
         photo_meta.album_fill(p, target)

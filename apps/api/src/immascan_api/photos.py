@@ -4,17 +4,17 @@ from typing import Annotated, Literal
 
 import pyvips
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import Response
-from pydantic import BaseModel
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import faces, imaging, photo_meta, restore, split
+from immascan_api import cleanup, faces, photo_meta, restore, split
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db
-from immascan_api.models import Photo
+from immascan_api.models import Job, JobStatus, Photo
 from immascan_api.photo_meta import BatchIn, MetaOut, PhotoMetaIn
 
 router = APIRouter(prefix="/api/photos", tags=["photos"], dependencies=[Depends(require_session)])
@@ -177,16 +177,61 @@ def patch_photos(body: PhotosPatch, db: Db) -> list[PhotoOut]:
     return [out(p) for p in photos]
 
 
+def _delete(db: Session, ids: list[str]) -> None:
+    """All or nothing. Rows and files go as in cleanup (named face samples stay); the raw scan
+    goes with its last photo unless a deleted photo was never cut."""
+    ids = list(dict.fromkeys(ids))
+    rows = list(db.scalars(select(Photo).where(Photo.id.in_(ids))))
+    if len(rows) != len(ids):
+        raise HTTPException(404, "photo_not_found")
+    # split, crop, render, dust and face jobs may still write
+    busy = select(Job.id).where(
+        Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
+        Job.payload["photo_id"].as_string().in_(ids),
+    )
+    recut = any(split._busy(db, scan_id) for scan_id in {p.scan_id for p in rows})
+    if any(p.status == "processing" for p in rows) or db.scalar(busy) is not None or recut:
+        raise HTTPException(409, "photo_processing")
+    if len(cleanup.settled(db, ids)) != len(ids):
+        raise HTTPException(409, "photo_export_open")
+    # shortcut: the checks and the delete are not one transaction, a job queued in between can
+    # still find its photo gone (its handler returns quietly); upgrade if more than one user
+    cleanup.clear_photos(db, Settings.from_env().data, ids, any_status=True)
+
+
+@router.delete("/{photo_id}", status_code=204)
+def delete_photo(photo_id: str, db: Db) -> None:
+    _delete(db, [photo_id])
+
+
+class DeleteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: list[str] = Field(min_length=1, max_length=500)
+
+
+@router.post("/delete", status_code=204)
+def delete_photos(body: DeleteIn, db: Db) -> None:
+    _delete(db, body.ids)
+
+
 @router.get("/{photo_id}/image")
 def get_image(
     photo_id: str, db: Db, variant: Literal["original", "render", "preview"] = "preview"
 ) -> Response:
     """JPEG, rotation applied. `original` is the master, `preview` the processed photo (the
-    master until the render job is done), both screen-sized; `render` is full resolution."""
+    master until the render job is done), both screen-sized; `render` is the full-resolution
+    render file as stored, 409 `render_pending` until a render for the current settings exists."""
     photo = _get(db, photo_id)
     data = Settings.from_env().data
     if variant == "render":
-        img = imaging.render(data, photo)
+        # the stored render (a rotated JPEG), never the pipeline run inside a request
+        path = data / (photo.render_path or "")
+        if not photo.render_path or not path.is_file():
+            raise HTTPException(409, "render_pending")
+        # the client's URL names the render (photo version), so it can be cached for good
+        return FileResponse(
+            path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=31536000"}
+        )
     elif variant == "preview" and photo.render_path:
         long_side = split.PHOTO_PREVIEW_LONG_SIDE
         img = pyvips.Image.thumbnail(str(data / photo.render_path), long_side, size="down")
@@ -195,36 +240,3 @@ def get_image(
         img = img.rot(f"d{photo.rotation}") if photo.rotation else img
     body = img.colourspace("srgb").jpegsave_buffer(Q=90)
     return Response(body, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
-
-
-LOUPE_SIZE = (64, 512)  # px a side: the loupe never asks for more than this at 100 %
-
-
-@router.get("/{photo_id}/loupe")
-def loupe(
-    photo_id: str,
-    db: Db,
-    x: Annotated[float, Query(ge=0, le=1)],
-    y: Annotated[float, Query(ge=0, le=1)],
-    size: Annotated[int, Query(ge=LOUPE_SIZE[0], le=LOUPE_SIZE[1])] = 256,
-) -> Response:
-    """JPEG of `size` x `size` px of the full-resolution render at 100 %, centred on the point
-    (x, y) of the photo as shown (0..1), moved inside at the edges. Read from the render file
-    (a sequential crop, never the whole photo as an array); 409 `render_pending` until a render
-    for the current settings exists."""
-    photo = _get(db, photo_id)
-    path = Settings.from_env().data / (photo.render_path or "")
-    if not photo.render_path or not path.is_file():
-        raise HTTPException(409, "render_pending")
-    try:
-        img = pyvips.Image.new_from_file(str(path), access="sequential")
-        w, h = min(size, img.width), min(size, img.height)
-        left = min(max(0, round(x * img.width - w / 2)), img.width - w)
-        top = min(max(0, round(y * img.height - h / 2)), img.height - h)
-        body = img.crop(left, top, w, h).jpegsave_buffer(Q=90)
-    except pyvips.Error as e:  # replaced or pruned while being read
-        raise HTTPException(409, "render_pending") from e
-    # the client's URL names the render (photo version), so a short private cache is safe
-    return Response(
-        body, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"}
-    )

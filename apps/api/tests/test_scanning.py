@@ -1144,10 +1144,12 @@ def test_attach_by_serial_both_directions_and_duplicate_is_409(
 
 
 def test_same_model_without_serial_stays_separate_and_manual_merge_keeps_choice(
-    app_client: TestClient, fake_scanimage: Path, mock_escl: Any
+    app_client: TestClient, fake_scanimage: Path, mock_escl: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Review Focus 2: two scanners of the same model without serials stay two scanners; manual
     merge moves paths, keeps the chosen name and presets, repoints references, deletes the other."""
+    # the queued scan job below must stay queued: a dispatcher claim made the test flaky
+    monkeypatch.setattr(jobs, "_claim", lambda *a, **k: None)
     _write_listing(fake_scanimage, [("fake:usb:1", "Acme Test Series")])
     mock_escl(Device())  # CAPS has no SerialNumber
 

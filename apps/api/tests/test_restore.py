@@ -937,41 +937,26 @@ def test_advanced_is_stored_rendered_and_auto_is_shown(
     assert app_client.get("/api/photos/nope/colour/auto").status_code == 404
 
 
-def test_loupe_reads_the_full_resolution_render(app_client: TestClient, data_dir: Path) -> None:
+def test_full_render_variant_serves_the_stored_file_or_409(
+    app_client: TestClient, data_dir: Path
+) -> None:
     photo = split_page(app_client, data_dir)[0]
     idle(app_client)
-    quads = np.zeros((600, 1000, 3), np.uint8)
-    quads[:300, :500] = (255, 0, 0)
-    quads[:300, 500:] = (0, 255, 0)
-    quads[300:, :500] = (0, 0, 255)
-    quads[300:, 500:] = (255, 255, 255)
     path = data_dir / str(row(app_client, photo.id).render_path)
-    pyvips.Image.new_from_array(quads, interpretation="srgb").jpegsave(str(path), Q=95)
-    url = f"/api/photos/{photo.id}/loupe"
-
-    def get(**q: object) -> NDArray[np.uint8]:
-        res = app_client.get(url, params=q)
-        assert res.status_code == 200 and res.headers["content-type"] == "image/jpeg"
-        assert res.headers["cache-control"] == "private, max-age=300"
-        return np.asarray(pyvips.Image.new_from_buffer(res.content, "").numpy(), np.uint8)
-
-    corner = get(x=0, y=0, size=64)  # moved inside at the edge
-    assert corner.shape == (64, 64, 3) and corner[..., 0].min() > 200 and corner[..., 2].max() < 60
-    assert get(x=1, y=1, size=128).min() > 200  # bottom right: white, at 100 %
-    middle = get(x=0.5, y=0.5, size=100)  # centred: all four colours meet at its middle
-    assert middle[10, 10, 0] > 200 and middle[90, 90].min() > 200 and middle[10, 90, 1] > 200
-    for bad in ({"x": 2, "y": 0}, {"x": 0, "y": -1}, {"x": 0, "y": 0, "size": 4096}, {"x": 0}):
-        assert app_client.get(url, params=bad).status_code == 422, bad
+    url = f"/api/photos/{photo.id}/image"
+    res = app_client.get(url, params={"variant": "render"})
+    assert res.status_code == 200 and res.headers["content-type"] == "image/jpeg"
+    assert res.headers["cache-control"] == "private, max-age=31536000"
+    assert res.content == path.read_bytes()  # as stored: no second encode
     engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
     with Session(engine) as s, s.begin():
         s.get_one(Photo, photo.id).render_path = None
-    res = app_client.get(url, params={"x": 0.5, "y": 0.5})
+    res = app_client.get(url, params={"variant": "render"})  # never the pipeline in a request
     assert (res.status_code, res.json()["detail"]) == (409, "render_pending")
     with Session(engine) as s, s.begin():
         s.get_one(Photo, photo.id).render_path = f"photos/{photo.id}/versions/gone.jpg"
-    res = app_client.get(url, params={"x": 0.5, "y": 0.5})  # the file went: 409, not 500
+    res = app_client.get(url, params={"variant": "render"})  # the file went: 409, not 500
     assert (res.status_code, res.json()["detail"]) == (409, "render_pending")
-    assert app_client.get("/api/photos/nope/loupe?x=0&y=0").json()["detail"] == "photo_not_found"
 
 
 def trilinear(table: NDArray[np.uint8], img: NDArray[np.uint8]) -> NDArray[np.float32]:

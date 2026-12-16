@@ -7,7 +7,7 @@ import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {useApi} from '@/lib/geo';
 
-/** Move unfinished photos to another album. Date and place that came from the old album are
+/** Move photos (ready ones too, not exported ones) to another album. Date and place that came from the old album are
  * swapped for the new one's; values entered on a photo stay; nothing is processed again. */
 export function AlbumMove({ids, current}: {ids: string[]; current?: string}) {
   const t = useTranslations('albums');

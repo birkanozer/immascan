@@ -107,7 +107,8 @@ export const knownErrors = [
   'album_not_found',
   'album_builtin',
   'invalid_album',
-  'photo_finished',
+  'photo_processing',
+  'photo_export_open',
   'invalid_auto_tag_bar',
 ] as const;
 

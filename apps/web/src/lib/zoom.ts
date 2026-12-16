@@ -40,3 +40,27 @@ export function keepInView(v: View, nx: number, ny: number, w: number, h: number
 
 /** Wheel delta to a zoom factor (a mouse notch of 100 px ≈ x1.2; trackpads send small deltas). */
 export const wheelFactor = (deltaY: number) => Math.exp(-deltaY / 550);
+
+/** Where the loupe lens sits in the frame (px, kept inside it) and how its background image is
+ * offset so the photo point (nx, ny) is under the lens centre, kept covering the lens. `imgW` x
+ * `imgH` is the image's size in CSS px; `lift` raises the lens above a finger. */
+export function loupeLayout(
+  v: View,
+  p: [number, number],
+  w: number,
+  h: number,
+  radius: number,
+  lift: number,
+  imgW: number,
+  imgH: number,
+): {left: number; top: number; bgX: number; bgY: number} {
+  const inside = (pos: number, size: number) => Math.min(Math.max(pos, Math.min(size / 2, radius)), Math.max(size / 2, size - radius));
+  const d = radius * 2;
+  const cover = (n: number, img: number) => (img <= d ? (d - img) / 2 : Math.min(0, Math.max(d - img, radius - n * img))); // a small image sits in the middle
+  return {
+    left: inside(v.x + p[0] * w * v.scale, w),
+    top: inside(v.y + p[1] * h * v.scale - lift, h),
+    bgX: cover(p[0], imgW),
+    bgY: cover(p[1], imgH),
+  };
+}
