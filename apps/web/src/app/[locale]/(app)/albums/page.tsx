@@ -4,7 +4,7 @@ import {useLocale, useTranslations} from 'next-intl';
 import {ConfirmDialog, confirmDialog} from 'primereact/confirmdialog';
 import {useId, useState} from 'react';
 import {useAlbumName} from '@/components/album-picker';
-import {ColourSelect, DefaultPresetSelect} from '@/components/colour-select';
+import {ColourSelect, DefaultPresetSelect, KeepToneSelect} from '@/components/colour-select';
 import {PlaceField} from '@/components/place-field';
 import {Link} from '@/i18n/navigation';
 import {type Album, type AlbumPresets, useAlbums} from '@/lib/albums';
@@ -119,6 +119,7 @@ function AlbumCard({album, scanners}: {album: Album; scanners: Scanner[]}) {
         <div className="row">
           <ColourSelect label={t('albums.autoColour')} value={colourChoice(presets.auto_colour)} onChange={(c) => set({auto_colour: colourValue(c)})} />
           <DefaultPresetSelect label={t('albums.colourPreset')} follow={t('albums.follow')} value={presets.colour_preset} onChange={(p) => set({colour_preset: p})} />
+          <KeepToneSelect follow={t('albums.follow')} value={presets.keep_tone} onChange={(v) => set({keep_tone: v})} />
           <TriSelect label={t('albums.autoSplit')} value={presets.auto_split} onChange={(v) => set({auto_split: v})} />
         </div>
         <h3>{t('albums.bulk')}</h3>

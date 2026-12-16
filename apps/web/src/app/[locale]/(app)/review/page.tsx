@@ -4,7 +4,7 @@ import {useSearchParams} from 'next/navigation';
 import {useTranslations} from 'next-intl';
 import {Suspense, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AlbumMove} from '@/components/album-move';
-import {Compare} from '@/components/compare';
+import {Compare, type Look} from '@/components/compare';
 import {DustEditor} from '@/components/dust-editor';
 import {type BeforeLeaveHandler, EditorContext, EditorTabs, isTabId, type TabId} from '@/components/editor-tabs';
 import {useFaceEditor} from '@/components/face-editor';
@@ -18,6 +18,7 @@ import {lutKey, sameColour} from '@/lib/colour';
 import {errorCode, errorKey} from '@/lib/errors';
 import {isInsideMap, isTypingTarget, shouldIgnoreArrowNav} from '@/lib/keyboard';
 import type {PhotoMeta} from '@/lib/meta';
+import {LOOK_REST_MS, previousLook, type Rested, rest} from '@/lib/looks';
 import {isBatchSelection, nextPhotoAfterReady} from '@/lib/selection';
 
 type Photo = PhotoMeta & {
@@ -37,6 +38,19 @@ type Photo = PhotoMeta & {
 const POLL_MS = 10 * 60_000; // a render on a Pi takes seconds to a minute; a long queue more
 const RENDER_SPINNER_DELAY_MS = 300;
 const TAB_STORAGE_KEY = 'immascan:review:tab';
+const ORIGINAL: Look = {lut: null, strength: 0};
+
+/** The colour table of these settings for this photo: full strength, no CLAHE (the browser blends
+ * the strength, the render adds local contrast). Shared by the live preview and "Show what changed". */
+const lutQuery = (photoId: string | undefined, colour: Colour | null | undefined) => ({
+  queryKey: ['lut', photoId, colour?.enabled ? lutKey(colour) : null],
+  queryFn: async () => {
+    const {bytes, headers} = await apiBytes(`/photos/${photoId}/colour/lut`, 'POST', {...colour!, strength: 100, clahe: false});
+    return {n: Number(headers.get('X-Lut-Size')), table: bytes};
+  },
+  staleTime: Infinity,
+  gcTime: 60_000,
+});
 const MULTI_DISABLED_TABS: TabId[] = ['colour', 'dust', 'faces', 'crop'];
 
 function readSavedTab(): TabId {
@@ -151,18 +165,35 @@ function Review() {
   }, [wanted]);
   const lutFor = lutColour && photo && lutColour.id === photo.id && liveColour?.enabled ? lutColour.colour : null;
   const lut = useQuery({
-    queryKey: ['lut', photo?.id, lutFor ? lutKey(lutFor) : null],
-    queryFn: async () => {
-      // full strength, no CLAHE: the browser blends the strength, the render adds local contrast
-      const {bytes, headers} = await apiBytes(`/photos/${photo!.id}/colour/lut`, 'POST', {...lutFor!, strength: 100, clahe: false});
-      return {n: Number(headers.get('X-Lut-Size')), table: bytes};
-    },
+    ...lutQuery(photo?.id, lutFor),
     enabled: !!lutFor?.enabled,
-    staleTime: Infinity,
-    gcTime: 60_000,
     // the last table of this photo stays up while the next one loads (latest wins)
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === photo?.id ? prev : undefined),
   });
+
+  // "Show what changed": the look shown before the latest change against the one shown now, both
+  // drawn from the original through their tables; the original when no earlier look rested.
+  // shortcut: compares colour tables and strength only, so a change of local contrast (CLAHE, added by the render) alone shows no difference; compare render previews if that matters
+  const [diffOn, setDiffOn] = useState(false);
+  const shown = photo ? (liveColour ?? photo.colour) : null;
+  const shownKey = photo && shown ? `${photo.id}:${shown.enabled ? `${lutKey(shown)}:${shown.strength}` : 'off'}` : null;
+  const shownRef = useRef(shown);
+  useEffect(() => {
+    shownRef.current = shown;
+  });
+  const [rested, setRested] = useState<Rested<Colour>>([]);
+  useEffect(() => {
+    if (!shownKey) return;
+    const timer = setTimeout(() => setRested((r) => (shownRef.current ? rest(r, shownKey, shownRef.current) : r)), LOOK_REST_MS);
+    return () => clearTimeout(timer);
+  }, [shownKey]);
+  const previous = photo && shownKey ? previousLook(rested, photo.id, shownKey) : null;
+  const fromLut = useQuery({...lutQuery(photo?.id, previous), enabled: diffOn && !!previous?.enabled});
+  // the live look reuses the preview's (debounced) table, one fetch per rest; until that table is
+  // the one for these settings (debounce, placeholder) the look is still loading, not "no change"
+  const toLut = useQuery({...lutQuery(photo?.id, photo?.colour), enabled: diffOn && !liveColour && !!photo?.colour.enabled});
+  const liveTable = liveColour && lutFor && lutKey(lutFor) === lutKey(liveColour) && !lut.isPlaceholderData ? lut.data : undefined;
+  const look = (c: Colour | null, q: {data?: Look['lut']}): Look | null => (!c?.enabled ? ORIGINAL : q.data ? {lut: q.data, strength: c.strength / 100} : null);
 
   const faces = useFaceEditor(photo?.id ?? null, !batchMode && effectiveTab === 'faces' && !editing, photo?.rotation ?? 0);
 
@@ -272,6 +303,8 @@ function Review() {
     try {
       const saved = await api<Photo>(`/photos/${photo.id}`, 'PATCH', body);
       qc.setQueryData<{items: Photo[]}>(['photos', view], (d) => d && {items: d.items.map((p) => (p.id === saved.id ? saved : p))});
+      // the server may resolve keep_tone: follow it, or the preview stays drawn over the finished render
+      if (body.colour) setLive((l) => (l && l.colour === body.colour ? {id: saved.id, colour: saved.colour} : l));
     } catch (err) {
       setError(errorCode(err));
       if (body.colour) setLive(null); // not saved: the preview would show settings that are not
@@ -491,6 +524,14 @@ function Review() {
                     after={`${src('preview')}&v=${photo.updated_at}`}
                     loupe={`/api/photos/${photo.id}/image?variant=render&v=${photo.updated_at}-${photo.rendered}`}
                     overlay={photoOverlay}
+                    diff={{
+                      on: diffOn,
+                      toggle: () => setDiffOn((on) => !on),
+                      base: `${src('original')}&v=${photo.updated_at}`, // a crop edit changes the original
+                      from: previous ? look(previous, fromLut) : ORIGINAL,
+                      to: liveColour ? look(liveColour, {data: liveTable}) : look(photo.colour, toLut),
+                      fromOriginal: !previous,
+                    }}
                     live={
                       liveColour && (!liveColour.enabled || lut.data)
                         ? {base: src('original'), lut: liveColour.enabled ? (lut.data ?? null) : null, strength: liveColour.enabled ? liveColour.strength / 100 : 0}

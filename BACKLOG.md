@@ -43,5 +43,8 @@
 - Other scanner brands: test matrix and brand notes.
 - Reverse-proxy / internet exposure example with TLS (then revisit unauthenticated first-run setup).
 - Import photos scanned elsewhere or photographed with a phone and run them through the same workflow (split/crop, deskew, orientation, restoration, metadata, faces, export). Phone shots need perspective (keystone) correction of the print's four corners, glare/reflection handling and EXIF-orientation/HEIC input; flat scans from other scanners already import as files today - check what is missing (multi-page TIFF/PDF, very large files, keeping original EXIF dates as a date hint).
+- Review compare control: the user picks between the mock-ups (hold to preview / full-image preset switcher / both as one control; snapshot A/B as the fallback) — https://claude.ai/artifact/43WcJp4yJccV31draKAK9k (private) — then build it.
+- Show what changed: local contrast (CLAHE) alone is not detected (browser preview has no CLAHE); a failed image load shows no message.
 
 ## Debate
+- Settings: every setting shows its explanation in a tooltip next to it (user 2026-12-16); conflicts with the m17 ruling 'hint line under the label, no tooltips' — decide at triage.

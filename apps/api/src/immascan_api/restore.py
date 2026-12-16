@@ -22,7 +22,7 @@ from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Engine, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 from starlette.exceptions import HTTPException
 
 from immascan_api import embeddings, imaging, jobs
@@ -67,6 +67,9 @@ class AdvancedIn(BaseModel):
 
 Preset = Literal["faded", "bw", "sepia", "cast", "dark"]
 DefaultPreset = Preset | Literal["auto"]  # "auto": picked per photo (`pick_preset`)
+KeepTone = Literal[
+    "preset", "always", "never"
+]  # the default for `ColourIn.keep_tone` of new photos
 
 
 class ColourIn(BaseModel):
@@ -669,15 +672,22 @@ def colour_lut(colour: ColourIn, params: dict[str, Any], n: int = LUT_SIZE) -> N
     return np.asarray(img.numpy(), np.uint8).reshape(n, n, n, 3)
 
 
-def auto_colour(rgb: NDArray[np.float32]) -> dict[str, Any]:
+def tone_value(tone: KeepTone) -> bool | None:
+    """`ColourIn.keep_tone` a default of `tone` stores: "preset" leaves it to the preset."""
+    return {"always": True, "never": False}.get(tone)
+
+
+def auto_colour(rgb: NDArray[np.float32], tone: KeepTone = "preset") -> dict[str, Any]:
     """The colour settings automatic correction gives a print: the picked preset, applied
-    (a toned print keeps its tone), or off when nothing needs correcting; with the pick, so
-    the UI can say why. The user can switch preset or turn it off."""
+    (a toned print keeps its tone, unless the default `tone` says always or never), or off when
+    nothing needs correcting; with the pick, so the UI can say why. The user can switch preset
+    or turn it off."""
     pick = pick_preset(rgb)
+    keep = tone_value(tone)
     return ColourOut(
         enabled=pick.preset is not None,
         preset=pick.preset or "faded",
-        keep_tone=True if pick.keep_tone else None,
+        keep_tone=(True if pick.keep_tone else None) if keep is None else keep,
         pick=pick,
     ).model_dump()
 
@@ -702,14 +712,35 @@ def default_preset(db: Session, scan: Scan) -> DefaultPreset:
     return row.value if row else "auto"
 
 
+def default_tone(db: Session, album_id: str | None) -> KeepTone:
+    """Whether new photos keep their print's tone: the album's choice, else the setting
+    `keep_tone`; "preset" (the default) leaves it to the preset and the automatic pick."""
+    album = db.get(Album, album_id) if album_id else None
+    chosen: KeepTone | None = (album.presets or {}).get("keep_tone") if album else None
+    if chosen:
+        return chosen
+    row = db.get(Setting, "keep_tone")
+    return row.value if row else "preset"
+
+
+def with_tone[C: ColourIn](db: Session, photo: Photo, colour: C) -> C:
+    """`colour` with an unset keep_tone filled from the default (album, then setting), so a
+    preset switch in Review keeps the choice; an explicit true or false stays."""
+    if colour.keep_tone is not None:
+        return colour
+    return colour.model_copy(update={"keep_tone": tone_value(default_tone(db, photo.album_id))})
+
+
 def default_colour(db: Session, scan: Scan) -> dict[str, Any] | None:
     """Colour settings of a new photo, or None to let the first render pick a preset
     (`auto_colour`). Automatic correction on: a fixed default preset is applied as it is;
     off: nothing is applied, the photo only starts from that preset if the user turns it on."""
     preset = default_preset(db, scan)
+    keep = tone_value(default_tone(db, scan.album_id))
     if auto_colour_on(db, scan):
-        return None if preset == "auto" else ColourOut(preset=preset).model_dump()
-    return ColourOut(enabled=False, preset="faded" if preset == "auto" else preset).model_dump()
+        return None if preset == "auto" else ColourOut(preset=preset, keep_tone=keep).model_dump()
+    off = ColourOut(enabled=False, preset="faded" if preset == "auto" else preset, keep_tone=keep)
+    return off.model_dump()
 
 
 def default_dust(db: Session) -> dict[str, Any] | None:
@@ -727,7 +758,8 @@ def process(data: Path, photo: Photo) -> pyvips.Image:
     if photo.colour:
         colour = ColourOut.model_validate(photo.colour)
     else:  # not decided yet (first render pending): the same rule the render job applies
-        colour = ColourOut.model_validate(auto_colour(stats_copy(data, photo)))
+        tone = default_tone(db, photo.album_id) if (db := object_session(photo)) else "preset"
+        colour = ColourOut.model_validate(auto_colour(stats_copy(data, photo), tone))
     params = stats(data, photo, colour) if colour.enabled and colour.strength else {}
     img = global_colour(x, colour, params)
     dust = DustOut.model_validate(photo.dust or {})
@@ -897,7 +929,7 @@ def photo_render(payload: dict[str, Any]) -> None:
             if (photo := s.get(Photo, payload["photo_id"])) is None:
                 return  # deleted (or re-split away) meanwhile
             if photo.colour is None:  # first render: decide the default once, the UI shows it
-                default = auto_colour(stats_copy(data, photo))
+                default = auto_colour(stats_copy(data, photo), default_tone(s, photo.album_id))
                 # unless the user set colour meanwhile: the condition keeps their choice
                 s.execute(
                     update(Photo)
@@ -1005,12 +1037,17 @@ class AutoColourIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool
     preset: DefaultPreset = "auto"  # the default preset (an album's comes first)
+    keep_tone: KeepTone | None = None  # whether new photos keep their print's tone; None: as stored
 
 
 @settings_router.get("/auto_colour")
 def get_auto_colour(db: Db) -> AutoColourIn:
     row, preset = db.get(Setting, "auto_colour"), db.get(Setting, "colour_preset")
-    return AutoColourIn(enabled=bool(row and row.value), preset=preset.value if preset else "auto")
+    return AutoColourIn(
+        enabled=bool(row and row.value),
+        preset=preset.value if preset else "auto",
+        keep_tone=default_tone(db, None),
+    )
 
 
 @settings_router.put("/auto_colour")
@@ -1019,8 +1056,10 @@ def put_auto_colour(body: AutoColourIn, db: Db) -> AutoColourIn:
     change (a scan can override the switch, an album the preset)."""
     db.merge(Setting(key="auto_colour", value=body.enabled))
     db.merge(Setting(key="colour_preset", value=body.preset))
+    if body.keep_tone is not None:  # an older client leaves it out: the stored one stays
+        db.merge(Setting(key="keep_tone", value=body.keep_tone))
     db.commit()
-    return body
+    return body.model_copy(update={"keep_tone": default_tone(db, None)})
 
 
 class AutoDustIn(BaseModel):
@@ -1121,7 +1160,7 @@ def colour_auto(
     defaults), computed from its master with no overrides."""
     if (photo := db.get(Photo, photo_id)) is None or not photo.master_path:
         raise HTTPException(404, "photo_not_found")
-    colour = ColourIn(preset=preset, keep_tone=keep_tone)
+    colour = with_tone(db, photo, ColourIn(preset=preset, keep_tone=keep_tone))
     return describe_auto(stats(Settings.from_env().data, photo, colour), colour)
 
 
@@ -1132,6 +1171,7 @@ def colour_lut_of(photo_id: str, body: ColourOut, db: Db) -> Response:
     while a slider moves. Changes nothing (POST because the settings are a body)."""
     if (photo := db.get(Photo, photo_id)) is None or not photo.master_path:
         raise HTTPException(404, "photo_not_found")
+    body = with_tone(db, photo, body)
     params = stats(Settings.from_env().data, photo, body) if body.enabled else {}
     n = lut_size(params)
     table = colour_lut(body, params, n)

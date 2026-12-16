@@ -1,7 +1,7 @@
 'use client';
 import {useTranslations} from 'next-intl';
 import {useId} from 'react';
-import {type DefaultPreset, PRESETS} from '@/lib/colour';
+import {type DefaultPreset, KEEP_TONES, type KeepTone, PRESETS} from '@/lib/colour';
 import type {ColourChoice} from '@/lib/scan';
 
 /** Automatic colour correction for one scan, import or scanner preset: follow the setting, on or off. */
@@ -59,6 +59,49 @@ export function DefaultPresetSelect({
         {PRESETS.map((p) => (
           <option key={p} value={p}>
             {t(`preset_${p}`)}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+/** Whether new photos keep their print's tone; with `follow`, also "not set" (an album, value null). */
+export function KeepToneSelect({
+  value,
+  onChange,
+  follow,
+  disabled,
+  hint,
+}: {
+  value: KeepTone | null;
+  onChange: (v: KeepTone | null) => void;
+  follow?: string;
+  disabled?: boolean;
+  hint?: string;
+}) {
+  const t = useTranslations('toneDefault');
+  const id = useId();
+  const hintId = `${id}-hint`;
+  return (
+    <div className="field">
+      <label htmlFor={id}>{t('label')}</label>
+      {hint && (
+        <small className="hint" id={hintId}>
+          {hint}
+        </small>
+      )}
+      <select
+        id={id}
+        value={value ?? ''}
+        disabled={disabled}
+        aria-describedby={hint ? hintId : undefined}
+        onChange={(e) => onChange((e.target.value || null) as KeepTone | null)}
+      >
+        {follow && <option value="">{follow}</option>}
+        {KEEP_TONES.map((k) => (
+          <option key={k} value={k}>
+            {t(k)}
           </option>
         ))}
       </select>

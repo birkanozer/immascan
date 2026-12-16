@@ -307,6 +307,15 @@
     "loupeLabel": "Loupe: the processed photo at full resolution",
     "loupePending": "The loupe shows the photo once it is processed."
   },
+  "diffMap": {
+    "toggle": "Show what changed",
+    "keys": "D shows or hides what changed: circles mark where the photo changed clearly between the look before your last change and now (the original when nothing was changed yet). Tiny shifts below what the eye sees are ignored.",
+    "pairOriginal": "Original → now",
+    "pairPrevious": "Before the last change → now",
+    "working": "Comparing…",
+    "none": "No visible difference",
+    "found": "{count, plural, one {# change marked} other {# changes marked}}"
+  },
   "errors": {
     "invalid_auto_tag_bar": "The confidence bar must be between the lowest match the face model makes and 100 %.",
     "photo_processing": "This photo is still being processed. Try again in a moment.",
@@ -375,6 +384,7 @@
     "job_failed": "Processing failed. See Jobs for details.",
     "scan_busy": "This scan is being processed. Try again when it is done.",
     "invalid_date": "This date is not valid.",
+    "invalid_birth_date": "This birth date is not valid. A month needs a year, a day needs a month, and the day must exist in that month.",
     "place_not_found": "That place no longer exists.",
     "pack_not_found": "That place pack does not exist.",
     "pack_busy": "That pack is already downloading.",
@@ -685,7 +695,6 @@
     "unnamedOption": "Unnamed",
     "confirm": "Confirm name",
     "newPerson": "New person",
-    "birthYear": "Birth year (optional)",
     "createAssign": "Create and assign",
     "stage": "Life stage",
     "delete": "Delete face",
@@ -702,7 +711,6 @@
     "empty": "No people yet. Name a face in Review, or add someone here.",
     "add": "Add person",
     "name": "Name",
-    "birthYear": "Birth year",
     "note": "Note",
     "save": "Save",
     "back": "All people",
@@ -719,7 +727,7 @@
   },
   "faceData": {
     "title": "Face data",
-    "text": "Delete every face sample, crop and recognition vector. People (names and birth years) stay; boxes on photos disappear until faces are found again.",
+    "text": "Delete every face sample, crop and recognition vector. People (names and birth dates) stay; boxes on photos disappear until faces are found again.",
     "delete": "Delete all face data",
     "confirm": "Delete all face samples, crops and recognition data? This cannot be undone.",
     "done": "Face data deleted."
@@ -778,6 +786,13 @@
     "label": "Restore photos automatically",
     "help": "Off by default, so your photos stay as scanned. When on, each newly cut photo gets the restoration preset that suits it (faded colour, strong colour cast, black and white, sepia, dark), applied at once; Review says which one and why, and the before/after view compares it with the original. You can switch the preset or turn it off per photo. The Scan page can override this for one scan or import. Photos cut earlier keep their settings."
   },
+  "toneDefault": {
+    "label": "Keep print tone",
+    "hint": "Whether new photos keep the colour of a toned print (sepia, blue-black). \"Per preset\" leaves it to the preset and to automatic restoration; \"Always\" keeps the tone with any preset; \"Never\" always neutralises it. An album can set its own; photos cut earlier keep their settings.",
+    "preset": "Per preset",
+    "always": "Always",
+    "never": "Never"
+  },
   "autoDust": {
     "title": "Dust and scratches",
     "label": "Remove dust automatically",
@@ -785,7 +800,7 @@
   },
   "stageSettings": {
     "title": "Life stages",
-    "text": "Faces are suggested as childhood below the first age, youth below the second and adulthood from there, using the person's birth year and the photo's date. You can always change a stage by hand.",
+    "text": "Faces are suggested as childhood below the first age, youth below the second and adulthood from there, using the person's birth date and the photo's date. You can always change a stage by hand.",
     "youth": "Youth starts at age",
     "adult": "Adulthood starts at age",
     "save": "Save",
@@ -844,5 +859,16 @@
     "help": "Default {default} % (the \"likely\" suggestions). Lowest: {min} %.",
     "save": "Save",
     "saved": "Saved."
+  },
+  "birthDate": {
+    "label": "Birth date",
+    "precision": "Birth date precision",
+    "year": "Year only",
+    "month": "Month and year",
+    "day": "Full date",
+    "yearField": "Year",
+    "monthField": "Month",
+    "dayField": "Day",
+    "help": "Month and day are optional. With a month, a life stage counts whether the birthday had passed in a photo dated to the month; otherwise only the years count."
   }
 }

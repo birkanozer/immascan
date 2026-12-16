@@ -9,6 +9,7 @@ export const knownErrors = [
   'not_authenticated',
   'network',
   'invalid_date',
+  'invalid_birth_date',
   'place_not_found',
   'photo_not_found',
   'render_pending',

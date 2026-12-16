@@ -254,6 +254,8 @@ class Person(Base):
     name: Mapped[str] = mapped_column(String)  # not unique: relatives can share a name
     note: Mapped[str | None] = mapped_column(Text, default=None)
     birth_year: Mapped[int | None] = mapped_column(Integer, default=None)
+    birth_month: Mapped[int | None] = mapped_column(Integer, default=None)  # needs the year
+    birth_day: Mapped[int | None] = mapped_column(Integer, default=None)  # needs the month
     created_at: Mapped[str] = mapped_column(String, default=now)
 
 

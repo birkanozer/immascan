@@ -1,25 +1,29 @@
 'use client';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
-import {useTranslations} from 'next-intl';
+import {useLocale, useTranslations} from 'next-intl';
 import {useState} from 'react';
 import {Link} from '@/i18n/navigation';
 import {api} from '@/lib/api';
+import {birthBody, emptyBirth, formatBirth} from '@/lib/birth-date';
 import {errorCode, errorKey} from '@/lib/errors';
 import {type Person, stages} from '@/lib/faces';
+import {BirthDateFields} from './birth-date-fields';
 
 export function PeopleList() {
   const t = useTranslations('people');
   const tf = useTranslations('faces');
+  const tb = useTranslations('birthDate');
+  const locale = useLocale();
   const te = useTranslations();
   const qc = useQueryClient();
   const people = useQuery({queryKey: ['people'], queryFn: () => api<Person[]>('/people')});
   const [name, setName] = useState('');
-  const [year, setYear] = useState('');
+  const [birth, setBirth] = useState(emptyBirth);
   const add = useMutation({
-    mutationFn: () => api('/people', 'POST', {name, birth_year: year ? Number(year) : null}),
+    mutationFn: () => api('/people', 'POST', {name, ...birthBody(birth)}),
     onSuccess: () => {
       setName('');
-      setYear('');
+      setBirth(emptyBirth);
       return qc.invalidateQueries({queryKey: ['people']});
     },
   });
@@ -38,10 +42,7 @@ export function PeopleList() {
           {t('name')}
           <input value={name} onChange={(e) => setName(e.target.value)} required maxLength={200} />
         </label>
-        <label>
-          {t('birthYear')}
-          <input type="number" min={1800} max={2200} value={year} onChange={(e) => setYear(e.target.value)} />
-        </label>
+        <BirthDateFields value={birth} onChange={setBirth} />
         <button type="submit" className="btn primary" disabled={add.isPending}>
           {t('add')}
         </button>
@@ -54,7 +55,7 @@ export function PeopleList() {
             <thead>
               <tr>
                 <th>{t('name')}</th>
-                <th>{t('birthYear')}</th>
+                <th>{tb('label')}</th>
                 {stages.map((s) => (
                   <th key={s}>{tf(`stages.${s}`)}</th>
                 ))}
@@ -66,7 +67,7 @@ export function PeopleList() {
                   <td>
                     <Link href={{pathname: '/people', query: {person: p.id}}}>{p.name}</Link>
                   </td>
-                  <td>{p.birth_year ?? ''}</td>
+                  <td>{formatBirth(p, locale)}</td>
                   {stages.map((s) => (
                     <td key={s}>{p.samples[s]}</td>
                   ))}

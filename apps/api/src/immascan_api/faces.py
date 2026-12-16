@@ -311,15 +311,25 @@ def threshold(db: Session, model_id: str) -> float:
     return SFACE_THRESHOLD if model_id == SFACE_ID else DEFAULT_THRESHOLD
 
 
-def stage_for(
-    birth_year: int | None, photo_year: int | None, thresholds: tuple[int, int] = STAGE_THRESHOLDS
-) -> str:
-    """Life stage from age in the photo's year: under 13 childhood, 13-25 youth, 26 up adulthood
-    (thresholds are the settings `stage_thresholds`). `unknown` when either year is missing."""
-    if birth_year is None or photo_year is None:
+Ymd = tuple[int | None, int | None, int | None]  # year, month, day: the finer parts may be missing
+
+
+def stage_for(birth: Ymd, photo: Ymd, thresholds: tuple[int, int] = STAGE_THRESHOLDS) -> str:
+    """Life stage from age in the photo: under 13 childhood, 13-25 youth, 26 up adulthood
+    (thresholds are the settings `stage_thresholds`). The age is the difference of the years;
+    when both dates have a month, one less if the birthday had not come yet (compared by day only
+    when both have one). `unknown` when either year is missing."""
+    (by, bm, bd), (py, pm, pd) = birth, photo
+    if by is None or py is None:
         return "unknown"
-    age = photo_year - birth_year
+    age = py - by
+    if bm and pm:
+        age -= (pm, pd if pd and bd else 0) < (bm, bd if pd and bd else 0)
     return "childhood" if age < thresholds[0] else "youth" if age < thresholds[1] else "adulthood"
+
+
+def birth_of(person: Person) -> Ymd:
+    return person.birth_year, person.birth_month, person.birth_day
 
 
 def stage_thresholds(db: Session) -> tuple[int, int]:
@@ -331,9 +341,15 @@ def stage_thresholds(db: Session) -> tuple[int, int]:
         return STAGE_THRESHOLDS
 
 
-def photo_year(photo: Photo) -> int | None:
-    year = (photo.date_from or "")[:4]
-    return int(year) if year.isdigit() else None
+def photo_date(photo: Photo) -> Ymd:
+    """The photo's date at the precision it was given: a month only for kinds `month` and
+    `exact`, a day only for `exact` (a season or a year range has no month to count from)."""
+    f = photo.date_from or ""
+    if not f[:4].isdigit():
+        return None, None, None
+    month = int(f[5:7]) if photo.date_kind in ("month", "exact") and f[5:7].isdigit() else None
+    day = int(f[8:10]) if month and photo.date_kind == "exact" and f[8:10].isdigit() else None
+    return int(f[:4]), month, day
 
 
 def embed(db: Session, model_id: str, crop: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
@@ -809,7 +825,7 @@ def patch_face(face_id: str, body: FacePatch, db: Db) -> FaceOut:
             enqueue_tag_person(db, person.id)  # a new sample: look for them on other photos
             if body.stage is None and changed:  # a new name means a new age; the user may edit
                 photo = _photo(db, face.photo_id)
-                sample.stage = stage_for(person.birth_year, photo_year(photo), stage_thresholds(db))
+                sample.stage = stage_for(birth_of(person), photo_date(photo), stage_thresholds(db))
     if body.stage is not None:
         sample.stage = body.stage
     if body.confirmed is not None:

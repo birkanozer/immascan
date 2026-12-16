@@ -799,6 +799,30 @@ def test_a_mask_is_approved_only_once_it_exists(app_client: TestClient, data_dir
     assert res.status_code == 409 and res.json()["detail"] == "dustmask_not_found"
 
 
+def test_auto_dust_before_its_mask_can_be_changed_or_turned_off(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    photo = split_page(app_client, data_dir)[0]
+    idle(app_client)
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    url = f"/api/photos/{photo.id}"
+
+    def auto_dust_without_mask() -> None:
+        with Session(engine) as s, s.begin():
+            s.get_one(Photo, photo.id).dust = {"enabled": True, "approved": True, "method": "auto"}
+
+    auto_dust_without_mask()
+    res = app_client.patch(url, json={"dust": {"enabled": False, "approved": True}})
+    assert res.status_code == 200 and not res.json()["dust"]["enabled"]
+    auto_dust_without_mask()
+    res = app_client.patch(url, json={"dust": {"approved": True, "method": "telea"}})
+    assert res.status_code == 200 and res.json()["dust"]["method"] == "telea"
+    with Session(engine) as s, s.begin():
+        s.get_one(Photo, photo.id).dust = {"enabled": True, "approved": False}
+    res = app_client.patch(url, json={"dust": {"approved": True}})  # a fresh approval needs a mask
+    assert res.status_code == 409
+
+
 def faded_scan(
     client: TestClient, data: Path, auto_colour: bool | None, album_id: str | None = None
 ) -> list[Photo]:
@@ -817,7 +841,7 @@ def faded_scan(
 
 
 def test_automatic_colour_is_off_by_default(app_client: TestClient, data_dir: Path) -> None:
-    off = {"enabled": False, "preset": "auto"}
+    off = {"enabled": False, "preset": "auto", "keep_tone": "preset"}
     assert app_client.get("/api/settings/auto_colour").json() == off
     [photo] = faded_scan(app_client, data_dir, None)
     assert photo.colour == restore.ColourOut(enabled=False).model_dump()  # faded, left alone
@@ -839,6 +863,69 @@ def test_scan_choice_beats_the_setting(
 def test_setting_is_validated(app_client: TestClient) -> None:
     assert app_client.put("/api/settings/auto_colour", json={"enabled": "x"}).status_code == 422
     assert app_client.put("/api/settings/auto_colour", json={"on": True}).status_code == 422
+
+
+def test_keep_tone_setting_is_validated_and_stored(app_client: TestClient) -> None:
+    assert app_client.get("/api/settings/auto_colour").json()["keep_tone"] == "preset"
+    body = {"enabled": False, "preset": "auto", "keep_tone": "always"}
+    assert app_client.put("/api/settings/auto_colour", json=body).json() == body
+    assert app_client.get("/api/settings/auto_colour").json() == body
+    assert (
+        app_client.put("/api/settings/auto_colour", json={**body, "keep_tone": "x"}).status_code
+        == 422
+    )
+    # an older client sends no keep_tone: the stored one stays, and the answer shows it
+    old = app_client.put("/api/settings/auto_colour", json={"enabled": True, "preset": "bw"})
+    assert old.json() == {"enabled": True, "preset": "bw", "keep_tone": "always"}
+    assert app_client.get("/api/settings/auto_colour").json()["keep_tone"] == "always"
+
+
+@pytest.mark.parametrize(("tone", "kept"), [("preset", True), ("always", True), ("never", False)])
+def test_tone_default_on_the_automatic_pick(tone: str, kept: bool) -> None:
+    got = restore.auto_colour(unfaded("sepia"), tone)  # type: ignore[arg-type]
+    assert got["preset"] == "sepia" and got["keep_tone"] is kept
+    assert got["pick"]["keep_tone"] is True  # the measurement itself is not changed
+    assert restore.auto_colour(unfaded("good"), "always")["keep_tone"] is True
+    assert restore.auto_colour(unfaded("good"), "preset")["keep_tone"] is None
+
+
+@pytest.mark.parametrize(
+    ("auto_on", "preset"),
+    [(False, "auto"), (True, "bw"), (True, "auto")],
+    ids=["off", "fixed", "pick"],
+)
+@pytest.mark.parametrize(
+    ("setting", "album", "expect"),
+    [
+        (None, None, None),
+        ("always", None, True),
+        ("never", None, False),
+        ("always", "never", False),
+        ("never", "always", True),
+        ("never", "preset", None),  # the album's "preset" is a choice too: it beats the global
+        (None, "always", True),
+    ],
+)
+def test_keep_tone_default_reaches_every_new_photo(
+    app_client: TestClient,
+    data_dir: Path,
+    auto_on: bool,
+    preset: str,
+    setting: str | None,
+    album: str | None,
+    expect: bool | None,
+) -> None:
+    put = {"enabled": auto_on, "preset": preset, "keep_tone": setting or "preset"}
+    assert app_client.put("/api/settings/auto_colour", json=put).status_code == 200
+    album_id = None
+    if album:
+        r = app_client.post("/api/albums", json={"name": "A", "presets": {"keep_tone": album}})
+        album_id = r.json()["id"]
+    [photo] = faded_scan(app_client, data_dir, None, album_id)
+    assert photo.colour is not None and photo.colour["keep_tone"] is expect
+    # stored once: a later settings change leaves the photo alone
+    app_client.put("/api/settings/auto_colour", json={**put, "keep_tone": "never"})
+    assert row(app_client, photo.id).colour["keep_tone"] is expect  # type: ignore[index]
 
 
 @pytest.mark.parametrize("on", [False, True])
@@ -1036,6 +1123,37 @@ def test_preview_table_matches_the_render(
     kept = c.keep_tone or (c.preset == "sepia" and c.keep_tone is None)
     mean, p99, worst = (0.6, 4, 34) if kept else (0.5, 2, 4)
     assert diff.mean() < mean and np.percentile(diff, 99) <= p99 and diff.max() <= worst
+
+
+@pytest.mark.parametrize(("setting", "sent", "saved"), [
+    ("always", None, True), ("always", False, False), ("never", None, False),
+    ("never", True, True), ("preset", None, None),
+])  # fmt: skip
+def test_preset_switch_keeps_the_tone_default(
+    app_client: TestClient, data_dir: Path, setting: str, sent: bool | None, saved: bool | None
+) -> None:
+    photo = split_page(app_client, data_dir)[0]
+    idle(app_client)
+    put = {"enabled": False, "preset": "auto", "keep_tone": setting}
+    assert app_client.put("/api/settings/auto_colour", json=put).status_code == 200
+    colour = {"enabled": True, "preset": "bw", "keep_tone": sent}  # a switch sends null
+    url = f"/api/photos/{photo.id}"
+    got = app_client.patch(url, json={"colour": colour}).json()["colour"]
+    assert got["keep_tone"] is saved
+    # the previews resolve it the same way
+    auto = app_client.get(
+        f"{url}/colour/auto",
+        params={"preset": "bw"} | ({} if sent is None else {"keep_tone": sent}),
+    )
+    assert (auto.json()["balance"] == 0) is bool(saved)
+    lut = restore.colour_lut(
+        restore.ColourIn(**{**colour, "keep_tone": saved}),
+        restore.stats(
+            data_dir, row(app_client, photo.id), restore.ColourIn(**{**colour, "keep_tone": saved})
+        ),
+    )
+    res = app_client.post(f"{url}/colour/lut", json=colour)
+    assert np.frombuffer(res.content, np.uint8).tobytes() == lut.tobytes()
 
 
 def test_preview_table_endpoint(app_client: TestClient, data_dir: Path) -> None:

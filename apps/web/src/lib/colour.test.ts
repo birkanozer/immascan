@@ -36,6 +36,7 @@ test('the colour table key ignores strength and CLAHE', () => {
   expect(lutKey(a)).toBe(lutKey({...a, strength: 20, clahe: true}));
   expect(lutKey(a)).not.toBe(lutKey({...a, preset: 'dark'}));
   expect(lutKey(a)).not.toBe(lutKey({...a, keep_tone: true}));
+  expect(lutKey({...a, preset: 'bw'})).not.toBe(lutKey({...a, preset: 'bw', keep_tone: false})); // the server resolves null
   expect(lutKey(a)).not.toBe(lutKey({...a, advanced: {...NO_ADVANCED, l_white: 80}}));
   expect(lutKey({...a, enabled: false})).toBe('off');
 });

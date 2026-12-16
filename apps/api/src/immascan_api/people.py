@@ -2,6 +2,7 @@
 05-compliance: deleting a person or a sample removes crops and embeddings with it. Suggestions
 return person ids, never names, and nothing here logs names or vectors."""
 
+import calendar
 import shutil
 from typing import Annotated, Any
 
@@ -25,6 +26,8 @@ TOP = 5
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Year = Annotated[int, Field(ge=1800, le=2200)]
+Month = Annotated[int, Field(ge=1, le=12)]
+Day = Annotated[int, Field(ge=1, le=31)]
 
 
 class SuggestionOut(BaseModel):
@@ -115,6 +118,8 @@ class PersonIn(BaseModel):
     name: Name
     note: Annotated[str, Field(max_length=1000)] | None = None
     birth_year: Year | None = None
+    birth_month: Month | None = None
+    birth_day: Day | None = None
 
 
 class PersonPatch(BaseModel):
@@ -122,6 +127,8 @@ class PersonPatch(BaseModel):
     name: Name | None = None
     note: Annotated[str, Field(max_length=1000)] | None = None
     birth_year: Year | None = None
+    birth_month: Month | None = None
+    birth_day: Day | None = None
 
 
 class PersonOut(BaseModel):
@@ -129,7 +136,17 @@ class PersonOut(BaseModel):
     name: str
     note: str | None
     birth_year: int | None
+    birth_month: int | None
+    birth_day: int | None
     samples: dict[str, int]  # per stage
+
+
+def _check_birth(year: int | None, month: int | None, day: int | None) -> None:
+    """A month needs the year, a day the month, and the date must exist (29 Feb: leap years)."""
+    if (month and not year) or (day and not month):
+        raise HTTPException(422, "invalid_birth_date")
+    if day and year and month and day > calendar.monthrange(year, month)[1]:
+        raise HTTPException(422, "invalid_birth_date")
 
 
 def _person(db: Session, person_id: str) -> Person:
@@ -154,7 +171,8 @@ def _counts(db: Session, person_id: str | None = None) -> dict[str, dict[str, in
 def _out(person: Person, counts: dict[str, dict[str, int]]) -> PersonOut:
     have = counts.get(person.id, {})
     return PersonOut(
-        id=person.id, name=person.name, note=person.note, birth_year=person.birth_year,
+        id=person.id, name=person.name, note=person.note,
+        birth_year=person.birth_year, birth_month=person.birth_month, birth_day=person.birth_day,
         samples={s: have.get(s, 0) for s in ("childhood", "youth", "adulthood", "unknown")},
     )  # fmt: skip
 
@@ -168,6 +186,7 @@ def list_people(db: Db) -> list[PersonOut]:
 
 @router.post("/people", status_code=201)
 def create_person(body: PersonIn, db: Db) -> PersonOut:
+    _check_birth(body.birth_year, body.birth_month, body.birth_day)
     person = Person(**body.model_dump())
     db.add(person)
     db.commit()
@@ -182,14 +201,15 @@ def get_person(person_id: str, db: Db) -> PersonOut:
 @router.patch("/people/{person_id}")
 def patch_person(person_id: str, body: PersonPatch, db: Db) -> PersonOut:
     person = _person(db, person_id)
-    old_year = person.birth_year
+    old_birth = faces.birth_of(person)
     for key in body.model_fields_set:
         value = getattr(body, key)
         if key == "name" and value is None:
             continue  # a name is required
         setattr(person, key, value)
-    if person.birth_year != old_year:
-        # a hand-set stage (not what the old year gives) stays; shortcut: a sample whose photo
+    _check_birth(*faces.birth_of(person))  # the merged date; shortcut: refused, never auto-cleared
+    if faces.birth_of(person) != old_birth:
+        # a hand-set stage (not what the old date gives) stays; shortcut: a sample whose photo
         # was deleted keeps its stage (no year is stored on it), and one whose photo date changed
         # after naming counts as hand-set; upgrade by storing the year the stage was computed from
         thresholds = faces.stage_thresholds(db)
@@ -199,9 +219,9 @@ def patch_person(person_id: str, body: PersonPatch, db: Db) -> PersonOut:
             .where(FaceSample.person_id == person.id)
         )
         for sample, photo in db.execute(stmt):
-            year = faces.photo_year(photo)
-            if sample.stage == faces.stage_for(old_year, year, thresholds):
-                sample.stage = faces.stage_for(person.birth_year, year, thresholds)
+            taken = faces.photo_date(photo)
+            if sample.stage == faces.stage_for(old_birth, taken, thresholds):
+                sample.stage = faces.stage_for(faces.birth_of(person), taken, thresholds)
     db.commit()
     return _out(person, _counts(db, person_id))
 
@@ -231,7 +251,7 @@ def delete_person(person_id: str, db: Db) -> None:
 
 @router.delete("/faces-data", status_code=204)
 def delete_all_face_data(db: Db) -> None:
-    """ "Delete all face data": every sample, embedding and crop. People (names, birth years)
+    """ "Delete all face data": every sample, embedding and crop. People (names, birth dates)
     stay; their face samples are gone."""
     db.execute(delete(FaceSample))  # embeddings and boxes cascade
     db.commit()

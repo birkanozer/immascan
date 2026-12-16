@@ -1,12 +1,14 @@
 'use client';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
-import {useTranslations} from 'next-intl';
+import {useLocale, useTranslations} from 'next-intl';
 import {ConfirmDialog, confirmDialog} from 'primereact/confirmdialog';
 import {useState} from 'react';
 import {Link, useRouter} from '@/i18n/navigation';
 import {api} from '@/lib/api';
+import {birthBody, type BirthForm, birthForm, formatBirth} from '@/lib/birth-date';
 import {errorCode, errorKey} from '@/lib/errors';
 import {type Person, type Stage, stages} from '@/lib/faces';
+import {BirthDateFields} from './birth-date-fields';
 
 type Sample = {id: string; person_id: string | null; stage: Stage; source_photo_id: string | null};
 
@@ -16,6 +18,7 @@ export function PersonView({id}: {id: string}) {
   const te = useTranslations();
   const qc = useQueryClient();
   const router = useRouter();
+  const locale = useLocale();
   const person = useQuery({queryKey: ['people', id], queryFn: () => api<Person>(`/people/${id}`)});
   const samples = useQuery({queryKey: ['samples', id], queryFn: () => api<Sample[]>(`/people/${id}/samples`)});
   const everyone = useQuery({queryKey: ['people'], queryFn: () => api<Person[]>('/people')});
@@ -32,12 +35,12 @@ export function PersonView({id}: {id: string}) {
       router.push('/people');
     },
   });
-  const [draft, setDraft] = useState<{name: string; year: string; note: string} | null>(null);
+  const [draft, setDraft] = useState<({name: string; note: string} & BirthForm) | null>(null);
   const p = person.data;
   const error = person.error ?? samples.error ?? save.error ?? sample.error ?? remove.error;
   if (error && !p) return <p role="alert">{te(errorKey(errorCode(error)))}</p>;
   if (!p) return <p aria-busy="true">{te('app.loading')}</p>;
-  const form = draft ?? {name: p.name, year: p.birth_year?.toString() ?? '', note: p.note ?? ''};
+  const form = draft ?? {name: p.name, ...birthForm(p), note: p.note ?? ''};
 
   return (
     <section>
@@ -50,7 +53,7 @@ export function PersonView({id}: {id: string}) {
         className="row"
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate({name: form.name, birth_year: form.year ? Number(form.year) : null, note: form.note || null});
+          save.mutate({name: form.name, ...birthBody(form), note: form.note || null});
           setDraft(null);
         }}
       >
@@ -58,10 +61,7 @@ export function PersonView({id}: {id: string}) {
           {t('name')}
           <input value={form.name} onChange={(e) => setDraft({...form, name: e.target.value})} required maxLength={200} />
         </label>
-        <label>
-          {t('birthYear')}
-          <input type="number" min={1800} max={2200} value={form.year} onChange={(e) => setDraft({...form, year: e.target.value})} />
-        </label>
+        <BirthDateFields value={form} onChange={(v) => setDraft({...form, ...v})} />
         <label>
           {t('note')}
           <input value={form.note} onChange={(e) => setDraft({...form, note: e.target.value})} maxLength={1000} />
@@ -124,7 +124,7 @@ export function PersonView({id}: {id: string}) {
                         .map((o) => (
                           <option key={o.id} value={o.id}>
                             {o.name}
-                            {o.birth_year ? ` (${o.birth_year})` : ''}
+                            {o.birth_year ? ` (${formatBirth(o, locale)})` : ''}
                           </option>
                         ))}
                     </select>

@@ -44,8 +44,27 @@ def test_rank_takes_each_persons_best_sample_above_the_threshold() -> None:
     ],
 )  # fmt: skip
 def test_stage_from_age(birth: int | None, year: int | None, stage: str) -> None:
-    assert faces.stage_for(birth, year) == stage
-    assert faces.stage_for(1970, 1975, (3, 30)) == "youth"  # editable thresholds
+    assert faces.stage_for((birth, None, None), (year, None, None)) == stage
+    assert faces.stage_for((1970, None, None), (1975, None, None), (3, 30)) == "youth"  # editable
+
+
+@pytest.mark.parametrize(
+    ("birth", "photo", "stage"),
+    [
+        ((1970, 6, 15), (1983, 5, None), "childhood"),  # birthday not come: still twelve
+        ((1970, 6, 15), (1983, 7, None), "youth"),
+        ((1970, 6, 15), (1983, 6, None), "youth"),  # same month, a day is missing: by year
+        ((1970, 6, 15), (1983, 6, 14), "childhood"),  # same month, both days: not yet
+        ((1970, 6, 15), (1983, 6, 15), "youth"),
+        ((1970, 6, None), (1983, 5, 31), "childhood"),  # month precision of the birth date
+        ((1970, 6, 15), (1983, None, None), "youth"),  # photo has no month: by year
+        ((1970, None, None), (1983, 1, 1), "youth"),  # birth has no month: by year
+    ],
+)
+def test_stage_counts_the_birthday_at_month_precision(
+    birth: faces.Ymd, photo: faces.Ymd, stage: str
+) -> None:
+    assert faces.stage_for(birth, photo) == stage
 
 
 def make_person(client: TestClient, **body: object) -> str:
@@ -252,3 +271,60 @@ def test_naming_uses_the_edited_thresholds(app_client: TestClient, data_dir: Pat
         app_client.patch(f"/api/faces/{face['id']}", json={"person_id": pid}).json()["stage"]
         == "youth"
     )
+
+
+def test_birth_date_validation_and_merge(app_client: TestClient) -> None:
+    def post(**body: object) -> int:
+        return app_client.post("/api/people", json={"name": "X", **body}).status_code
+
+    assert post(birth_year=1990, birth_month=2, birth_day=28) == 201
+    assert post(birth_year=1992, birth_month=2, birth_day=29) == 201  # a leap year
+    for bad in (
+        {"birth_month": 5},  # month needs year
+        {"birth_year": 1990, "birth_day": 5},  # day needs month
+        {"birth_year": 1991, "birth_month": 2, "birth_day": 29},  # not a real date
+        {"birth_year": 1990, "birth_month": 4, "birth_day": 31},
+        {"birth_year": 1990, "birth_month": 13},
+        {"birth_year": 1990, "birth_month": 1, "birth_day": 0},
+    ):
+        assert post(**bad) == 422, bad
+    pid = make_person(app_client, birth_year=1992, birth_month=2, birth_day=29)
+    url = f"/api/people/{pid}"
+    got = app_client.patch(
+        url, json={"birth_day": 1}
+    ).json()  # merged with the stored month and year
+    assert (got["birth_year"], got["birth_month"], got["birth_day"]) == (1992, 2, 1)
+    got = app_client.patch(url, json={"birth_day": 29, "birth_year": 1993})
+    assert (got.status_code, got.json()["detail"]) == (422, "invalid_birth_date")  # 1993: no 29 Feb
+    got = app_client.patch(url, json={"birth_year": None})  # the year cleared under a stored month
+    assert (got.status_code, got.json()["detail"]) == (422, "invalid_birth_date")
+    got = app_client.patch(url, json={"birth_year": 1992, "birth_month": None, "birth_day": None})
+    assert got.json()["birth_month"] is None and got.json()["birth_day"] is None
+    got = app_client.get(url).json()
+    assert (got["birth_year"], got["birth_month"], got["birth_day"]) == (1992, None, None)
+
+
+def test_birth_month_change_recomputes_computed_stages_only(app_client: TestClient) -> None:
+    [photo_id] = add_photos(app_client)
+    with Session(engine_of(app_client)) as s, s.begin():
+        p = s.get_one(Photo, photo_id)
+        p.date_kind, p.date_from, p.date_to = "month", "1983-06-01", "1983-06-30"
+    pid = make_person(app_client, birth_year=1970, birth_month=7)  # twelve in June 1983
+    with Session(engine_of(app_client)) as s, s.begin():
+        s.add_all(
+            [
+                FaceSample(
+                    person_id=pid, crop_path="a", stage="childhood", source_photo_id=photo_id
+                ),
+                FaceSample(
+                    person_id=pid, crop_path="b", stage="adulthood", source_photo_id=photo_id
+                ),
+            ]
+        )
+    url = f"/api/people/{pid}"
+    same = {"childhood": 1, "youth": 0, "adulthood": 1, "unknown": 0}
+    assert app_client.patch(url, json={"birth_month": 7}).json()["samples"] == same
+    got = app_client.patch(url, json={"birth_month": 6}).json()  # month change only: thirteen now
+    assert got["samples"] == {"childhood": 0, "youth": 1, "adulthood": 1, "unknown": 0}
+    got = app_client.patch(url, json={"birth_month": 7}).json()  # and back; the hand-set one stays
+    assert got["samples"] == {"childhood": 1, "youth": 0, "adulthood": 1, "unknown": 0}

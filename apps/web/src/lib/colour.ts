@@ -70,6 +70,9 @@ export const PRESETS = ['faded', 'cast', 'bw', 'sepia', 'dark'] as const;
 export type Preset = (typeof PRESETS)[number];
 /** The preset new photos start from (Settings, an album): a fixed one, or picked per photo. */
 export type DefaultPreset = Preset | 'auto';
+/** Whether new photos keep their print's tone (API `KeepTone`): the preset's own, always, never. */
+export const KEEP_TONES = ['preset', 'always', 'never'] as const;
+export type KeepTone = (typeof KEEP_TONES)[number];
 
 /** The automatic choice for a photo and the measurements behind it (API `Pick`). */
 export type AutoPick = {
@@ -129,7 +132,7 @@ export const sameColour = (a: ColourSettings, b: ColourSettings) =>
   keepsTone(a) === keepsTone(b) &&
   (Object.keys(NO_ADVANCED) as AdvancedKey[]).every((k) => (a.advanced[k] ?? null) === (b.advanced[k] ?? null));
 
-/** Query key part for the colour table: only what changes it (on/off, the preset, the tone and
+/** Query key part for the colour table: only what changes it (on/off, the preset, the raw tone choice (the server resolves null) and
  * the Advanced values; strength is blended in the browser, CLAHE is left to the render). */
 export const lutKey = (c: ColourSettings) =>
-  c.enabled ? [c.preset, keepsTone(c), ...(Object.keys(NO_ADVANCED) as AdvancedKey[]).map((k) => c.advanced[k] ?? null)].join(',') : 'off';
+  c.enabled ? [c.preset, c.keep_tone ?? 'default', ...(Object.keys(NO_ADVANCED) as AdvancedKey[]).map((k) => c.advanced[k] ?? null)].join(',') : 'off';

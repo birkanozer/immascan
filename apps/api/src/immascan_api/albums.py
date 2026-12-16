@@ -31,6 +31,7 @@ class AlbumPresets(BaseModel):
     mode: Literal["color", "gray", "lineart"] | None = None
     auto_colour: bool | None = None
     colour_preset: restore.DefaultPreset | None = None  # None follows the global setting
+    keep_tone: restore.KeepTone | None = None  # None follows the global setting
     auto_split: bool | None = None
 
 

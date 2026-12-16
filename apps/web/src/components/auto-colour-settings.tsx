@@ -3,15 +3,16 @@ import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useId} from 'react';
 import {api} from '@/lib/api';
-import type {DefaultPreset} from '@/lib/colour';
+import type {DefaultPreset, KeepTone} from '@/lib/colour';
 import {errorCode, errorKey} from '@/lib/errors';
-import {DefaultPresetSelect} from './colour-select';
+import {DefaultPresetSelect, KeepToneSelect} from './colour-select';
 
-type AutoColour = {enabled: boolean; preset: DefaultPreset};
+type AutoColour = {enabled: boolean; preset: DefaultPreset; keep_tone: KeepTone};
 
 /** Settings: restore photos automatically with the preset picked per photo (default off). Applies to photos cut afterwards; a scan can override it. */
 export function AutoColourSettings() {
   const t = useTranslations('autoColour');
+  const tt = useTranslations('toneDefault');
   const te = useTranslations();
   const qc = useQueryClient();
   const helpId = useId();
@@ -46,6 +47,12 @@ export function AutoColourSettings() {
         value={saved.data.preset}
         disabled={save.isPending}
         onChange={(preset) => save.mutate({...saved.data, preset: preset ?? 'auto'})}
+      />
+      <KeepToneSelect
+        value={saved.data.keep_tone}
+        hint={tt('hint')}
+        disabled={save.isPending}
+        onChange={(keep_tone) => save.mutate({...saved.data, keep_tone: keep_tone ?? 'preset'})}
       />
       {error && <p role="alert">{te(errorKey(errorCode(error)))}</p>}
     </section>

@@ -124,9 +124,11 @@ def patch_photo(photo_id: str, body: PhotoPatch, db: Db) -> PhotoOut:
         photo.rotation, photo.orientation_unsure = body.rotation, False
     if body.colour is not None:
         pick = (photo.colour or {}).get("pick")
-        photo.colour = body.colour.model_dump() | {"pick": pick}
+        colour = restore.with_tone(db, photo, body.colour)
+        photo.colour = colour.model_dump() | {"pick": pick}
     if body.dust is not None:
-        if body.dust.approved and not restore.DustOut.model_validate(photo.dust or {}).mask:
+        old = restore.DustOut.model_validate(photo.dust or {})
+        if body.dust.approved and not old.approved and not old.mask:  # only a new approval
             raise HTTPException(409, "dustmask_not_found")  # FR-14: approve what was seen
         restore.set_dust(photo, **body.dust.model_dump())
         if body.dust.enabled and not restore.DustOut.model_validate(photo.dust).mask:

@@ -237,7 +237,10 @@ def test_default_preset_per_album_and_globally(
     preset: str,
 ) -> None:
     body = {"enabled": auto, "preset": setting}
-    assert app_client.put("/api/settings/auto_colour", json=body).json() == body
+    assert app_client.put("/api/settings/auto_colour", json=body).json() == {
+        **body,
+        "keep_tone": "preset",
+    }
     album_id = None
     if album:
         body = {"name": "A", "presets": {"colour_preset": album}}
@@ -249,7 +252,7 @@ def test_default_preset_per_album_and_globally(
 
 
 def test_default_preset_is_validated(app_client: TestClient) -> None:
-    off = {"enabled": False, "preset": "auto"}
+    off = {"enabled": False, "preset": "auto", "keep_tone": "preset"}
     assert app_client.get("/api/settings/auto_colour").json() == off
     bad = {"enabled": True, "preset": "vivid"}
     assert app_client.put("/api/settings/auto_colour", json=bad).status_code == 422

@@ -1,10 +1,11 @@
 'use client';
 import {useTranslations} from 'next-intl';
-import {useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {LivePreview} from '@/components/live-preview';
 import {dividerAfterDrag, hitsHandle} from '@/lib/drag';
 import {shouldIgnoreGlobalKey} from '@/lib/keyboard';
-import type {Lut} from '@/lib/lut';
+import {diffRegions} from '@/lib/diffmap';
+import {applyLut, type Lut} from '@/lib/lut';
 import {FIT, keepInView, loupeLayout, MAX_SCALE, NUDGE, panBy, STEP, toPhoto, type View, wheelFactor, zoomAt} from '@/lib/zoom';
 
 /** Lets CSS size the photo to the window: the figure gets the image's aspect ratio as `--ar`. */
@@ -17,6 +18,7 @@ const LOUPE_CSS_PX = 160;
 const LOUPE_TOUCH_OFFSET_PX = 96;
 const HANDLE_HIT_PX = 30;
 const LOUPE_PREVIEW_ZOOM = 4; // least magnification of the preview in the lens until the full render has loaded
+const DIFF_PX = 480; // long side the two looks are compared at: light enough for a Pi-class client
 type Point = [number, number];
 type Gesture =
   | {kind: 'pan'; start: Point; view: View}
@@ -28,11 +30,58 @@ type Gesture =
  * could not be had (409 until the render exists, or a decode failure): the lens says so. */
 type Full = {for: string; w: number; h: number};
 
+/** A colour look drawn in the browser: the original through `lut`, blended by `strength` (0..1). */
+export type Look = {lut: Lut | null; strength: number};
+
+/** Where the looks `from` and `to` of the original at `base` differ visibly (see lib/diffmap), on
+ * a copy at most DIFF_PX on the long side; null while the image or a look (null) is loading,
+ * 'failed' when the image could not be loaded. */
+function useDiffMap(base: string | null, from: Look | null, to: Look | null) {
+  const [pixels, setPixels] = useState<{for: string; data: ImageData | null} | null>(null);
+  const have = pixels?.for;
+  useEffect(() => {
+    if (!base || have === base) return;
+    let current = true;
+    const img = new Image();
+    img.onload = () => {
+      if (!current) return;
+      const k = Math.min(1, DIFF_PX / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.naturalWidth * k));
+      c.height = Math.max(1, Math.round(img.naturalHeight * k));
+      const ctx = c.getContext('2d', {willReadFrequently: true})!;
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      setPixels({for: base, data: ctx.getImageData(0, 0, c.width, c.height)});
+    };
+    img.onerror = () => current && setPixels({for: base, data: null}); // no image: no rings, no endless "Comparing…"
+    img.src = base;
+    return () => {
+      current = false;
+    };
+  }, [base, have]);
+  // primitive deps: the caller's look objects are new on every render, their tables are not
+  const [fl, fs, tl, ts] = [from?.lut, from?.strength, to?.lut, to?.strength];
+  return useMemo(() => {
+    if (!base || !pixels || pixels.for !== base) return null;
+    if (!pixels.data) return 'failed';
+    if (fs === undefined || ts === undefined) return null;
+    const {width: w, height: h, data} = pixels.data;
+    const draw = (lut: Lut | null | undefined, strength: number) => {
+      const out = new Uint8ClampedArray(data.length);
+      if (lut) applyLut(data, out, lut, strength);
+      else out.set(data);
+      return out;
+    };
+    return {w, h, regions: diffRegions(draw(fl, fs), draw(tl, ts), w, h)};
+  }, [base, pixels, fl, fs, tl, ts]);
+}
+
 /** Before/after view: drag the compare handle (or use the arrow keys on it); hold `\` or the button
  * to see the whole original. Zoom with the wheel, a pinch, the buttons or `+`/`-`/`0`; drag pans
  * while zoomed. The loupe (`l`) is a circular lens over the photo that follows the pointer or finger
  * (or arrow keys when focused), showing the full-resolution render at 100 % (the preview
- * magnified until it has loaded). The lens is moved by direct style writes, not by React state. Both images must have
+ * magnified until it has loaded). `diff` adds "Show what changed" (`d`): circles around the regions
+ * where two colour looks of the photo differ visibly. The lens is moved by direct style writes, not by React state. Both images must have
  * the same aspect ratio. `children` are laid over the photo (face boxes); `loupe` is the
  * full-resolution render's URL, fetched once when the loupe is first turned on; `live` replaces the processed image with the original mapped through a colour table. */
 export function Compare({
@@ -42,6 +91,7 @@ export function Compare({
   loupe,
   live,
   overlay,
+  diff,
   children,
 }: {
   before: string;
@@ -50,9 +100,16 @@ export function Compare({
   loupe?: string;
   live?: {base: string; lut: Lut | null; strength: number};
   overlay?: React.ReactNode;
+  /** `fromOriginal`: `from` is the original (no earlier look of this photo was shown). */
+  diff?: {on: boolean; toggle: () => void; base: string; from: Look | null; to: Look | null; fromOriginal: boolean};
   children?: React.ReactNode;
 }) {
   const t = useTranslations('compare');
+  const td = useTranslations('diffMap');
+  const changes = useDiffMap(diff?.on ? diff.base : null, diff?.from ?? null, diff?.to ?? null);
+  const diffText = !diff?.on || changes === 'failed'
+    ? ''
+    : `${td(diff.fromOriginal ? 'pairOriginal' : 'pairPrevious')} · ${!changes ? td('working') : changes.regions.length ? td('found', {count: changes.regions.length}) : td('none')}`;
   const label = beforeLabel ?? t('before');
   const [pos, setPos] = useState(50);
   const [held, setHeld] = useState(false);
@@ -87,9 +144,10 @@ export function Compare({
     }
     setLoupeOn((on) => !on);
   };
-  const keyActions = useRef({zoom, fit, toggleLoupe});
+  const toggleDiff = () => diff?.toggle();
+  const keyActions = useRef({zoom, fit, toggleLoupe, toggleDiff});
   useEffect(() => {
-    keyActions.current = {zoom, fit, toggleLoupe};
+    keyActions.current = {zoom, fit, toggleLoupe, toggleDiff};
   });
 
   useEffect(() => {
@@ -101,6 +159,7 @@ export function Compare({
       else if (e.key === '-') a.zoom(1 / STEP);
       else if (e.key === '0') a.fit();
       else if ((e.key === 'l' || e.key === 'L') && !e.repeat) a.toggleLoupe();
+      else if ((e.key === 'd' || e.key === 'D') && !e.repeat) a.toggleDiff();
     };
     const up = (e: KeyboardEvent) => e.key === '\\' && setHeld(false);
     const blur = () => setHeld(false);
@@ -295,7 +354,7 @@ export function Compare({
           tabIndex={0}
           role="group"
           aria-label={t('viewer')}
-          aria-describedby="compare-keys"
+          aria-describedby={diff ? 'compare-keys diff-keys' : 'compare-keys'}
           onKeyDown={onKeyDown}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
@@ -309,6 +368,17 @@ export function Compare({
             <img src={after} alt={live ? '' : t('after')} style={{clipPath: `inset(0 0 0 ${split}%)`}} draggable={false} />
             {/* drawn over the server's image, which shows until the first frame is ready */}
             {live && <LivePreview {...live} alt={t('after')} style={{clipPath: `inset(0 0 0 ${split}%)`}} />}
+            {diff?.on && changes && changes !== 'failed' && changes.regions.length > 0 && (
+              <svg className="diff-layer" viewBox={`0 0 ${changes.w} ${changes.h}`} preserveAspectRatio="none" aria-hidden="true">
+                {changes.regions.map((r) => {
+                  const pad = Math.max(changes.w, changes.h) / 40;
+                  const [cx, cy] = [r.x + r.w / 2, r.y + r.h / 2];
+                  // padded around the box, but inside the photo: a whole-photo change keeps its ring
+                  const [rx, ry] = [Math.min(r.w / 2 + pad, cx, changes.w - cx), Math.min(r.h / 2 + pad, cy, changes.h - cy)];
+                  return <ellipse key={`${r.x},${r.y}`} cx={cx} cy={cy} rx={rx} ry={ry} />;
+                })}
+              </svg>
+            )}
             {children}
           </div>
           <span className="compare-line" style={{left: splitLeft}} aria-hidden="true" />
@@ -328,6 +398,11 @@ export function Compare({
             <span aria-hidden="true">↔</span>
           </div>
           {overlay}
+          {diffText && (
+            <span className="chip diff-chip" aria-hidden="true">
+              {diffText}
+            </span>
+          )}
           {showLoupe && (
             <div
               ref={lens}
@@ -371,15 +446,25 @@ export function Compare({
               {t('loupe')}
             </button>
           )}
+          {diff && (
+            <button type="button" className="btn" aria-pressed={diff.on} onClick={diff.toggle} aria-keyshortcuts="D" aria-describedby="diff-keys">
+              {td('toggle')}
+            </button>
+          )}
         </span>
         <span>{t('after')}</span>
       </figcaption>
       <span className="sr-only" role="status">
-        {showLoupe && cur && !ready ? t('loupePending') : ''}
+        {showLoupe && cur && !ready ? t('loupePending') : diffText}
       </span>
       <small id="compare-keys" className="sr-only">
         {t('keys')}
       </small>
+      {diff && (
+        <small id="diff-keys" className="sr-only">
+          {td('keys')}
+        </small>
+      )}
     </figure>
   );
 }

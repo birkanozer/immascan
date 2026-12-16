@@ -7,7 +7,7 @@ export const stages: Stage[] = ['childhood', 'youth', 'adulthood', 'unknown'];
 /** `auto_person_id`: an automatic, unconfirmed tag (shown as "auto"; never a recognition sample). */
 export type Face = {id: string; box: Box; sample_id: string; person_id: string | null; stage: Stage; confirmed: boolean; auto_person_id: string | null};
 export type Suggestion = {person_id: string; score: number; band: 'likely' | 'maybe'};
-export type Person = {id: string; name: string; note: string | null; birth_year: number | null; samples: Record<Stage, number>};
+export type Person = {id: string; name: string; note: string | null; birth_year: number | null; birth_month: number | null; birth_day: number | null; samples: Record<Stage, number>};
 
 export const MIN = 0.02; // the API refuses smaller boxes
 export const START: Box = {x: 0.4, y: 0.4, w: 0.2, h: 0.2};

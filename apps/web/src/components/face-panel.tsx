@@ -1,10 +1,12 @@
 'use client';
 import {useQuery} from '@tanstack/react-query';
-import {useTranslations} from 'next-intl';
+import {useLocale, useTranslations} from 'next-intl';
 import {useRef, useState} from 'react';
 import {api} from '@/lib/api';
+import {birthBody, emptyBirth, formatBirth} from '@/lib/birth-date';
 import {errorKey} from '@/lib/errors';
 import {type Face, type Person, percent, type Stage, stages, type Suggestion} from '@/lib/faces';
+import {BirthDateFields} from './birth-date-fields';
 
 type Props = {
   faces: Face[];
@@ -26,10 +28,11 @@ type Props = {
 export function FacePanel({faces, people, selected, onSelect, label, error, draw, onDraw, onAdd, onRedetect, onDelete, canUndo, onUndo, act}: Props) {
   const t = useTranslations('faces');
   const te = useTranslations();
+  const locale = useLocale();
   const face = faces.find((f) => f.id === selected);
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const [name, setName] = useState('');
-  const [year, setYear] = useState('');
+  const [birth, setBirth] = useState(emptyBirth);
   const suggestions = useQuery({
     queryKey: ['suggestions', face?.id, face?.sample_id],
     queryFn: () => api<Suggestion[]>(`/faces/${face!.id}/suggestions`),
@@ -139,7 +142,7 @@ export function FacePanel({faces, people, selected, onSelect, label, error, draw
               {people.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
-                  {p.birth_year ? ` (${p.birth_year})` : ''}
+                  {p.birth_year ? ` (${formatBirth(p, locale)})` : ''}
                 </option>
               ))}
             </select>
@@ -154,11 +157,11 @@ export function FacePanel({faces, people, selected, onSelect, label, error, draw
             onSubmit={async (e) => {
               e.preventDefault();
               const person = await act(() =>
-                api<Person>('/people', 'POST', {name, birth_year: year ? Number(year) : null}),
+                api<Person>('/people', 'POST', {name, ...birthBody(birth)}),
               );
               if (person) {
                 setName('');
-                setYear('');
+                setBirth(emptyBirth);
                 await patch({person_id: person.id});
               }
             }}
@@ -167,10 +170,7 @@ export function FacePanel({faces, people, selected, onSelect, label, error, draw
               {t('newPerson')}
               <input value={name} onChange={(e) => setName(e.target.value)} required maxLength={200} />
             </label>
-            <label>
-              {t('birthYear')}
-              <input type="number" min={1800} max={2200} value={year} onChange={(e) => setYear(e.target.value)} />
-            </label>
+            <BirthDateFields value={birth} onChange={setBirth} />
             <button type="submit" className="btn">
               {t('createAssign')}
             </button>

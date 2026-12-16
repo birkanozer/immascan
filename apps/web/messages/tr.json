@@ -307,6 +307,15 @@
     "loupeLabel": "Büyüteç: işlenmiş fotoğraf tam çözünürlükte",
     "loupePending": "Büyüteç, fotoğraf işlendikten sonra görünür."
   },
+  "diffMap": {
+    "toggle": "Neyin değiştiğini göster",
+    "keys": "D, neyin değiştiğini gösterir veya gizler: daireler, son değişikliğinizden önceki görünüm ile şimdiki arasında fotoğrafın belirgin biçimde değiştiği yerleri işaretler (henüz bir şey değişmediyse orijinal ile). Gözün göremeyeceği küçük kaymalar yok sayılır.",
+    "pairOriginal": "Orijinal → şimdi",
+    "pairPrevious": "Son değişiklikten önce → şimdi",
+    "working": "Karşılaştırılıyor…",
+    "none": "Görünür fark yok",
+    "found": "{count, plural, one {# değişiklik işaretlendi} other {# değişiklik işaretlendi}}"
+  },
   "errors": {
     "invalid_auto_tag_bar": "Güven eşiği, yüz modelinin yaptığı en düşük eşleşme ile %100 arasında olmalıdır.",
     "photo_processing": "Bu fotoğraf hâlâ işleniyor. Biraz sonra yeniden deneyin.",
@@ -375,6 +384,7 @@
     "job_failed": "İşlem başarısız oldu. Ayrıntılar için İşler sayfasına bakın.",
     "scan_busy": "Bu tarama şu anda işleniyor. Bitince yeniden deneyin.",
     "invalid_date": "Bu tarih geçerli değil.",
+    "invalid_birth_date": "Bu doğum tarihi geçerli değil. Ay için yıl, gün için ay gerekir ve gün o ayda bulunmalıdır.",
     "place_not_found": "Bu yer artık yok.",
     "pack_not_found": "Böyle bir yer paketi yok.",
     "pack_busy": "Bu paket zaten indiriliyor.",
@@ -685,7 +695,6 @@
     "unnamedOption": "Adsız",
     "confirm": "Adı onayla",
     "newPerson": "Yeni kişi",
-    "birthYear": "Doğum yılı (isteğe bağlı)",
     "createAssign": "Oluştur ve ata",
     "stage": "Yaşam evresi",
     "delete": "Yüzü sil",
@@ -702,7 +711,6 @@
     "empty": "Henüz kimse yok. İnceleme ekranında bir yüzü adlandırın ya da buradan kişi ekleyin.",
     "add": "Kişi ekle",
     "name": "Ad",
-    "birthYear": "Doğum yılı",
     "note": "Not",
     "save": "Kaydet",
     "back": "Tüm kişiler",
@@ -719,7 +727,7 @@
   },
   "faceData": {
     "title": "Yüz verileri",
-    "text": "Tüm yüz örneklerini, kırpmaları ve tanıma vektörlerini siler. Kişiler (ad ve doğum yılı) kalır; fotoğraflardaki kutular yüzler yeniden bulunana kadar kaybolur.",
+    "text": "Tüm yüz örneklerini, kırpmaları ve tanıma vektörlerini siler. Kişiler (ad ve doğum tarihi) kalır; fotoğraflardaki kutular yüzler yeniden bulunana kadar kaybolur.",
     "delete": "Tüm yüz verilerini sil",
     "confirm": "Tüm yüz örnekleri, kırpmalar ve tanıma verileri silinsin mi? Bu geri alınamaz.",
     "done": "Yüz verileri silindi."
@@ -778,6 +786,13 @@
     "label": "Fotoğrafları otomatik onar",
     "help": "Varsayılan olarak kapalıdır, fotoğraflarınız tarandığı gibi kalır. Açıkken yeni kesilen her fotoğrafa ona uyan onarım hazır ayarı (solmuş renk, güçlü renk kayması, siyah beyaz, sepya, karanlık) hemen uygulanır; Gözden geçir ekranı hangisinin neden seçildiğini gösterir, önce/sonra görünümü onu orijinalle karşılaştırır. Hazır ayarı fotoğraf başına değiştirebilir ya da kapatabilirsiniz. Tarama sayfası bunu tek bir tarama veya içe aktarma için geçersiz kılabilir. Daha önce kesilen fotoğraflar ayarlarını korur."
   },
+  "toneDefault": {
+    "label": "Baskı tonunu koru",
+    "hint": "Yeni fotoğrafların tonlu bir baskının (sepya, mavi-siyah) rengini koruyup korumayacağı. \"Hazır ayara göre\" kararı hazır ayara ve otomatik onarıma bırakır; \"Her zaman\" hangi hazır ayar olursa olsun tonu korur; \"Hiçbir zaman\" tonu hep nötrler. Albüm kendi seçimini yapabilir; daha önce kesilen fotoğraflar ayarlarını korur.",
+    "preset": "Hazır ayara göre",
+    "always": "Her zaman",
+    "never": "Hiçbir zaman"
+  },
   "autoDust": {
     "title": "Toz ve çizikler",
     "label": "Tozu otomatik temizle",
@@ -785,7 +800,7 @@
   },
   "stageSettings": {
     "title": "Yaşam evreleri",
-    "text": "Kişinin doğum yılı ve fotoğrafın tarihine göre, ilk yaşın altı çocukluk, ikinci yaşın altı gençlik, sonrası yetişkinlik olarak önerilir. Evreyi her zaman elle değiştirebilirsiniz.",
+    "text": "Kişinin doğum tarihi ve fotoğrafın tarihine göre, ilk yaşın altı çocukluk, ikinci yaşın altı gençlik, sonrası yetişkinlik olarak önerilir. Evreyi her zaman elle değiştirebilirsiniz.",
     "youth": "Gençlik şu yaşta başlar",
     "adult": "Yetişkinlik şu yaşta başlar",
     "save": "Kaydet",
@@ -844,5 +859,16 @@
     "help": "Varsayılan %{default} (\"olası\" öneriler). En düşük: %{min}.",
     "save": "Kaydet",
     "saved": "Kaydedildi."
+  },
+  "birthDate": {
+    "label": "Doğum tarihi",
+    "precision": "Doğum tarihi duyarlığı",
+    "year": "Yalnızca yıl",
+    "month": "Ay ve yıl",
+    "day": "Tam tarih",
+    "yearField": "Yıl",
+    "monthField": "Ay",
+    "dayField": "Gün",
+    "help": "Ay ve gün isteğe bağlıdır. Ay varsa, ay düzeyinde tarihli bir fotoğrafta yaşam evresi doğum gününün gelip gelmediğine göre hesaplanır; yoksa yalnızca yıllar sayılır."
   }
 }

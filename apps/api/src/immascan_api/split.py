@@ -164,10 +164,10 @@ def apply_rects(
         photo = s.get_one(Photo, i)
         restore.mask_path(data, photo).unlink(missing_ok=True)
         shutil.rmtree(restore.versions_dir(data, i), ignore_errors=True)  # of the old master
-        restore.enqueue_render(s, photo)  # first: faces then read the render, not rebuild it
-        faces.enqueue_detect(s, i)
-        if photo.dust:  # automatic dust removal: the job's mask is applied as soon as found
+        if photo.dust:  # auto dust: queued first, its render folds into the one below
             restore.enqueue_dust(s, photo)
+        restore.enqueue_render(s, photo)  # before faces: they read the render, not rebuild it
+        faces.enqueue_detect(s, i)
     s.commit()
 
 

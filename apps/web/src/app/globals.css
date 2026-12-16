@@ -138,11 +138,14 @@ p.chip { display: block; margin: 0; padding: 0.5rem 0.75rem; border-radius: 8px;
 .compare .stage > canvas.after { position: absolute; inset: 0; width: 100%; height: 100%; }
 .loupe { position: absolute; z-index: 3; width: 160px; height: 160px; transform: translate(-50%, -50%); overflow: hidden; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px #000, 0 4px 14px rgb(0 0 0 / 50%); background: Canvas; color: CanvasText; display: grid; place-items: center; line-height: normal; pointer-events: none; background-repeat: no-repeat; } /* the lens image is its background, set by script */
 .loupe small { padding: 1rem; text-align: center; font-size: 0.8rem; }
-.compare-wrap figcaption .toolbar { display: inline-flex; align-items: center; gap: 0.25rem; }
+.compare-wrap figcaption .toolbar { display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0.25rem; }
 .compare:focus-within { outline: 3px solid var(--accent); outline-offset: 2px; }
 .compare img + img { position: absolute; inset: 0; width: 100%; height: 100%; }
 .compare-line { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 2px #000; pointer-events: none; z-index: 1; }
 .compare-handle { position: absolute; top: 50%; z-index: 1; width: 2.25rem; height: 2.25rem; transform: translate(-50%, -50%); display: grid; place-items: center; border-radius: 50%; border: 2px solid #fff; background: #121225; color: #fff; font-size: 0.9rem; line-height: 1; box-shadow: 0 1px 6px rgb(0 0 0 / 45%); cursor: ew-resize; touch-action: none; user-select: none; }
+.diff-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.diff-layer ellipse { fill: none; stroke: #ffd400; stroke-width: 3px; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 1.5px #000); }
+.diff-chip { position: absolute; bottom: 0.5rem; left: 0.5rem; max-width: calc(100% - 1rem); z-index: 2; pointer-events: none; line-height: 1.4; background: var(--bg); box-shadow: 0 1px 4px rgb(0 0 0 / 25%); }
 .compare-wrap figcaption { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
 .compare-wrap figcaption.toolbar { justify-content: flex-start; } /* the dust editor's tools */
 /* Review editor shell: one component tree; mobile stacked (<900px) and desktop Layout A (>=900px) */

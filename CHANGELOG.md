@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [v1.15.0] - 2026-12-16
+
+### Added
+
+- Keep print tone default: Settings > General (next to automatic colour correction) and each album's presets choose whether newly cut photos keep the colour of a toned print: "Per preset" (today's behaviour: the preset and the automatic pick decide), "Always" (any preset keeps the tone) or "Never" (the tone is always neutralised, also against the automatic pick and Sepia). The photo's own "Keep the print's tone" switch in Review still wins. It resolves photo > album > global and is stored on the photo when it is cut, so a later change reaches only photos cut afterwards (`keep_tone` on `GET`/`PUT /api/settings/auto_colour` and in album presets). Switching the preset in Review falls back to the default; a `PUT` from an older client without `keep_tone` keeps the stored value.
+- Review, Compare: a "Show what changed" toggle (key `D`) circles the one or two regions that changed most between the look before your last change and the current one (the original while nothing was changed yet). It is worked out in the browser from a small copy of the photo, ignores shifts below what the eye sees, and says "No visible difference" when nothing is left. A change in local contrast alone is not detected.
+- People: a birth date can be a year, a month and a year, or a full date (`birth_month`, `birth_day` next to `birth_year`, migration 0011). A date that cannot exist is refused with 422 `invalid_birth_date`; `PATCH` checks the merged result and refuses it instead of clearing a month or day for you. A life stage counts whether the birthday had passed only when both the birth date and the photo's date have a month (and a day, for the day); otherwise it counts by year as before. A change to any part of the birth date recomputes the stages of the person's samples whose photo still exists, and a stage you set by hand stays.
+
+### Fixed
+
+- Turning dust removal off, or changing its method, no longer fails (409 `dustmask_not_found`) on a photo whose automatic mask is not ready yet; only a new approval needs a mask.
+
+### Changed
+
+- The Settings and People texts that said "birth year" now say "birth date".
+
 ## [v1.14.0] - 2026-12-16
 
 ### Added
