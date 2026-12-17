@@ -4,6 +4,7 @@ import {useTranslations} from 'next-intl';
 import {useId, useState} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
+import {Help} from '@/components/help';
 
 type Thresholds = {youth_from: number; adult_from: number};
 
@@ -27,10 +28,10 @@ export function StageSettings() {
   const error = saved.error ?? save.error;
   return (
     <section>
-      <h2>{t('title')}</h2>
-      <small className="hint" id={helpId}>
-        {t('text')}
-      </small>
+      <div className="label-row">
+        <h2>{t('title')}</h2>
+        <Help id={helpId} text={t('text')} />
+      </div>
       <form
         className="row"
         onSubmit={(e) => {

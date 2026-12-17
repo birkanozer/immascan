@@ -1,0 +1,11 @@
+# ImmaScan behind Caddy with HTTPS: goes next to compose.yaml with compose.proxy.example.yaml
+# (README: Reverse proxy with TLS). IMMASCAN_HOST in .env is the name you open, e.g. immascan.lan.
+{$IMMASCAN_HOST:immascan.lan} {
+	# Caddy's own certificate authority, for a LAN name: trust its root once on each device (README).
+	# Or your own certificate (mount the files into the caddy service):
+	#   tls /etc/caddy/cert.pem /etc/caddy/key.pem
+	# Not recommended: deleting this line makes Caddy ask Let's Encrypt, which needs ports 80/443
+	# reachable from the internet, and ImmaScan is meant to stay on the LAN.
+	tls internal
+	reverse_proxy immascan:8470
+}

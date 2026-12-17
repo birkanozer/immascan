@@ -152,6 +152,12 @@ describe('reviewPollMs', () => {
     expect(reviewPollMs(pending, false, 600_000, 600_000)).toBe(false);
     expect(reviewPollMs(undefined, false, 0, 600_000)).toBe(false);
   });
+  test('slows down with the list size: one request a second on average', () => {
+    const many = (n: number) => [...pending, ...Array.from({length: n - 1}, () => done[0])];
+    expect(reviewPollMs(many(500), false, 0, 600_000)).toBe(1000);
+    expect(reviewPollMs(many(501), false, 0, 600_000)).toBe(2000);
+    expect(reviewPollMs(many(2000), false, 0, 600_000)).toBe(4000);
+  });
   test('never while a rotation is saving', () => {
     expect(reviewPollMs(pending, true, 0, 600_000)).toBe(false);
   });

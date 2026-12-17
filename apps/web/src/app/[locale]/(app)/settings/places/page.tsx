@@ -20,6 +20,7 @@ import {type Favourite, useApi, useFavourites, useGeoConfig} from '@/lib/geo';
 import type {Bbox, Region} from '@/lib/map-style';
 import {useRegions, useTileConfig} from '@/lib/maps';
 import {jobActive} from '@/lib/scan';
+import {Help} from '@/components/help';
 
 type Packs = {available: string[]; installed: {id: string; rows: number; downloaded_at: string}[]};
 
@@ -221,10 +222,10 @@ function OfflineMaps({aboveSettled}: {aboveSettled: boolean}) {
         {t('useView')}
       </button>
       <div className="field">
-        <label htmlFor={countryId}>{t('useCountry')}</label>
-        <small className="hint" id={countryHelpId}>
-          {t('countryHelp')}
-        </small>
+        <div className="label-row">
+          <label htmlFor={countryId}>{t('useCountry')}</label>
+          <Help id={countryHelpId} text={t('countryHelp')} />
+        </div>
         <select
           id={countryId}
           aria-describedby={countryHelpId}
@@ -271,10 +272,10 @@ function OfflineMaps({aboveSettled}: {aboveSettled: boolean}) {
           </label>
         ))}
         <div className="field">
-          <label htmlFor={zoomId}>{t('maxzoom')}</label>
-          <small className="hint" id={zoomHelpId}>
-            {t('zoomHelp')}
-          </small>
+          <div className="label-row">
+            <label htmlFor={zoomId}>{t('maxzoom')}</label>
+            <Help id={zoomHelpId} text={t('zoomHelp')} />
+          </div>
           <select
             id={zoomId}
             aria-describedby={zoomHelpId}
@@ -342,24 +343,24 @@ function OnlineTiles() {
     <>
       <h3>{t('online')}</h3>
       <div className="field">
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={cfg.data.online}
-            aria-describedby={onlineHelpId}
-            onChange={(e) => save.mutate({...cfg.data, online: e.target.checked})}
-          />
-          {t('onlineTiles')}
-        </label>
-        <small className="hint" id={onlineHelpId}>
-          {t('onlineHelp')}
-        </small>
+        <div className="label-row">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={cfg.data.online}
+              aria-describedby={onlineHelpId}
+              onChange={(e) => save.mutate({...cfg.data, online: e.target.checked})}
+            />
+            {t('onlineTiles')}
+          </label>
+          <Help id={onlineHelpId} text={t('onlineHelp')} />
+        </div>
       </div>
       <div className="field">
-        <label htmlFor={sourceId}>{t('sourceUrl')}</label>
-        <small className="hint" id={sourceHelpId}>
-          {t('sourceHelp')}
-        </small>
+        <div className="label-row">
+          <label htmlFor={sourceId}>{t('sourceUrl')}</label>
+          <Help id={sourceHelpId} text={t('sourceHelp')} />
+        </div>
         <input
           id={sourceId}
           type="url"
@@ -397,19 +398,19 @@ function Nominatim() {
     <>
       <h3>{t('nominatim')}</h3>
       <div className="field">
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={enabled}
-            disabled={save.isPending}
-            aria-describedby={nomHelpId}
-            onChange={(e) => save.mutate({nominatim_url: cfg.data.nominatim_url, nominatim_enabled: e.target.checked})}
-          />
-          {t('nominatimOn')}
-        </label>
-        <small className="hint" id={nomHelpId}>
-          {t('nominatimHelp')}
-        </small>
+        <div className="label-row">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={enabled}
+              disabled={save.isPending}
+              aria-describedby={nomHelpId}
+              onChange={(e) => save.mutate({nominatim_url: cfg.data.nominatim_url, nominatim_enabled: e.target.checked})}
+            />
+            {t('nominatimOn')}
+          </label>
+          <Help id={nomHelpId} text={t('nominatimHelp')} />
+        </div>
       </div>
       <form
         onSubmit={(e) => {

@@ -44,10 +44,10 @@ export default function AppLayout({children}: {children: React.ReactNode}) {
   return (
     <>
       <header>
-        <picture>
-          <source srcSet="/lockup-on-dark.svg" media="(prefers-color-scheme: dark)" />
-          <img src="/lockup-on-light.svg" alt={t('app.name')} height={32} />
-        </picture>
+        {/* eslint-disable-next-line @next/next/no-img-element -- static export; one of the two shows (globals.css), so the logo follows a forced theme */}
+        <img className="logo-light" src="/lockup-on-light.svg" alt={t('app.name')} height={32} />
+        {/* eslint-disable-next-line @next/next/no-img-element -- static export */}
+        <img className="logo-dark" src="/lockup-on-dark.svg" alt={t('app.name')} height={32} />
         <nav aria-label={t('nav.label')}>
           {sections.map((s) => (
             <Link key={s} href={`/${s}`} aria-current={pathname.startsWith(`/${s}`) ? 'page' : undefined}>

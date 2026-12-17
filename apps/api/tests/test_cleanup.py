@@ -121,6 +121,16 @@ def test_only_exported_photos_are_cleared(app_client: TestClient, data_dir: Path
     assert counts(app_client)["photos"] == 1 and (data_dir / "m" / "master.tif").exists()
 
 
+def test_cleanup_reports_progress(
+    app_client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed(app_client, data_dir)
+    seen: list[float] = []
+    monkeypatch.setattr(jobs, "report", lambda _p, f: seen.append(f) or True)
+    run_cleanup({"mode": "exported"})
+    assert seen == [1.0] and counts(app_client)["photos"] == 0
+
+
 def test_scan_stays_while_it_has_other_photos(app_client: TestClient, data_dir: Path) -> None:
     ids = seed(app_client, data_dir)
     with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
@@ -205,7 +215,7 @@ def test_auto_policy_keeps_a_photo_whose_export_failed(
     app_client.patch("/api/cleanup", json={"policy": "auto"})
     payload = make_export(app_client, data_dir, folder_target(app_client), ids)
     (data_dir / "m" / "render.jpg").unlink()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(jobs.JobError, match="export_failed"):
         run_export(payload)
     assert counts(app_client)["photos"] == 1
     with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]

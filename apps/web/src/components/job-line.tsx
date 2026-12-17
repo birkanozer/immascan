@@ -43,8 +43,8 @@ export function JobLine({id, label, onDone, note}: {id: string; label: string; o
         </span>
       ) : (
         <>
-          {/* no value while active: progress only jumps from 0 to 1 */}
-          <progress aria-label={label} {...(status === 'done' ? {value: 1, max: 1} : {})} />{' '}
+          {/* indeterminate until the handler reports (single-step kinds never do) */}
+          <progress aria-label={label} {...(status === 'done' ? {value: 1, max: 1} : status === 'running' && job.data?.progress ? {value: job.data.progress, max: 1} : {})} />{' '}
           <span role="status">{t(`job.${status ?? 'queued'}`)}</span>
           {status === 'done' && job.data && note?.(job.data) && (
             <small className="hint" role="status">

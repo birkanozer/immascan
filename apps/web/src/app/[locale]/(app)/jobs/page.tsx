@@ -1,25 +1,63 @@
 'use client';
-import {useMutation, useQueryClient} from '@tanstack/react-query';
+import {useInfiniteQuery, useMutation, useQueryClient} from '@tanstack/react-query';
 import {useFormatter, useTranslations} from 'next-intl';
+import {useId, useState} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
-import {useJobList} from '@/lib/jobs';
+import {type JobRow, jobsPath} from '@/lib/jobs';
+import {jobActive, type JobStatus, type WorkerState} from '@/lib/scan';
+
+const STATUSES: JobStatus[] = ['queued', 'running', 'done', 'failed']; // cancelled jobs are failed + error 'cancelled'
 
 export default function Jobs() {
   const t = useTranslations();
   const format = useFormatter();
   const qc = useQueryClient();
-  // shortcut: the newest 50 jobs only, add a "more" button on the API cursor when it matters
-  const jobs = useJobList();
+  const statusId = useId();
+  const kindId = useId();
+  const [status, setStatus] = useState('');
+  const [kind, setKind] = useState('');
+  const kinds = Object.keys(t.raw('jobs.kinds') as Record<string, string>);
+  const jobs = useInfiniteQuery({
+    queryKey: ['jobs', 'page', status, kind], // under ['jobs']: every jobs invalidation refreshes it
+    queryFn: ({pageParam}) => api<{items: JobRow[]; next_cursor: string | null; worker: WorkerState}>(jobsPath({status, kind, cursor: pageParam})),
+    initialPageParam: '',
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    refetchInterval: (q) => (q.state.data?.pages.some((p) => p.items.some((j) => jobActive(j.status))) ? 2000 : 15_000),
+  });
   const retry = useMutation({
     mutationFn: (id: string) => api(`/jobs/${id}/retry`, 'POST'),
     onSettled: () => qc.invalidateQueries({queryKey: ['jobs']}),
   });
   const error = jobs.error ?? retry.error;
-  const items = jobs.data?.items ?? [];
+  const items = jobs.data?.pages.flatMap((p) => p.items) ?? [];
   return (
     <section>
       <h1>{t('nav.jobs')}</h1>
+      <div className="row">
+        <div className="field">
+          <label htmlFor={statusId}>{t('jobs.status')}</label>
+          <select id={statusId} value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="">{t('jobs.all')}</option>
+            {STATUSES.map((s) => (
+              <option key={s} value={s}>
+                {t(`jobs.statuses.${s}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor={kindId}>{t('jobs.kind')}</label>
+          <select id={kindId} value={kind} onChange={(e) => setKind(e.target.value)}>
+            <option value="">{t('jobs.all')}</option>
+            {kinds.map((k) => (
+              <option key={k} value={k}>
+                {t(`jobs.kinds.${k}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
       {error && <p role="alert">{t(errorKey(errorCode(error)))}</p>}
       {jobs.isSuccess && !items.length && <p>{t('jobs.empty')}</p>}
       {items.length > 0 && (
@@ -45,6 +83,7 @@ export default function Jobs() {
                     ) : (
                       <>
                         {t(`job.${j.status}`)}
+                        {j.status === 'running' && j.progress > 0 && <> {format.number(j.progress, {style: 'percent'})}</>}
                         {j.status === 'failed' && <> · {t(errorKey(j.error))}</>}
                       </>
                     )}
@@ -62,6 +101,11 @@ export default function Jobs() {
             </tbody>
           </table>
         </div>
+      )}
+      {jobs.hasNextPage && (
+        <button type="button" className="btn more" disabled={jobs.isFetchingNextPage} onClick={() => jobs.fetchNextPage()}>
+          {t('jobs.more')}
+        </button>
       )}
     </section>
   );

@@ -306,10 +306,10 @@ def test_a_compose_service_name_on_the_docker_network_is_accepted(
 
 @needs_sface
 def test_re_embed_holds_no_write_lock_while_asking_the_runner(
-    app_client: TestClient, data_dir: Path, runner: FakeRunner
+    app_client: TestClient, data_dir: Path, runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each vector commits on its own: a slow runner never keeps the DB locked for the API or
-    the other dispatcher (whose beat would stall)."""
+    the other dispatcher (whose beat would stall). Progress is reported between items."""
     for _ in range(3):
         sample_with_crop(app_client, data_dir)  # SFace vectors
     register(app_client)
@@ -327,8 +327,10 @@ def test_re_embed_holds_no_write_lock_while_asking_the_runner(
             con.close()
 
     runner.on_embed = try_write
+    seen: list[float] = []
+    monkeypatch.setattr(jobs, "report", lambda _p, f: seen.append(f) or True)
     faces.re_embed({})
-    assert runner.calls == 3 and locked == []
+    assert runner.calls == 3 and locked == [] and seen == [1 / 3, 2 / 3]
 
 
 TEXT = "Non-commercial research only."

@@ -4,6 +4,7 @@ import {useTranslations} from 'next-intl';
 import {useId} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
+import {Help} from '@/components/help';
 
 type AutoDust = {enabled: boolean};
 
@@ -24,19 +25,19 @@ export function AutoDustSettings() {
     <section>
       <h2>{t('title')}</h2>
       <div className="field">
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={saved.data.enabled}
-            disabled={save.isPending}
-            aria-describedby={helpId}
-            onChange={(e) => save.mutate({enabled: e.target.checked})}
-          />
-          {t('label')}
-        </label>
-        <small className="hint" id={helpId}>
-          {t('help')}
-        </small>
+        <div className="label-row">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={saved.data.enabled}
+              disabled={save.isPending}
+              aria-describedby={helpId}
+              onChange={(e) => save.mutate({enabled: e.target.checked})}
+            />
+            {t('label')}
+          </label>
+          <Help id={helpId} text={t('help')} />
+        </div>
       </div>
       {error && <p role="alert">{te(errorKey(errorCode(error)))}</p>}
     </section>

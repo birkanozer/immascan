@@ -1101,8 +1101,11 @@ def masters_retile(payload: dict[str, Any]) -> None:
         for part in (data / "photos").glob("*/master.*.part"):  # a crashed run's leftovers
             part.unlink(missing_ok=True)
         with Session(engine) as s:
-            todo = select(Photo.id).where(Photo.status.in_(("review", "ready")))
-            done = sum(retile_master(s, data, pid) for pid in list(s.scalars(todo)))
+            todo = list(s.scalars(select(Photo.id).where(Photo.status.in_(("review", "ready")))))
+            done = 0
+            for n, pid in enumerate(todo, 1):
+                done += retile_master(s, data, pid)
+                jobs.report(payload, n / len(todo))  # after its commit or rollback
             log.info("re-tiled %d masters cut before v0.8.0", done)
             s.merge(Setting(key="masters_tiled", value=True))
             s.commit()

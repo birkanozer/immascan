@@ -11,8 +11,10 @@
     "jobs": "Jobs",
     "settings": "Settings"
   },
+  "theme": {"title": "Appearance", "label": "Colour theme", "system": "Same as this device", "light": "Light", "dark": "Dark"},
+  "help": {"label": "About this setting"},
   "header": {"language": "Language", "logout": "Log out", "scanning": "Scanning…", "running": "{count, plural, one {# job running} other {# jobs running}}", "workerDown": "worker not running"},
-  "jobs": {"empty": "No jobs yet.", "kind": "Job", "status": "Status", "created": "Started", "actions": "Actions", "retry": "Retry", "kinds": {"scan": "Scan", "import": "Import", "scan_split": "Split", "scan_crop": "Crop", "photo_render": "Photo processing", "photo_dust": "Dust detection", "photo_faces": "Face detection", "auto_tag_person": "Automatic face tags", "re_embed": "Re-embedding faces", "export": "Export", "cleanup": "Cleanup", "geo_pack": "Place pack", "tile_region": "Map region", "masters_retile": "Tiling old masters"}},
+  "jobs": {"all": "All", "more": "Load more", "statuses": {"queued": "Waiting", "running": "Working", "done": "Done", "failed": "Failed"}, "empty": "No jobs yet.", "kind": "Job", "status": "Status", "created": "Started", "actions": "Actions", "retry": "Retry", "kinds": {"scan": "Scan", "import": "Import", "scan_split": "Split", "scan_crop": "Crop", "photo_render": "Photo processing", "photo_dust": "Dust detection", "photo_faces": "Face detection", "auto_tag_person": "Automatic face tags", "re_embed": "Re-embedding faces", "export": "Export", "cleanup": "Cleanup", "geo_pack": "Place pack", "tile_region": "Map region", "masters_retile": "Tiling old masters"}},
   "job": {
     "queued": "Waiting…",
     "running": "Working…",
@@ -379,6 +381,8 @@
     "host_key_mismatch": "The server's host key changed. It may not be the same server.",
     "folder_not_writable": "Cannot write to the target folder.",
     "upload_failed": "The upload failed.",
+    "export_failed": "Some photos were not exported; see the Export screen.",
+    "too_many_selected": "Select at most 500 photos at once.",
     "size_mismatch": "The uploaded file has the wrong size.",
     "photo_gone": "The photo no longer exists.",
     "target_gone": "The target no longer exists.",

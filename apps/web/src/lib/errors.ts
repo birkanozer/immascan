@@ -35,6 +35,8 @@ export const knownErrors = [
   'host_key_mismatch',
   'folder_not_writable',
   'upload_failed',
+  'export_failed',
+  'too_many_selected',
   'size_mismatch',
   'photo_gone',
   'target_gone',

@@ -350,13 +350,15 @@ def run_export(payload: dict[str, Any]) -> None:
                     )
                 )
             )
-            failed = _send(db, settings.data, key, rows, payload.get("options", {}))
+            failed = _send(
+                db, settings.data, key, rows, payload.get("options", {}), payload.get("_job")
+            )
             ids = db.scalars(select(Export.photo_id).where(Export.id.in_(payload["export_ids"])))
             after_export(db, settings.data, list(ids))
     finally:
         engine.dispose()
     if failed:
-        raise RuntimeError("export_failed")
+        raise jobs.JobError("export_failed")
 
 
 def _fail(db: Session, e: Export, code: str) -> None:
@@ -364,8 +366,22 @@ def _fail(db: Session, e: Export, code: str) -> None:
     db.commit()
 
 
-def _send(db: Session, data: Path, key: bytes, rows: list[Export], options: dict[str, Any]) -> int:
+def _send(
+    db: Session,
+    data: Path,
+    key: bytes,
+    rows: list[Export],
+    options: dict[str, Any],
+    job: list[str] | None = None,
+) -> int:
     failed = 0
+    sent = 0
+
+    def step(n: int = 1) -> None:  # after each photo's commit; not cancellable, so result unused
+        nonlocal sent
+        sent += n
+        jobs.report({"_job": job} if job else {}, sent / len(rows))
+
     template = setting(db, "filename_template", DEFAULT_TEMPLATE)
     db_quality = setting(db, "jpeg_quality", DEFAULT_QUALITY)
     for target_id in {r.target_id for r in rows}:
@@ -382,6 +398,7 @@ def _send(db: Session, data: Path, key: bytes, rows: list[Export], options: dict
                 r.attempts += 1
                 _fail(db, r, code)
             failed += len(mine)
+            step(len(mine))
             continue
         with transport:
             for e in mine:
@@ -396,6 +413,7 @@ def _send(db: Session, data: Path, key: bytes, rows: list[Export], options: dict
                     log.warning("export %s failed: %s", e.id, code)
                     _fail(db, e, code)
                     failed += 1
+                step()
     return failed
 
 

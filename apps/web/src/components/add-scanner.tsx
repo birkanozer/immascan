@@ -5,6 +5,7 @@ import {useId, useRef, useState} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import type {Discovered, Scanner} from '@/lib/scan';
+import {Help} from '@/components/help';
 
 /** "Add by address" button and its dialog, or with `found` an "Add" for a scanner found on the
  * network, its address filled in. A self-signed certificate needs an explicit second step. */
@@ -48,10 +49,10 @@ export function AddScanner({onAdded, found}: {onAdded?: (id: string) => void; fo
         >
           <h2 id={titleId}>{t('add.title')}</h2>
           <div className="field">
-            <label htmlFor={urlId}>{t('add.url')}</label>
-            <small className="hint" id={hintId}>
-              {t('add.hint')}
-            </small>
+            <div className="label-row">
+              <label htmlFor={urlId}>{t('add.url')}</label>
+              <Help id={hintId} text={t('add.hint')} />
+            </div>
             <input
               id={urlId}
               type="url"

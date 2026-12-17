@@ -17,10 +17,10 @@ export default function AuthLayout({children}: {children: React.ReactNode}) {
   return (
     <main className="auth">
       <LocaleSwitch />
-      <picture>
-        <source srcSet="/lockup-on-dark.svg" media="(prefers-color-scheme: dark)" />
-        <img src="/lockup-on-light.svg" alt={t('app.name')} height={48} />
-      </picture>
+      {/* eslint-disable-next-line @next/next/no-img-element -- static export; one of the two shows (globals.css), so the logo follows a forced theme */}
+      <img className="logo-light" src="/lockup-on-light.svg" alt={t('app.name')} height={48} />
+      {/* eslint-disable-next-line @next/next/no-img-element -- static export */}
+      <img className="logo-dark" src="/lockup-on-dark.svg" alt={t('app.name')} height={48} />
       {children}
     </main>
   );

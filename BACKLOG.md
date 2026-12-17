@@ -14,10 +14,6 @@
 - [ ] preset strip thumbnails (the photo drawn in each preset, from m23's design): still name buttons after m25, waiting for the tool-row sign-off above (their look belongs to it); cost is no longer the obstacle: `GET /colour/presets` already renders the five looks on a ~150 kpx copy (~0.6 s on x86), so thumbnails could be served from it; a keyboard way to preview a preset without applying it (m24 peek is pointer-only)
 - [ ] user look at milestone exit: Strong colour cast now also takes a scene's own tint, and Dark's milder lift on the real dark scans (numbers in reports/20261217_0727_presets; no contact sheets were made unattended); whether automatic restoration should pick Dark for dark prints again (still Faded colour, user 2026-12-14)
 
-### m27-ops-polish — jobs, lists, theme, e2e, proxy · status: planned
-- [ ] Jobs screen paging and filter; Review beyond the first 200 photos; progress reporting from the remaining job handlers
-- [ ] Settings help as tooltips only (user 2026-12-17): an (i) next to each setting shows its explanation on hover/tap/focus, the hint lines go (replaces the m17 hint-line ruling); manual dark mode switch; e2e in Turkish and a failed-export path; reverse-proxy example with TLS
-
 ### m30-ocr-dates — printed date/place text on borders · status: planned (only if time is left; permissive OCR model only)
 
 ## Fixes

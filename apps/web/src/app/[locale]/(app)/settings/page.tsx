@@ -8,6 +8,7 @@ import {FaceDataSettings} from '@/components/face-data-settings';
 import {ModelsSettings} from '@/components/models-settings';
 import {SettingsNav} from '@/components/settings-nav';
 import {StageSettings} from '@/components/stage-settings';
+import {ThemeSettings} from '@/components/theme-settings';
 import {WorkflowSettings} from '@/components/workflow-settings';
 
 export default function Page() {
@@ -17,6 +18,7 @@ export default function Page() {
       <SettingsNav />
       <h1>{t('nav.settings')}</h1>
       <WorkflowSettings />
+      <ThemeSettings />
       <AutoColourSettings />
       <AutoDustSettings />
       <CleanupSettings />

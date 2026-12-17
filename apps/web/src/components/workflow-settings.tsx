@@ -4,6 +4,7 @@ import {useTranslations} from 'next-intl';
 import {useId} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
+import {Help} from '@/components/help';
 
 /** Settings: open Split when a scan is done (default on); how long a finished photo keeps its
  * earlier render versions (default 5 days). */
@@ -31,27 +32,27 @@ export function WorkflowSettings() {
       <h2>{t('title')}</h2>
       {split.data && (
         <div className="field">
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={split.data.enabled}
-              disabled={saveSplit.isPending}
-              aria-describedby={splitHelp}
-              onChange={(e) => saveSplit.mutate(e.target.checked)}
-            />
-            {t('autoSplit')}
-          </label>
-          <small className="hint" id={splitHelp}>
-            {t('autoSplitHelp')}
-          </small>
+          <div className="label-row">
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={split.data.enabled}
+                disabled={saveSplit.isPending}
+                aria-describedby={splitHelp}
+                onChange={(e) => saveSplit.mutate(e.target.checked)}
+              />
+              {t('autoSplit')}
+            </label>
+            <Help id={splitHelp} text={t('autoSplitHelp')} />
+          </div>
         </div>
       )}
       {versions.data && (
         <div className="field">
-          <label htmlFor={daysId}>{t('versionDays')}</label>
-          <small className="hint" id={daysHelp}>
-            {t('versionDaysHelp')}
-          </small>
+          <div className="label-row">
+            <label htmlFor={daysId}>{t('versionDays')}</label>
+            <Help id={daysHelp} text={t('versionDaysHelp')} />
+          </div>
           <input
             id={daysId}
             type="number"

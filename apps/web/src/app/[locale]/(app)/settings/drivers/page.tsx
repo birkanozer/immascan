@@ -2,6 +2,7 @@
 import {useQuery} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useId, useState} from 'react';
+import {Help} from '@/components/help';
 import {SettingsNav} from '@/components/settings-nav';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
@@ -290,10 +291,10 @@ export default function Page() {
               }}
             >
               <div className="field">
-                <label htmlFor={ipId}>{t('ip')}</label>
-                <small className="hint" id={ipHelpId}>
-                  {t('networkHelp')}
-                </small>
+                <div className="label-row">
+                  <label htmlFor={ipId}>{t('ip')}</label>
+                  <Help id={ipHelpId} text={t('networkHelp')} />
+                </div>
                 <input
                   id={ipId}
                   value={ip}

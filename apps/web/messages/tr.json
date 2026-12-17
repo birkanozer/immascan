@@ -11,8 +11,10 @@
     "jobs": "İşler",
     "settings": "Ayarlar"
   },
+  "theme": {"title": "Görünüm", "label": "Renk teması", "system": "Bu cihazla aynı", "light": "Açık", "dark": "Koyu"},
+  "help": {"label": "Bu ayar hakkında"},
   "header": {"scanning": "Taranıyor…", "running": "{count, plural, one {# iş çalışıyor} other {# iş çalışıyor}}", "workerDown": "arka plan işçisi çalışmıyor", "language": "Dil", "logout": "Çıkış yap"},
-  "jobs": {"empty": "Hiç iş yok.", "kind": "İş", "status": "Durum", "created": "Başlangıç", "actions": "İşlemler", "retry": "Yeniden dene", "kinds": {"scan": "Tarama", "import": "İçe aktarma", "scan_split": "Bölme", "scan_crop": "Kırpma", "photo_render": "Fotoğraf işleme", "photo_dust": "Toz algılama", "photo_faces": "Yüz algılama", "auto_tag_person": "Otomatik yüz etiketleri", "re_embed": "Yüzleri yeniden işleme", "export": "Dışa aktarma", "cleanup": "Temizlik", "geo_pack": "Yer paketi", "tile_region": "Harita bölgesi", "masters_retile": "Eski ana dosyaları döşeme"}},
+  "jobs": {"all": "Tümü", "more": "Daha fazla yükle", "statuses": {"queued": "Sırada", "running": "Çalışıyor", "done": "Tamamlandı", "failed": "Başarısız"}, "empty": "Hiç iş yok.", "kind": "İş", "status": "Durum", "created": "Başlangıç", "actions": "İşlemler", "retry": "Yeniden dene", "kinds": {"scan": "Tarama", "import": "İçe aktarma", "scan_split": "Bölme", "scan_crop": "Kırpma", "photo_render": "Fotoğraf işleme", "photo_dust": "Toz algılama", "photo_faces": "Yüz algılama", "auto_tag_person": "Otomatik yüz etiketleri", "re_embed": "Yüzleri yeniden işleme", "export": "Dışa aktarma", "cleanup": "Temizlik", "geo_pack": "Yer paketi", "tile_region": "Harita bölgesi", "masters_retile": "Eski ana dosyaları döşeme"}},
   "job": {
     "queued": "Sırada…",
     "running": "Çalışıyor…",
@@ -379,6 +381,8 @@
     "host_key_mismatch": "Sunucunun anahtarı değişti. Aynı sunucu olmayabilir.",
     "folder_not_writable": "Hedef klasöre yazılamıyor.",
     "upload_failed": "Yükleme başarısız oldu.",
+    "export_failed": "Bazı fotoğraflar dışa aktarılmadı; Dışa aktar ekranına bakın.",
+    "too_many_selected": "Bir seferde en fazla 500 fotoğraf seçin.",
     "size_mismatch": "Yüklenen dosyanın boyutu yanlış.",
     "photo_gone": "Fotoğraf artık yok.",
     "target_gone": "Hedef artık yok.",

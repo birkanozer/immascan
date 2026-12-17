@@ -606,6 +606,15 @@ def test_list_filters_by_kind(app_client: TestClient) -> None:
     assert len(app_client.get("/api/jobs").json()["items"]) == 4
 
 
+def test_list_filters_by_status_with_kind(app_client: TestClient) -> None:
+    add_job(app_client, kind="noop", payload={}, status="done")
+    f1 = add_job(app_client, kind="noop", payload={}, status="failed")
+    add_job(app_client, kind="tile_region", payload={}, status="failed")
+    page = app_client.get("/api/jobs", params={"status": "failed", "kind": "noop"}).json()
+    assert [j["id"] for j in page["items"]] == [f1]
+    assert app_client.get("/api/jobs", params={"status": "nope"}).status_code == 422
+
+
 def test_report_ignores_locked_db_operational_error(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

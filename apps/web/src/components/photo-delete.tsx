@@ -2,7 +2,7 @@
 import {useTranslations} from 'next-intl';
 import {ConfirmDialog, confirmDialog} from 'primereact/confirmdialog';
 import {useId} from 'react';
-import {api} from '@/lib/api';
+import {api, batchIds} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {useApi} from '@/lib/geo';
 
@@ -14,7 +14,7 @@ export function PhotoDelete({ids, onDone}: {ids: string[]; onDone?: () => void})
   const group = useId();
   const del = useApi(
     async () => {
-      await api('/photos/delete', 'POST', {ids});
+      await api('/photos/delete', 'POST', batchIds(ids));
       onDone?.();
     },
     'photos',

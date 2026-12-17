@@ -77,7 +77,7 @@ docker compose up -d
 
 Open <http://localhost:8470>, choose a password and log in. **Do this right after the first start:** until a password is set, anyone on your LAN who opens the page first can set it.
 
-ImmaScan has no TLS. Keep it on your LAN and do not expose it to the internet.
+ImmaScan itself speaks plain HTTP. Keep it on your LAN and do not expose it to the internet; for HTTPS on the LAN, put it behind a [reverse proxy with TLS](#reverse-proxy-with-tls).
 
 To get daily updates, install with the updater instead. It is also the installer. See [Updating](#updating).
 
@@ -134,6 +134,16 @@ services:
 | `insightface` (named volume) | `model-insightface` writes, `immascan` and `worker` read at `/model-runner` | InsightFace weights once you accept their licence, the acceptance record and the runner's key (the app and the worker read only the key). |
 
 `./data` and `./export` must be writable by the container user (uid 10001, or the `user:` you set). With the worker on, give `worker` the same `user:` as `immascan`.
+
+### Reverse proxy with TLS
+
+For HTTPS, run [Caddy](https://caddyserver.com/) in front of the app with the two example files in the repository's `deploy/` folder ([`compose.proxy.example.yaml`](deploy/compose.proxy.example.yaml), [`Caddyfile`](deploy/Caddyfile)):
+
+1. Save `compose.proxy.example.yaml` as `compose.override.yaml` next to `compose.yaml` (or merge it into the one you have) and `Caddyfile` next to it.
+2. Set `IMMASCAN_HOST` in `.env` to the name you will open, for example `immascan.lan`, and make that name point to this host (your router's DNS or each device's hosts file).
+3. `docker compose up -d`, then open `https://immascan.lan`.
+
+The app then has no host port of its own: everything goes through Caddy on 443 (80 redirects). The app and Caddy share an internal `edge` network that nothing else joins, and the app trusts `X-Forwarded-*` only from Caddy's fixed address there (`IMMASCAN_TRUSTED_PROXIES`), so the session cookie is marked Secure and the login rate limit counts each device, not the proxy. `IMMASCAN_TRUSTED_PROXIES` must name only the proxy itself (never a subnet, a gateway or `*`): whatever it lists can claim any client address and HTTPS. Caddy issues the certificate from its own authority (`tls internal`): install its root once on each device, from `docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .`. If you have a certificate of your own for the name, use it instead (`tls <cert> <key>` in the Caddyfile, files mounted into the `caddy` service). Do not switch to Let's Encrypt by deleting the `tls` line: that needs ports 80 and 443 reachable from the internet, and ImmaScan is a single-user app meant to stay on the LAN.
 
 ## Scanners
 
@@ -389,13 +399,14 @@ People, named face samples and duplicate hashes always stay. Unnamed faces go wi
 
 ### Where things are
 
-- **Jobs** lists background work (splitting, rendering, faces, exports) with its status. A failed job shows what went wrong, with a Retry button.
+- **Jobs** lists background work (splitting, rendering, faces, exports) with its status, newest first; filter it by status or kind and load older ones with **Load more**. Long jobs (exports, cleanup, re-embedding faces) show how far they are. A failed job shows what went wrong, with a Retry button.
 - **Settings** has these tabs:
-  - **General:** workflow, automatic restoration and its default preset, cleanup after export, life-stage ages, automatic face tags, models, face data.
+  - **General:** workflow, appearance (light, dark or as the device), automatic restoration and its default preset, cleanup after export, life-stage ages, automatic face tags, models, face data.
   - **Scanners**
   - **Drivers & platform:** what this install detects, scanner drivers and the support matrix.
   - **Places & maps:** place packs, offline map regions, online map and search settings, and favourites.
-- **Language** (EN/TR) is in the header; the dark theme follows your system.
+- **Language** (EN/TR) is in the header. The theme follows your device unless you pick light or dark in Settings > General (kept in this browser).
+- **Help** for a setting is behind the (i) next to it: hover, tap or focus it; Escape closes it.
 
 ## Optional parts
 
@@ -486,7 +497,7 @@ The `drivers` container runs with no network at all; you download Epson's files 
 
 **Security model.**
 
-- **Single user, LAN only, plain HTTP.** Set the password right after the first start.
+- **Single user, LAN only, plain HTTP** (HTTPS with the [reverse proxy example](#reverse-proxy-with-tls)). Set the password right after the first start.
 - **Encrypted secrets.** Export-target passwords and keys are encrypted at rest with `data/secret.key` and are never sent back to the browser.
 - **Address checks.** Scanner addresses must be on your local network. Export targets refuse loopback, link-local and cloud-metadata destinations.
 - **Hardened containers.** They run read-only, as a non-root user, with all capabilities dropped and `no-new-privileges`.

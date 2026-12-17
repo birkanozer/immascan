@@ -3,7 +3,7 @@ import {useTranslations} from 'next-intl';
 import {useState} from 'react';
 import {useAlbumName} from '@/components/album-picker';
 import {useAlbums} from '@/lib/albums';
-import {api} from '@/lib/api';
+import {api, batchIds} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {useApi} from '@/lib/geo';
 
@@ -15,7 +15,7 @@ export function AlbumMove({ids, current}: {ids: string[]; current?: string}) {
   const name = useAlbumName();
   const albums = useAlbums();
   const [target, setTarget] = useState<string | null>(null);
-  const move = useApi((to: string) => api(`/albums/${to}/photos`, 'POST', {ids}), 'photos', 'albums');
+  const move = useApi((to: string) => api(`/albums/${to}/photos`, 'POST', batchIds(ids)), 'photos', 'albums');
   const list = albums.data ?? [];
   const chosen = target ?? current ?? list[0]?.id ?? '';
   return (

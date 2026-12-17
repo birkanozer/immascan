@@ -6,6 +6,7 @@ import {useId, useState} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {canDownloadAgain, showLicence} from '@/lib/models';
+import {Help} from '@/components/help';
 
 type Model = {
   id: string;
@@ -225,10 +226,10 @@ export function ModelsSettings() {
         }}
       >
         <div className="field">
-          <label htmlFor={urlId}>{t('runnerUrl')}</label>
-          <small className="hint" id={urlHelpId}>
-            {t('runnerUrlHelp')}
-          </small>
+          <div className="label-row">
+            <label htmlFor={urlId}>{t('runnerUrl')}</label>
+            <Help id={urlHelpId} text={t('runnerUrlHelp')} />
+          </div>
           <input
             id={urlId}
             type="url"

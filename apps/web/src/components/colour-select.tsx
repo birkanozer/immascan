@@ -3,6 +3,7 @@ import {useTranslations} from 'next-intl';
 import {useId} from 'react';
 import {type DefaultPreset, KEEP_TONES, type KeepTone, PRESETS} from '@/lib/colour';
 import type {ColourChoice} from '@/lib/scan';
+import {Help} from './help';
 
 /** Automatic colour correction for one scan, import or scanner preset: follow the setting, on or off. */
 export function ColourSelect({value, onChange, label}: {value: ColourChoice; onChange: (c: ColourChoice) => void; label?: string}) {
@@ -41,12 +42,10 @@ export function DefaultPresetSelect({
   const hintId = `${id}-hint`;
   return (
     <div className="field">
-      <label htmlFor={id}>{label}</label>
-      {hint && (
-        <small className="hint" id={hintId}>
-          {hint}
-        </small>
-      )}
+      <div className="label-row">
+        <label htmlFor={id}>{label}</label>
+        {hint && <Help id={hintId} text={hint} />}
+      </div>
       <select
         id={id}
         value={value ?? ''}
@@ -85,12 +84,10 @@ export function KeepToneSelect({
   const hintId = `${id}-hint`;
   return (
     <div className="field">
-      <label htmlFor={id}>{t('label')}</label>
-      {hint && (
-        <small className="hint" id={hintId}>
-          {hint}
-        </small>
-      )}
+      <div className="label-row">
+        <label htmlFor={id}>{t('label')}</label>
+        {hint && <Help id={hintId} text={hint} />}
+      </div>
       <select
         id={id}
         value={value ?? ''}

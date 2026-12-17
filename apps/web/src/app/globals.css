@@ -46,12 +46,21 @@ label:has(> input:is([type='checkbox'], [type='radio'])) { display: flex; align-
 label > :is(select, textarea, input:not([type='checkbox'], [type='radio'])) { max-width: 32rem; }
 .field { display: grid; gap: 0.25rem; min-width: 0; max-width: 100%; }
 .field > :is(select, textarea, input:not([type='checkbox'], [type='radio'])) { max-width: min(32rem, 100%); box-sizing: border-box; }
+/* settings help: (i) beside the label, popup under the label row across the field's width (components/help.tsx) */
+.label-row { position: relative; display: flex; align-items: center; gap: 0.25rem; min-width: 0; }
+.label-row > :is(h2, h3) { margin-block: 0.5rem; }
+.help-btn { flex: 0 0 auto; min-width: 2.75rem; min-height: 2.75rem; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: help; display: inline-flex; align-items: center; justify-content: center; }
+.help-btn > span { width: 1.25rem; height: 1.25rem; border: 1.5px solid currentColor; border-radius: 50%; font: italic 700 0.8rem/1 Georgia, serif; display: inline-flex; align-items: center; justify-content: center; }
+.help-btn:hover > span { background: color-mix(in srgb, currentColor 12%, transparent); }
+.help-tip { position: absolute; z-index: 30; top: 100%; left: 0; right: 0; max-width: 32rem; box-sizing: border-box; padding: 0.5rem 0.75rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); box-shadow: 0 4px 12px rgb(0 0 0 / 18%); font-size: 0.875rem; font-weight: 400; font-style: normal; overflow-wrap: anywhere; }
+.help-tip[hidden] { display: none; }
 .hint { display: block; font-size: 0.875rem; color: var(--muted); margin: 0 0 0.2rem; max-width: 80ch; overflow-wrap: anywhere; }
 main p { max-width: 80ch; }
 section > :is(label, .field) { margin-block: 0.5rem; } /* stacked fields outside a form (export options) */
 .auth { display: grid; justify-items: center; gap: 1rem; padding-top: 1rem; }
 .auth > .locale-switch { justify-self: end; }
-.auth > img, .auth > picture img { height: 3rem; width: auto; margin-top: 2rem; }
+.auth > img { height: 3rem; width: auto; margin-top: 2rem; }
+.logo-dark { display: none; }
 .auth form { width: 100%; margin: 0; }
 .auth form :is(h1, p) { margin: 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -346,8 +355,12 @@ button.chip { background: none; color: inherit; font: inherit; cursor: pointer; 
   .p-button.p-button-text:not(.p-button-danger) { color: #3a3a63; }
   .p-button.p-button-outlined:not(.p-button-danger) { color: #3a3a63; border-color: #3a3a63; }
 }
-/* dark mode follows the OS (no switch): brand night/lavender/teal (docs/brand/brand-guide.md contrast table); PrimeReact's lara-dark theme is imported in the layout under the same media query */
+/* dark mode follows the OS unless Settings > General forces a theme (lib/theme.ts switches every
+   prefers-color-scheme block on or off, keep them plain): brand night/lavender/teal (docs/brand/brand-guide.md
+   contrast table); PrimeReact's lara-dark theme is imported in the layout under the same media query */
 @media (prefers-color-scheme: dark) {
+  .logo-light { display: none; }
+  .logo-dark { display: revert; }
   :root { color-scheme: dark; --bg: #1b1b33; --muted: #b6b1cc; --accent: #e4572e; --primary-color: #e4572e; accent-color: #5eead4; }
   html { background: var(--bg); }
   .p-button.p-button-text:not(.p-button-danger) { color: #ece6ff; }

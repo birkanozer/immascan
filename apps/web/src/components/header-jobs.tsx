@@ -15,12 +15,14 @@ export function HeaderJobs() {
   const scanning = active.some((j) => j.kind === 'scan');
   const stuck = workerMissing(list?.worker ?? null, active);
   return (
-    <Link href="/jobs" className="jobs-pill" role="status">
-      {/* no value: progress only jumps from 0 to 1 */}
+    <Link href="/jobs" className="jobs-pill">
       <progress aria-hidden="true" />{' '}
-      {scanning ? t('scanning') : t('running', {count: active.length})}
-      {scanning && active.length > 1 ? <> · {t('running', {count: active.length})}</> : null}
-      {stuck ? <> · {t('workerDown')}</> : null}
+      {/* the live region inside the link: as the link's own role, the link lost its name (axe link-name) */}
+      <span role="status">
+        {scanning ? t('scanning') : t('running', {count: active.length})}
+        {scanning && active.length > 1 ? <> · {t('running', {count: active.length})}</> : null}
+        {stuck ? <> · {t('workerDown')}</> : null}
+      </span>
     </Link>
   );
 }

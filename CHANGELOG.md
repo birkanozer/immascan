@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.22.0] - 2026-12-17
+
+### Added
+
+- Jobs: filter the list by status and kind, and load older jobs with **Load more**.
+- Settings > General: **Colour theme**, same as this device (default), light or dark, kept in this browser and applied before the page shows.
+- A reverse-proxy example with HTTPS (Caddy): `deploy/compose.proxy.example.yaml` and `deploy/Caddyfile`, see README "Reverse proxy with TLS".
+
+### Changed
+
+- Settings: each setting's help is behind an (i) next to it (hover, tap or keyboard focus; Escape closes it) instead of a line of text under it.
+- Review and Gallery show every photo; they stopped at the first 200. A batch action on more than 500 selected photos says "Select at most 500 photos at once".
+- Long jobs report how far they are: exports (per photo), cleanup, tiling old masters and re-embedding faces; the Jobs screen shows the percentage and the progress bars fill.
+- A failed export job shows "Some photos were not exported" on the Jobs screen (the job error is the code `export_failed`).
+
+### Fixed
+
+- Header: the running-jobs link keeps its name for screen readers (its live status moved inside it).
+
 ## [v1.21.0] - 2026-12-17
 
 ### Changed

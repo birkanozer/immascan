@@ -18,6 +18,31 @@ export async function api<T = unknown>(path: string, method = 'GET', body?: unkn
   return res.status === 204 ? (undefined as T) : res.json();
 }
 
+/** Every page of a cursor-paged list (`path` has a query string): `{items}` as one list.
+ * shortcut: loads the whole list at once (500 rows a request), fine for a staging area of a few
+ * thousand photos; Review's poll while renders are pending slows with the size (`reviewPollMs`,
+ * about one request a second). Switch to an infinite query (or poll only pending photos) if lists
+ * grow far past that. */
+export async function apiAll<T>(path: string): Promise<{items: T[]}> {
+  const items: T[] = [];
+  let cursor = '';
+  do {
+    const page = await api<{items: T[]; next_cursor: string | null}>(`${path}&limit=500${cursor && `&cursor=${encodeURIComponent(cursor)}`}`);
+    items.push(...page.items);
+    cursor = page.next_cursor ?? '';
+  } while (cursor);
+  return {items};
+}
+
+/** The most ids one batch request takes (the API's limit). */
+export const MAX_BATCH = 500;
+
+/** `{ids}` for a batch request; more than the API takes is refused here with a clear code. */
+export function batchIds(ids: string[]): {ids: string[]} {
+  if (ids.length > MAX_BATCH) throw new ApiError(0, 'too_many_selected');
+  return {ids};
+}
+
 /** Like `api`, for an answer that is raw bytes (the colour table): the bytes and the headers. */
 export async function apiBytes(
   path: string,

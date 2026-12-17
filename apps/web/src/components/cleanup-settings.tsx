@@ -6,6 +6,7 @@ import {ConfirmDialog, confirmDialog} from 'primereact/confirmdialog';
 import {useId} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
+import {Help} from '@/components/help';
 
 type Policy = 'auto' | 'manual' | 'after_days';
 type State = {policy: Policy; days: number; exported: number; scans: number};
@@ -37,10 +38,10 @@ export function CleanupSettings() {
       {s && (
         <>
           <div className="field">
-            <label htmlFor={policyId}>{t('policy')}</label>
-            <small className="hint" id={keepsId}>
-              {t('keeps')}
-            </small>
+            <div className="label-row">
+              <label htmlFor={policyId}>{t('policy')}</label>
+              <Help id={keepsId} text={t('keeps')} />
+            </div>
             <select
               id={policyId}
               aria-describedby={keepsId}

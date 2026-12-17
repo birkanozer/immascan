@@ -3,10 +3,11 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 import pyvips
 from fastapi.testclient import TestClient
-from immascan_api import restore
-from immascan_api.models import Job, Setting
+from immascan_api import jobs, restore
+from immascan_api.models import Job, Photo, Setting
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from test_photos import split_page
@@ -75,6 +76,19 @@ def test_old_masters_are_retiled_once_with_the_same_pixels(
     restore.queue_retile(engine)  # done once: never again
     with Session(engine) as s:
         assert s.query(Job).filter(Job.kind == "masters_retile").count() == jobs == 1
+
+
+def test_retile_reports_progress_per_photo(
+    app_client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    split_page(app_client, data_dir)
+    idle(app_client)
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        n = s.query(Photo).filter(Photo.status.in_(("review", "ready"))).count()
+    seen: list[float] = []
+    monkeypatch.setattr(jobs, "report", lambda _p, f: seen.append(f) or True)
+    restore.masters_retile({})
+    assert n > 1 and seen == [i / n for i in range(1, n + 1)]
 
 
 def test_a_new_data_dir_needs_no_retile(app_client: TestClient) -> None:

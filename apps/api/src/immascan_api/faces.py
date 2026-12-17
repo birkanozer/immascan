@@ -667,7 +667,7 @@ def unlink_crops(data: Path, crops: list[str]) -> None:
         (data / rel).unlink(missing_ok=True)
 
 
-def embed_missing(db: Session, data: Path) -> int:
+def embed_missing(db: Session, data: Path, job: dict[str, Any] | None = None) -> int:
     """Embed every sample that has no vector from the active model, from its stored crop (a
     model switch, or a runner that was down). Old vectors stay. Stops at the first embedder
     error so a dead runner is not asked thousands of times; the job fails and can be retried.
@@ -678,7 +678,9 @@ def embed_missing(db: Session, data: Path) -> int:
         select(FaceSample.id, FaceSample.crop_path).where(FaceSample.id.not_in(have))
     ).all()
     done = 0
-    for sample_id, path in todo:
+    for n, (sample_id, path) in enumerate(todo, 1):
+        if n > 1:  # the previous item is committed (or skipped)
+            jobs.report(job or {}, (n - 1) / len(todo))
         crop = cv2.imread(str(data / path))
         if crop is None or crop.shape[:2] != (CROP, CROP):  # a lost or foreign file
             continue
@@ -699,7 +701,7 @@ def re_embed(payload: dict[str, Any]) -> None:
     engine = make_engine(data / "immascan.db")
     try:
         with Session(engine) as s:
-            embed_missing(s, data)
+            embed_missing(s, data, payload)
     finally:
         engine.dispose()
 

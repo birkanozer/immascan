@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process';
-import {readdirSync} from 'node:fs';
+import {readdirSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {expect, test} from '@playwright/test';
 
@@ -91,4 +91,63 @@ test('import, split, review, ready, export, exiftool read-back', async ({page}) 
     execFileSync('exiftool', ['-s3', '-DateTimeOriginal', join(work, 'export', 'out', f)]).toString().trim(),
   );
   expect(dates.filter((d) => d.startsWith('1975:06:12'))).toHaveLength(1); // the dated photo carries it, the other has none
+});
+
+// m27: the main flow again in Turkish, with a failed export first: a "Folder" target whose path is a
+// file. The export shows the error, marks nothing done and writes nothing; the good target then
+// takes both photos. Leaves Review empty (screens.spec imports its own page next).
+test('Turkish pass: import, split, review, failed export, export', async ({page}) => {
+  await page.goto('/tr/login/');
+  await page.getByLabel('Parola').fill(PASSWORD);
+  await page.getByRole('button', {name: 'Giriş yap'}).click();
+
+  await page.getByRole('link', {name: 'Tara', exact: true}).click();
+  await page.locator('input[type=file]').setInputFiles(join(work, 'in', 'page.jpg'));
+  await expect(page.getByRole('link', {name: 'Böl', exact: true})).toHaveCount(2, {timeout: 60_000}); // newest first, once imported
+  await page.getByRole('link', {name: 'Böl', exact: true}).first().click();
+  await expect(page.getByText('Fotoğraf 2').first()).toBeVisible({timeout: 60_000});
+  await expect(page.getByRole('button', {name: 'Onayla → İncele'})).toBeEnabled();
+  await page.getByRole('button', {name: 'Onayla → İncele'}).click();
+
+  await expect(page.getByRole('heading', {name: 'İncele'})).toBeVisible();
+  await expect(page.getByText('1 / 2')).toBeVisible({timeout: 60_000});
+  const strip = page.getByRole('region', {name: 'Fotoğraflar'});
+  await strip.getByRole('button', {name: 'Seç', exact: true}).click();
+  await strip.getByRole('button', {name: '1. fotoğrafı seç'}).click();
+  await strip.getByRole('button', {name: '2. fotoğrafı seç'}).click();
+  await page.getByRole('button', {name: /Seçili 2 fotoğrafı hazır işaretle/}).click();
+  await expect(page.getByText('İncelenecek fotoğraf yok.')).toBeVisible();
+
+  // a target that fails: its folder path is a regular file
+  writeFileSync(join(work, 'export', 'blocked'), 'not a folder');
+  const sent = () => readdirSync(join(work, 'export', 'out'), {recursive: true}).map(String).filter((f) => f.endsWith('.jpg'));
+  const before = sent().length;
+  await page.getByRole('link', {name: 'Dışa aktar', exact: true}).click();
+  await page.getByLabel('Tür').selectOption('Klasör');
+  await page.getByRole('textbox', {name: 'Ad', exact: true}).fill('Engelli');
+  await page.getByLabel('Klasör yolu').fill('blocked');
+  await page.getByRole('button', {name: 'Hedefi kaydet'}).click();
+  await expect(page.getByText('Engelli', {exact: true}).first()).toBeVisible();
+  await page.getByRole('combobox', {name: /^Hedef( |$)/}).selectOption({label: 'Engelli'});
+  await expect(page.getByRole('checkbox', {checked: true})).toHaveCount(2);
+  await page.getByRole('button', {name: 'Dışa aktar', exact: true}).click();
+  await expect(page.getByText('0 / 2 tamamlandı, 2 başarısız')).toBeVisible({timeout: 90_000});
+  await expect(page.getByText('(Hedef klasöre yazılamıyor.)')).toHaveCount(2);
+  const ready = await page.request.get('/api/photos?status=ready');
+  expect((await ready.json()).items).toHaveLength(2); // nothing marked exported
+  expect(sent()).toHaveLength(before);
+
+  // the job is listed as failed with its code (Jobs filters)
+  await page.getByRole('link', {name: 'İşler', exact: true}).click();
+  await page.getByLabel('Durum').selectOption('failed');
+  await page.getByLabel('İş', {exact: true}).selectOption('export');
+  await expect(page.getByRole('cell', {name: /Bazı fotoğraflar dışa aktarılmadı/})).toHaveCount(1);
+
+  // the good target takes both
+  await page.getByRole('link', {name: 'Dışa aktar', exact: true}).click();
+  await page.getByRole('combobox', {name: /^Hedef( |$)/}).selectOption({label: 'Disk'});
+  await expect(page.getByRole('checkbox', {checked: true})).toHaveCount(2);
+  await page.getByRole('button', {name: 'Dışa aktar', exact: true}).click();
+  await expect(page.getByText('2 / 2 tamamlandı, 0 başarısız')).toBeVisible({timeout: 90_000});
+  expect(sent()).toHaveLength(before + 2);
 });

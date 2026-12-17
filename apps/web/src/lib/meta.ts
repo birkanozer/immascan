@@ -1,4 +1,4 @@
-import {api} from './api';
+import {api, batchIds} from './api';
 import type {PhotoDate} from './dates';
 
 export type PhotoPlace = {name: string; lat: number; lon: number; place_id: string | null};
@@ -28,5 +28,5 @@ export type MetaPatch = {
 export async function patchPhotosMeta(ids: string[], patch: MetaPatch): Promise<PhotoMeta[]> {
   return ids.length === 1
     ? [await api<PhotoMeta>(`/photos/${ids[0]}`, 'PATCH', patch)]
-    : api<PhotoMeta[]>('/photos', 'PATCH', {ids, ...patch});
+    : api<PhotoMeta[]>('/photos', 'PATCH', {...batchIds(ids), ...patch});
 }

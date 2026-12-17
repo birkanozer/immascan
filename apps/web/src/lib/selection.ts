@@ -104,9 +104,11 @@ export function resolveFilmstripClick({
   return {kind: 'select', ids: [], anchor: clicked};
 }
 
-/** How often Review polls its photo list: every second while a render or dust mask is pending, for
- * `windowMs` after the last change; never while a rotation is saving (an answer from before the
- * PATCH would undo the optimistic turn, and previews would be cached under the old geometry). */
+/** How often Review polls its photo list while a render or dust mask is pending, for `windowMs`
+ * after the last change: every second per 500 photos (the list loads whole, one request per 500,
+ * so the API sees about one request a second whatever the size); never while a rotation is saving
+ * (an answer from before the PATCH would undo the optimistic turn, and previews would be cached
+ * under the old geometry). */
 export function reviewPollMs(
   items: readonly {rendered: boolean; dust: {enabled: boolean; mask: boolean}}[] | undefined,
   rotating: boolean,
@@ -114,5 +116,5 @@ export function reviewPollMs(
   windowMs: number,
 ): number | false {
   if (rotating || sinceMs >= windowMs) return false;
-  return items?.some((p) => !p.rendered || (p.dust.enabled && !p.dust.mask)) ? 1000 : false;
+  return items?.some((p) => !p.rendered || (p.dust.enabled && !p.dust.mask)) ? 1000 * Math.max(1, Math.ceil(items.length / 500)) : false;
 }

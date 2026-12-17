@@ -417,11 +417,15 @@ def list_jobs(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     cursor: str | None = None,
     kind: str | None = None,
+    status: JobStatus | None = None,
 ) -> JobPage:
-    """Newest first (UUIDv7 ids sort by creation time); `cursor` is the last id seen."""
+    """Newest first (UUIDv7 ids sort by creation time); `cursor` is the last id seen. A cancelled
+    job is `failed` with error `cancelled`."""
     stmt = select(Job).order_by(Job.id.desc()).limit(limit + 1)
     if kind:
         stmt = stmt.where(Job.kind == kind)
+    if status:
+        stmt = stmt.where(Job.status == status)
     if cursor:
         stmt = stmt.where(Job.id < cursor)
     rows = list(db.scalars(stmt))

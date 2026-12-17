@@ -149,9 +149,10 @@ test('every screen passes axe, light and dark', async ({page}) => {
   await page.locator('input[type=file]').setInputFiles(join(work, 'in', 'page.jpg'));
   // leaving the page does not stop the import: the Jobs screen shows it finishing
   await page.getByRole('link', {name: 'Jobs', exact: true}).click();
-  await expect(page.getByRole('row', {name: /Import.*Done/})).toBeVisible({timeout: 60_000});
+  // newest first: the first Import row is this import (flow.spec's older imports are done already)
+  await expect(page.getByRole('row', {name: /^Import /}).first()).toContainText('Done', {timeout: 60_000});
   await page.getByRole('link', {name: 'Scan', exact: true}).click();
-  await expect(page.getByRole('link', {name: 'Split', exact: true})).toHaveCount(2, {timeout: 30_000}); // newest first
+  await expect(page.getByRole('link', {name: 'Split', exact: true})).toHaveCount(3, {timeout: 30_000}); // newest first; flow.spec made two
   await page.getByRole('link', {name: 'Split', exact: true}).first().click();
   await expect(page.getByText('Photo 2').first()).toBeVisible({timeout: 60_000});
   const split = page.url();
@@ -539,8 +540,10 @@ test('settings/maps redirects to settings/places#maps in EN and TR and passes ax
 });
 
 // Review Focus 5: all four settings pages pass axe at 390 and 1440 px, light and dark, EN and TR;
-// no horizontal overflow at 390 px (including long Turkish help lines); hints wire aria-describedby.
-test('all four settings pages pass axe, fit 390px without overflow, and wire hint descriptions', async ({page}) => {
+// no horizontal overflow at 390 px (including an open tooltip with long Turkish help); help is an (i)
+// tooltip only (m27): no hint lines, each tooltip describes its field, opens on focus, hover and tap,
+// Escape closes it, and axe runs with one open.
+test('all four settings pages pass axe, fit 390px without overflow, and wire help tooltips', async ({page}) => {
   await login(page);
 
   const locales = [
@@ -588,30 +591,47 @@ test('all four settings pages pass axe, fit 390px without overflow, and wire hin
           await expect(page.getByRole('heading', {level: 1, name: heading})).toBeVisible();
           await expect(page.locator('[aria-busy="true"]')).toHaveCount(0, {timeout: 30_000});
           await page.waitForLoadState('networkidle');
-          if (hasHints) await expect(page.locator('.hint').first()).toBeVisible();
-          const unlinkedHints = await page.evaluate(() => {
+          await expect(page.locator('.hint'), `${tag} hint lines`).toHaveCount(0);
+          const tips = page.locator('[role="tooltip"]');
+          if (hasHints) await expect(page.locator('.help-btn').first()).toBeVisible();
+          // each tooltip describes a field (or section) besides its own (i) button
+          const unlinked = await page.evaluate(() => {
             const described = new Set(
-              Array.from(document.querySelectorAll('[aria-describedby]')).flatMap((el) =>
+              Array.from(document.querySelectorAll('[aria-describedby]:not(.help-btn)')).flatMap((el) =>
                 (el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean),
               ),
             );
-            return Array.from(document.querySelectorAll('.hint[id]'))
+            return Array.from(document.querySelectorAll('[role="tooltip"][id]'))
               .filter((el) => !described.has(el.id))
-              .map((el) => el.id);
+              .map((el) => el.textContent?.slice(0, 40));
           });
-          expect(unlinkedHints, `${tag} unlinked hints`).toEqual([]);
+          expect(unlinked, `${tag} tooltips describing no field`).toEqual([]);
+          if (hasHints) {
+            const btn = page.locator('.help-btn').filter({visible: true}).last(); // the last: nearest the page end, worst case for overflow
+            await btn.focus();
+            await expect(tips.filter({visible: true}), `${tag} tooltip on focus`).toHaveCount(1);
+            await page.keyboard.press('Escape');
+            await expect(tips.filter({visible: true}), `${tag} Escape closes`).toHaveCount(0);
+            await btn.blur();
+            await btn.hover();
+            await expect(tips.filter({visible: true}), `${tag} tooltip on hover`).toHaveCount(1);
+            await page.mouse.move(0, 0);
+            await expect(tips.filter({visible: true}), `${tag} tooltip closes on leave`).toHaveCount(0);
+            await btn.click(); // a tap: stays open until a tap elsewhere
+            await expect(tips.filter({visible: true}), `${tag} tooltip on tap`).toHaveCount(1);
+          }
           if (viewport.width === 390) {
-            const {scrollWidth, clientWidth, overflowingHints} = await page.evaluate(() => {
+            const {scrollWidth, clientWidth, overflowing} = await page.evaluate(() => {
               const cw = document.documentElement.clientWidth;
-              const bad = Array.from(document.querySelectorAll('.hint'))
-                .filter((el) => el.getBoundingClientRect().right > cw + 1)
+              const bad = Array.from(document.querySelectorAll('[role="tooltip"]:not([hidden])'))
+                .filter((el) => el.getBoundingClientRect().right > cw + 1 || el.getBoundingClientRect().left < -1)
                 .map((el) => el.textContent?.slice(0, 40) ?? '');
-              return {scrollWidth: document.documentElement.scrollWidth, clientWidth: cw, overflowingHints: bad};
+              return {scrollWidth: document.documentElement.scrollWidth, clientWidth: cw, overflowing: bad};
             });
             expect(scrollWidth, `${tag} horizontal overflow`).toBeLessThanOrEqual(clientWidth);
-            expect(overflowingHints, `${tag} overflowing hints`).toEqual([]);
+            expect(overflowing, `${tag} overflowing tooltip`).toEqual([]);
           }
-          await expectAccessible(page);
+          await expectAccessible(page); // with the tooltip open
         }
       }
     }
@@ -620,6 +640,47 @@ test('all four settings pages pass axe, fit 390px without overflow, and wire hin
 
 // m23 compare bar: left sources, Pin A + +N diff popover (Escape focus return), Alternate swap
 // (including reducedMotion: 'reduce'), local-contrast preview JPEG, axe and 390 px overflow.
+// m27: the theme switch (Settings > General) overrides the OS scheme, before paint after a reload,
+// for our CSS, the PrimeReact theme and the logo; "Same as this device" follows the OS live again.
+test('theme switch forces dark or light over the OS scheme and survives a reload', async ({page}) => {
+  await login(page);
+  const look = () =>
+    page.evaluate(() => ({
+      bg: getComputedStyle(document.body).backgroundColor,
+      prime: getComputedStyle(document.documentElement).getPropertyValue('--text-color').trim(),
+      logo: Array.from(document.querySelectorAll<HTMLImageElement>('header img'))
+        .filter((i) => i.offsetParent !== null)
+        .map((i) => i.src.split('/').pop()),
+    }));
+  const DARK = {bg: 'rgb(27, 27, 51)', prime: '#ffffffde', logo: ['lockup-on-dark.svg']};
+  const LIGHT = {bg: 'rgb(250, 248, 255)', prime: '#4b5563', logo: ['lockup-on-light.svg']};
+  await page.emulateMedia({colorScheme: 'light'});
+  await page.goto('/en/settings/');
+  const theme = page.getByLabel('Colour theme');
+  await theme.selectOption('dark');
+  await expect.poll(look).toEqual(DARK);
+  await page.reload();
+  await expect(theme).toHaveValue('dark');
+  await expect.poll(look).toEqual(DARK);
+  await expectAccessible(page);
+  await page.getByRole('button', {name: 'Delete all face data'}).click(); // a PrimeReact dialog in the forced theme
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('button', {name: 'Cancel'})).toHaveCSS('color', 'rgb(236, 230, 255)'); // brand text on lara-dark
+  await dialog.getByRole('button', {name: 'Cancel'}).click();
+  await expect(dialog).toBeHidden();
+  await page.emulateMedia({colorScheme: 'dark'});
+  await theme.selectOption('light');
+  await expect.poll(look).toEqual(LIGHT);
+  // PrimeReact buttons fade their colours (0.2 s): axe once the danger button is light-themed
+  await expect(page.getByRole('button', {name: 'Delete all face data'})).toHaveCSS('background-color', 'rgb(185, 28, 28)');
+  await expectAccessible(page);
+  await theme.selectOption('system');
+  await expect.poll(look).toEqual(DARK);
+  await page.emulateMedia({colorScheme: 'light'});
+  await expect.poll(look).toEqual(LIGHT);
+});
+
 test('review compare bar covers sources, diff popover, alternate, local contrast, axe and 390px overflow', async ({
   page,
 }) => {

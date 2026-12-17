@@ -1,5 +1,5 @@
 import {afterEach, describe, expect, test} from 'bun:test';
-import {ApiError, apiBytes} from './api';
+import {ApiError, apiAll, apiBytes, batchIds, MAX_BATCH} from './api';
 
 const origFetch = globalThis.fetch;
 
@@ -32,4 +32,24 @@ describe('apiBytes AbortSignal', () => {
       expect((err as DOMException).name).toBe('AbortError');
     }
   });
+});
+
+describe('apiAll', () => {
+  test('follows next_cursor until it ends and joins the items', async () => {
+    const seen: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      seen.push(url);
+      const page = url.includes('cursor=b') ? {items: ['c'], next_cursor: null} : {items: ['a', 'b'], next_cursor: 'b'};
+      return new Response(JSON.stringify(page), {status: 200});
+    }) as typeof fetch;
+    expect(await apiAll<string>('/photos?status=review')).toEqual({items: ['a', 'b', 'c']});
+    expect(seen).toEqual(['/api/photos?status=review&limit=500', '/api/photos?status=review&limit=500&cursor=b']);
+  });
+});
+
+test('batchIds refuses more than the API takes with a code', () => {
+  const ids = Array.from({length: MAX_BATCH}, (_, i) => String(i));
+  expect(batchIds(ids)).toEqual({ids});
+  expect(() => batchIds([...ids, 'x'])).toThrow(new ApiError(0, 'too_many_selected'));
 });

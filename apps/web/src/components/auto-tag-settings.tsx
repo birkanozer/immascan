@@ -5,6 +5,7 @@ import {useId, useState} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {percent} from '@/lib/faces';
+import {Help} from '@/components/help';
 
 type AutoTag = {enabled: boolean; bar: number; default_bar: number; min_bar: number};
 
@@ -45,10 +46,10 @@ export function AutoTagSettings() {
         }}
       >
         <div className="field">
-          <label htmlFor={barId}>{t('bar')}</label>
-          <small className="hint" id={barHelpId}>
-            {t('help', {default: percent(s.default_bar), min})}
-          </small>
+          <div className="label-row">
+            <label htmlFor={barId}>{t('bar')}</label>
+            <Help id={barHelpId} text={t('help', {default: percent(s.default_bar), min})} />
+          </div>
           <input
             id={barId}
             type="number"

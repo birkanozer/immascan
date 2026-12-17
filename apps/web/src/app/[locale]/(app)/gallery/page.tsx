@@ -9,7 +9,7 @@ import {useAlbumName} from '@/components/album-picker';
 import {PhotoDelete} from '@/components/photo-delete';
 import {useRouter} from '@/i18n/navigation';
 import {useAlbums} from '@/lib/albums';
-import {api} from '@/lib/api';
+import {api, apiAll} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 
 type Finished = {id: string; status: 'ready' | 'exported'; album_id: string; rotation: number; updated_at: string};
@@ -33,10 +33,9 @@ function Gallery() {
   const [album, setAlbum] = useState(useSearchParams().get('album') ?? '');
   const [open, setOpen] = useState<Finished | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // shortcut: first 200 finished photos only (like Review), add paging when an install keeps more
   const photos = useQuery({
     queryKey: ['photos', 'finished', album],
-    queryFn: () => api<{items: Finished[]}>(`/photos?status=ready&status=exported&limit=200${album ? `&album=${encodeURIComponent(album)}` : ''}`),
+    queryFn: () => apiAll<Finished>(`/photos?status=ready&status=exported${album ? `&album=${encodeURIComponent(album)}` : ''}`),
   });
   const src = (p: Finished) => `/api/photos/${p.id}/image?variant=preview&r=${p.rotation}&v=${p.updated_at}`;
   const albumOf = (p: Finished) => name(albums.data?.find((a) => a.id === p.album_id));

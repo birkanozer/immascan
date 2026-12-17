@@ -6,6 +6,7 @@ import {api} from '@/lib/api';
 import type {DefaultPreset, KeepTone} from '@/lib/colour';
 import {errorCode, errorKey} from '@/lib/errors';
 import {DefaultPresetSelect, KeepToneSelect} from './colour-select';
+import {Help} from '@/components/help';
 
 type AutoColour = {enabled: boolean; preset: DefaultPreset; keep_tone: KeepTone};
 
@@ -27,19 +28,19 @@ export function AutoColourSettings() {
     <section>
       <h2>{t('title')}</h2>
       <div className="field">
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={saved.data.enabled}
-            disabled={save.isPending}
-            aria-describedby={helpId}
-            onChange={(e) => save.mutate({...saved.data, enabled: e.target.checked})}
-          />
-          {t('label')}
-        </label>
-        <small className="hint" id={helpId}>
-          {t('help')}
-        </small>
+        <div className="label-row">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={saved.data.enabled}
+              disabled={save.isPending}
+              aria-describedby={helpId}
+              onChange={(e) => save.mutate({...saved.data, enabled: e.target.checked})}
+            />
+            {t('label')}
+          </label>
+          <Help id={helpId} text={t('help')} />
+        </div>
       </div>
       <DefaultPresetSelect
         label={t('preset')}

@@ -1,0 +1,47 @@
+# ImmaScan behind a reverse proxy with TLS (Caddy). Save it as compose.override.yaml next to
+# compose.yaml (or merge it into the one you have), put the Caddyfile next to it, then
+# `docker compose up -d`. README: Reverse proxy with TLS. `!reset` needs Docker Compose 2.24+.
+services:
+  immascan:
+    ports: !reset []  # reachable only through Caddy, never as plain HTTP on the LAN
+    environment:
+      # Caddy's fixed address on `edge`, and nothing else: only it may set X-Forwarded-Proto
+      # (Secure cookie) and X-Forwarded-For (login rate limit per client)
+      IMMASCAN_TRUSTED_PROXIES: "172.30.47.10"  # leak-scan: allow (example address)
+    networks: [default, edge]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      IMMASCAN_HOST: ${IMMASCAN_HOST:-immascan.lan}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data  # certificates and Caddy's local CA (its root.crt is what devices trust)
+      - caddy-config:/config
+    networks:
+      edge: {ipv4_address: 172.30.47.10}  # leak-scan: allow (example address)
+      outside: {}  # published ports and, for a public name, Let's Encrypt
+    depends_on:
+      immascan: {condition: service_healthy}
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+networks:
+  edge:  # the app and Caddy only; internal: no route out, nothing else joins it
+    internal: true
+    ipam:
+      config: [{subnet: 172.30.47.0/24}]  # leak-scan: allow (example subnet)
+
+  outside: {}
+
+volumes:
+  caddy-data:
+  caddy-config:

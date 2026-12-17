@@ -13,7 +13,7 @@ import {MetadataPanel} from '@/components/metadata-panel';
 import {PhotoDelete} from '@/components/photo-delete';
 import {type Colour, ColourControls, type Dust, DustControls, DuplicateChip} from '@/components/restore-panel';
 import {Link} from '@/i18n/navigation';
-import {api, apiBytes} from '@/lib/api';
+import {api, apiAll, apiBytes, batchIds} from '@/lib/api';
 import {lutKey, sameColour} from '@/lib/colour';
 import {errorCode, errorKey} from '@/lib/errors';
 import {isInsideMap, isTypingTarget, shouldIgnoreArrowNav} from '@/lib/keyboard';
@@ -147,10 +147,9 @@ function Review() {
   const [view, setView] = useState<'review' | 'ready'>('review'); // which photos the list shows
   const [pendingRotations, setPendingRotations] = useState<Record<string, number>>({});
   const rotating = Object.keys(pendingRotations).length > 0;
-  // shortcut: first 200 photos of the view only, add paging when a session holds more
   const photos = useQuery({
     queryKey: ['photos', view],
-    queryFn: () => api<{items: Photo[]}>(`/photos?status=${view}&limit=200`),
+    queryFn: () => apiAll<Photo>(`/photos?status=${view}`),
     refetchInterval: (q) => reviewPollMs(q.state.data?.items, rotating, Date.now() - pendingSince, POLL_MS),
   });
   const items = useMemo(() => photos.data?.items ?? [], [photos.data?.items]);
@@ -563,7 +562,7 @@ function Review() {
       );
       const gone = new Set(activeSelected);
       try {
-        await api('/photos', 'PATCH', {ids: activeSelected, status: view === 'review' ? 'ready' : 'review'});
+        await api('/photos', 'PATCH', {...batchIds(activeSelected), status: view === 'review' ? 'ready' : 'review'});
         setSelected([]);
         setSelectMode(false);
         setCurrentId(nextId);

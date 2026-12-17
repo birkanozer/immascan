@@ -110,6 +110,7 @@ def run_cleanup(payload: dict[str, Any]) -> None:
             ids = list(db.scalars(stmt))
             for i in range(0, len(ids), 200):  # small transactions: the API shares this DB
                 clear_photos(db, settings.data, settled(db, ids[i : i + 200]))
+                jobs.report(payload, min(1.0, (i + 200) / len(ids)))
     finally:
         engine.dispose()
 

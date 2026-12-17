@@ -123,7 +123,7 @@ def run(client: TestClient, data: Path, photo_ids: list[str], target_id: str, **
     with Session(engine) as s:
         job = s.get(Job, r.json()["job_id"])
         assert job is not None
-        with contextlib.suppress(RuntimeError):  # failures are asserted on the rows
+        with contextlib.suppress(jobs.JobError):  # failures are asserted on the rows
             run_export(job.payload)
     return str(r.json()["job_id"])
 
@@ -238,6 +238,18 @@ def test_failed_export_is_retried_by_the_job(
     with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
         e = s.query(Export).one()
         assert (e.status, e.attempts, e.error) == ("done", 2, None)
+
+
+def test_export_reports_progress_per_photo(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[float] = []
+    monkeypatch.setattr(jobs, "report", lambda _p, f: seen.append(f) or True)
+    ids = [add_photo(app_client, data_dir) for _ in range(2)]
+    tid = folder_target(app_client)
+    (data_dir / "r" / "p.jpg").unlink()  # both share this render: both fail, still counted
+    run(app_client, data_dir, ids, tid)
+    assert seen == [0.5, 1.0]
 
 
 def test_export_rejects_unready_photo(app_client: TestClient, root: Path, data_dir: Path) -> None:
