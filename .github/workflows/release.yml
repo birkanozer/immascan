@@ -159,7 +159,12 @@ jobs:
             echo "::notice::no release tag on $GITHUB_SHA, :latest unchanged"
             exit 0
           fi
-          # shortcut: fails if the tag's build has not finished, re-run this job then
+          # main is pushed seconds after the tag: wait for the tag's build to publish each image
           for image in ghcr.io/birkanozer/immascan ghcr.io/birkanozer/immascan-model ghcr.io/birkanozer/immascan-drivers; do
+            for i in $(seq 1 45); do
+              docker buildx imagetools inspect "$image:$tag" >/dev/null 2>&1 && break
+              [ "$i" = 45 ] && { echo "::error::$image:$tag not published after 15 min"; exit 1; }
+              sleep 20
+            done
             docker buildx imagetools create -t "$image:latest" "$image:$tag"
           done

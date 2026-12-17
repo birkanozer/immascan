@@ -22,7 +22,6 @@
 
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
-- Release workflow: the `latest` retag job on a push to main fails when the tag's image build has not finished yet (every release since at least v1.22.0 when tag and main are pushed together; re-run fixes it). Make the job wait for the tag build (needs/poll) or push main only after the tag build is green.
 - Orientation benchmark (v1.24.0 review nits): a malformed stored `orientation_benchmark` setting would fail Settings and every cut (fall back to v1 instead); a failed benchmark re-queues at every start and shows only in Jobs; the pick rests on one timing run (host load can double v2's time); Settings shows the API container's `IMMASCAN_ORIENTATION` while cuts use the worker's; `measure("v2")` docstring; a hardcoded ". " joins two translated strings.
 - Gate speed: pytest on 6 workers with `--dist loadfile` gains only 1.65x because test_restore.py (22 of the 25 slowest tests, image rendering) stays on one worker; try `--dist load` (test_tiles.py's module fixture then runs once per worker) or split test_restore.py (test bench report 2026-12-17).
 

@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.24.1] - 2026-12-18
+
+### Fixed
+
+- Release workflow: the job that moves `:latest` to a release promoted to main now waits (up to 15 min) for that release's images instead of failing when main is pushed right after the tag; `:latest` had stayed on an old release since v1.20.0.
+
 ## [v1.24.0] - 2026-12-17
 
 ### Added
