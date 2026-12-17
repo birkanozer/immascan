@@ -226,3 +226,26 @@ def test_state_counts_what_clear_would_remove(app_client: TestClient, data_dir: 
         s.flush()
         s.add(Export(photo_id=ids["photo"], target_id=target.id, status="failed"))
     assert app_client.get("/api/cleanup").json()["exported"] == 0  # a failed send keeps it
+
+
+def test_exported_photo_with_missing_master_still_cleans_its_scan(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    """A missing master on an exported photo is not an uncut photo: once every photo of the
+    scan is exported (or deleted), cleanup removes the scan and its raw file too."""
+    ids = seed(app_client, data_dir)
+    (data_dir / "m" / "master.tif").unlink()
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        other = Photo(scan_id=ids["scan"], index=1, rect={}, master_path="m/o.tif", status="ready")
+        s.add(other)
+        s.flush()
+        other_id = other.id
+    run_cleanup({"mode": "exported"})
+    # the exported photo went, but the scan stays while the ready photo is still on it
+    assert counts(app_client)["photos"] == 1 and counts(app_client)["scans"] == 1
+    assert (data_dir / "m" / "scan.tif").exists()
+    # once that second photo is exported too (even without its master), the scan goes
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        s.get_one(Photo, other_id).status = "exported"
+    run_cleanup({"mode": "exported"})
+    assert_cleared(app_client, data_dir, ids)

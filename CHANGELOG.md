@@ -2,7 +2,14 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [v1.15.1] - 2026-12-17
+
+### Fixed
+
+- Photo delete now cancels a photo's queued render, dust or face jobs instead of refusing with 409 `photo_processing` while they wait (running jobs and scan re-cuts still refuse the delete).
+- Cleanup now removes a scan and its raw file even when an exported photo's master file is gone, once every photo cut from the scan is exported or deleted; uncut photos without a master still keep their raw scan.
+- Tests: the 16-bit split test waits for the render job and verifies the rendered image over HTTP instead of calling `imaging.render` directly.
+- Tests: `test_export_carries_the_rotation` rotates through the API and waits for the photo's render jobs instead of racing the background dispatcher.
 
 ## [v1.15.0] - 2026-12-16
 

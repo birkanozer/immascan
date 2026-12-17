@@ -52,11 +52,11 @@ def clear_photos(db: Session, data: Path, photo_ids: list[str], any_status: bool
     stmt = select(Photo).where(Photo.id.in_(photo_ids))
     photos = list(db.scalars(stmt if any_status else stmt.where(Photo.status == "exported")))
     files = [p.master_path for p in photos] + [p.render_path or "" for p in photos]
-    # a raw scan stays while any removed photo has no master crop on disk (never destroy a raw
-    # scan before its master crops exist)
+    # a raw scan stays while any removed non-exported photo has no master crop on disk (never
+    # destroy a raw scan before its master crops exist; an exported photo is already delivered)
     scan_ids = {p.scan_id for p in photos}
     for p in photos:
-        if not (p.master_path and (data / p.master_path).is_file()):
+        if p.status != "exported" and not (p.master_path and (data / p.master_path).is_file()):
             scan_ids.discard(p.scan_id)
     crops = [c for p in photos for c in faces.drop_boxes(db, p.id)]  # unnamed samples go
     for p in photos:

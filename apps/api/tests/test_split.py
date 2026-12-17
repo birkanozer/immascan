@@ -257,7 +257,21 @@ def test_sixteen_bit_page_through_the_job(app_client: TestClient, data_dir: Path
     assert run_job(app_client, "scan_split", scan_id=scan_id)["status"] == "done"
     [photo] = photos(app_client, scan_id)
     assert pyvips.Image.new_from_file(str(data_dir / photo.master_path)).format == "ushort"
-    assert imaging.render(data_dir, photo).format == "uchar"  # the pipeline output, 8-bit sRGB
+    render_jobs = [
+        j
+        for j in app_client.get("/api/jobs", params={"kind": "photo_render"}).json()["items"]
+        if j["payload"].get("photo_id") == photo.id
+    ]
+    assert len(render_jobs) == 1
+    assert wait_job(app_client, render_jobs[0]["id"])["status"] == "done"
+    res = app_client.get(f"/api/photos/{photo.id}/image", params={"variant": "render"})
+    assert res.status_code == 200 and res.headers["content-type"] == "image/jpeg"
+    img = pyvips.Image.new_from_buffer(res.content, "")
+    assert img.format == "uchar"  # the pipeline output, 8-bit sRGB
+    assert abs(img.width - photo.rect["w"]) <= 1 and abs(img.height - photo.rect["h"]) <= 1
+    prev = app_client.get(f"/api/photos/{photo.id}/image", params={"variant": "preview"})
+    assert prev.status_code == 200 and prev.headers["content-type"] == "image/jpeg"
+    assert pyvips.Image.new_from_buffer(prev.content, "").format == "uchar"
 
 
 def test_recut_is_served_fresh(app_client: TestClient, data_dir: Path) -> None:

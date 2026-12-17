@@ -256,6 +256,24 @@ def enqueue_once(db: Session, kind: str, photo_id: str) -> Job:
     return job
 
 
+def _cancel_values() -> dict[str, Any]:
+    return {"status": JobStatus.FAILED, "error": "cancelled", "owner": None, "finished_at": now()}
+
+
+def cancel_queued(db: Session, photo_ids: list[str]) -> None:
+    """Cancel every queued job belonging to these photos (does not commit)."""
+    if not photo_ids:
+        return
+    db.execute(
+        update(Job)
+        .where(
+            Job.status == JobStatus.QUEUED,
+            Job.payload["photo_id"].as_string().in_(photo_ids),
+        )
+        .values(**_cancel_values())
+    )
+
+
 def worker_state() -> Literal["up", "down"] | None:
     """None when this process runs every job; otherwise `up` or `down` for the worker
     container, by the age of its heartbeat file."""
@@ -463,7 +481,7 @@ def cancel_job(job_id: str, db: Db) -> JobOut:
             Job.kind.in_(CANCELLABLE),
             Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
         )
-        .values(status=JobStatus.FAILED, error="cancelled", owner=None, finished_at=now())
+        .values(**_cancel_values())
         .returning(Job)
     ).one_or_none()
     if job is None:

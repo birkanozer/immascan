@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import pyvips
 from fastapi.testclient import TestClient
-from immascan_api import exports, imaging, restore, split
+from immascan_api import exports, imaging, jobs, restore, split
 from immascan_api.models import (
     Export,
     ExportTarget,
@@ -193,13 +193,33 @@ def test_export_carries_the_rotation(
     app_client: TestClient, data_dir: Path, tmp_path: Path
 ) -> None:
     photo = split_page(app_client, data_dir)[0]  # a landscape print
+    # rotate through the API so any already-rendered 0° version is dropped and replaced
+    assert app_client.patch(f"/api/photos/{photo.id}", json={"rotation": 90}).status_code == 200
+    render_jobs = [
+        j
+        for j in app_client.get("/api/jobs", params={"kind": "photo_render"}).json()["items"]
+        if j["payload"].get("photo_id") == photo.id
+    ]
+    assert render_jobs
+    for j in render_jobs:
+        assert wait_job(app_client, j["id"])["status"] == "done"
     engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    rendered_dir, fallback_dir = tmp_path / "rendered", tmp_path / "fallback"
+    rendered_dir.mkdir()
+    fallback_dir.mkdir()
     with Session(engine) as s:
         p = s.get_one(Photo, photo.id)
-        p.rotation = 90
-        out = exports.export_file(data_dir, p, None, 90, tmp_path)
-    img = pyvips.Image.new_from_file(str(out))
-    assert (img.width, img.height, img.format) == (round(p.rect["h"]), round(p.rect["w"]), "uchar")
+        assert p.render_path is not None
+        rendered = exports.export_file(data_dir, p, None, 90, rendered_dir)
+        p.render_path = None  # also cover the unrendered fallback (master + rotation)
+        fallback = exports.export_file(data_dir, p, None, 90, fallback_dir)
+    for out in (rendered, fallback):
+        img = pyvips.Image.new_from_file(str(out))
+        assert (img.width, img.height, img.format) == (
+            round(photo.rect["h"]),
+            round(photo.rect["w"]),
+            "uchar",
+        )
 
 
 def test_ready_and_back(app_client: TestClient, data_dir: Path) -> None:
@@ -308,12 +328,14 @@ def test_exported_photo_with_a_done_export_can_be_deleted_but_a_job_blocks_it(
         s.add(target)
         s.flush()
         s.add(Export(photo_id=ids["photo"], target_id=target.id, status="done"))
-        job = Job(kind="photo_render", payload={"photo_id": ids["photo"]})
+        job = Job(
+            kind="photo_render", payload={"photo_id": ids["photo"]}, status="running", owner="api:1"
+        )
         s.add(job)
         s.flush()
         job_id = job.id
     r = app_client.delete(f"/api/photos/{ids['photo']}")
-    assert (r.status_code, r.json()["detail"]) == (409, "photo_processing")  # a job is queued
+    assert (r.status_code, r.json()["detail"]) == (409, "photo_processing")  # a job is running
     with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
         s.get_one(Job, job_id).status = "done"
     assert app_client.delete(f"/api/photos/{ids['photo']}").status_code == 204
@@ -332,3 +354,36 @@ def test_delete_is_refused_while_the_scan_is_re_cut(app_client: TestClient, data
     with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
         s.get_one(Job, job_id).status = "done"
     assert app_client.delete(f"/api/photos/{ids['photo']}").status_code == 204
+
+
+def test_delete_cancels_queued_photo_jobs_while_running_still_blocks(
+    app_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(jobs, "_claim", lambda *a: None)  # keep queued jobs queued (runner down)
+    [a, b] = add_photos(app_client, 2)
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        for pid in (a, b):
+            s.get_one(Photo, pid).status = "review"
+        a_face = Job(kind="photo_faces", payload={"photo_id": a})
+        a_render = Job(kind="photo_render", payload={"photo_id": a})
+        b_queued = Job(kind="photo_faces", payload={"photo_id": b})
+        b_running = Job(
+            kind="photo_render", payload={"photo_id": b}, status="running", owner="api:1"
+        )
+        s.add_all([a_face, a_render, b_queued, b_running])
+        s.flush()
+        a_face_id, a_render_id, b_queued_id = a_face.id, a_render.id, b_queued.id
+    # all or nothing: b's running job refuses the batch without cancelling a's queued jobs
+    r = app_client.post("/api/photos/delete", json={"ids": [a, b]})
+    assert (r.status_code, r.json()["detail"]) == (409, "photo_processing")
+    assert app_client.get(f"/api/jobs/{a_face_id}").json()["status"] == "queued"
+    assert app_client.delete(f"/api/photos/{b}").json()["detail"] == "photo_processing"
+    # deleting a cancels its own queued jobs and leaves b's queued job alone
+    assert app_client.delete(f"/api/photos/{a}").status_code == 204
+    assert app_client.get(f"/api/photos/{a}").status_code == 404
+    for jid in (a_face_id, a_render_id):
+        body = app_client.get(f"/api/jobs/{jid}").json()
+        assert (body["status"], body["error"]) == ("failed", "cancelled")
+        assert body["finished_at"] is not None
+    assert app_client.post(f"/api/jobs/{a_face_id}/retry").json()["detail"] == "job_cancelled"
+    assert app_client.get(f"/api/jobs/{b_queued_id}").json()["status"] == "queued"

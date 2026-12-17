@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import cleanup, faces, photo_meta, restore, split
+from immascan_api import cleanup, faces, jobs, photo_meta, restore, split
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db
@@ -181,23 +181,30 @@ def patch_photos(body: PhotosPatch, db: Db) -> list[PhotoOut]:
 
 def _delete(db: Session, ids: list[str]) -> None:
     """All or nothing. Rows and files go as in cleanup (named face samples stay); the raw scan
-    goes with its last photo unless a deleted photo was never cut."""
+    goes with its last photo unless a deleted photo was never cut. Queued jobs of the deleted
+    photos are cancelled; running jobs and scan re-cuts still refuse the delete."""
     ids = list(dict.fromkeys(ids))
     rows = list(db.scalars(select(Photo).where(Photo.id.in_(ids))))
     if len(rows) != len(ids):
         raise HTTPException(404, "photo_not_found")
-    # split, crop, render, dust and face jobs may still write
-    busy = select(Job.id).where(
-        Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
+    # running render, dust or face jobs, and queued/running split or crop jobs, may still write
+    running = select(Job.id).where(
+        Job.status == JobStatus.RUNNING,
         Job.payload["photo_id"].as_string().in_(ids),
     )
     recut = any(split._busy(db, scan_id) for scan_id in {p.scan_id for p in rows})
-    if any(p.status == "processing" for p in rows) or db.scalar(busy) is not None or recut:
+    if any(p.status == "processing" for p in rows) or db.scalar(running) is not None or recut:
         raise HTTPException(409, "photo_processing")
     if len(cleanup.settled(db, ids)) != len(ids):
         raise HTTPException(409, "photo_export_open")
-    # shortcut: the checks and the delete are not one transaction, a job queued in between can
-    # still find its photo gone (its handler returns quietly); upgrade if more than one user
+    # cancel queued jobs in the same transaction as clear_photos, then check running again under
+    # the write lock so a job claimed right before this cannot slip past
+    jobs.cancel_queued(db, ids)
+    if db.scalar(running) is not None:
+        db.rollback()
+        raise HTTPException(409, "photo_processing")
+    # shortcut: a job queued in between can still find its photo gone (its handler returns
+    # quietly); upgrade if more than one user
     cleanup.clear_photos(db, Settings.from_env().data, ids, any_status=True)
 
 

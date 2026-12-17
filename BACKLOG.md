@@ -15,8 +15,10 @@
 ### m24-review-layout — unified Instagram-like Review (its own release, after m23) · status: planned (same plan folder, t04)
 - [ ] reproduce the photo scrolling away at 390 px first; pinned photo asserted in Playwright; preset thumbnail strip (tap/hold); edit tool row; desktop same components
 
-### fix batch — Fixes section + flaky test + look pairing · status: planned
-- [ ] the three Fixes entries; `test_photos.py::test_export_carries_the_rotation` flake; look pairing records two looks when the server resolves keep_tone after > 400 ms (v1.15.0 final review)
+### fix batch 2 — after m23 ships · status: planned
+- [ ] look pairing records two looks when the server resolves keep_tone after > 400 ms (v1.15.0 final review; since m23 it also feeds "Before last change" and the +N popover)
+- [ ] e2e `scanners.spec.ts` "two scanners merge into one card": the merged card's Remove button stays disabled (removePath pending) for 15 s; seen twice on 2026-12-17, passed once
+- [ ] photo delete: cancelled queued jobs show as failed rows in the Jobs view; show them as cancelled (v1.15.1 review)
 
 ### m25-restore-presets — distinct presets and Pi speed · status: planned
 - [ ] Strong colour cast and Dark made measurably distinct from Faded on the synthetic + licensed set ; if not clearly distinct, hide them from the preset lists but keep the names valid (user 2026-12-17: photos already on them keep working, nothing deleted); "same as X" when two presets look alike on a photo; yellowed colour portrait not taken for Sepia; kept-tone clipping and preview edge misses (Later "Restoration presets")
@@ -46,9 +48,6 @@
 
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
-- `test_split.py` 16-bit test now calls `imaging.render` directly and can race the render job, so it no longer covers the 16-bit path over HTTP (v1.13.0 loupe change).
-- Photo delete: a queued face job (runner slow or down) blocks delete with 409 `photo_processing` until it runs; consider cancelling the photo's queued jobs on delete instead (v1.13.0 review).
-- Cleanup: an exported photo whose master file is gone now leaves its scan and raw file (keep-raw rule for uncut photos); clean those scans when cleanup runs (v1.13.0 review).
 
 ## Later
 - Desktop app (user 2026-12-15, maybe): plug-and-play installers for Windows, Linux and macOS built with Tauri (system webview, not Electron; small and light on RAM), reusing the Next.js UI with the Python API packaged as a sidecar (PyInstaller). Optional parts that download today (InsightFace weights, place packs, map regions, Epson files) may keep downloading in this version; the goal is install-and-run. Open points: USB scanning outside Linux needs WIA/TWAIN (Windows) and ImageCaptureCore (macOS), so a first version may ship eSCL Wi-Fi scanning and import only; exiftool stays a separate file next to the app (GPL, subprocess only); code signing (Apple developer account and notarization, a Windows certificate). The Docker image stays the server and Raspberry Pi install. Revisits the container-only decision.
