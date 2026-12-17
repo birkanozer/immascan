@@ -4,6 +4,9 @@
 <!-- The user adds anything here, in any form. Claude empties it at every triage. -->
 
 ## Milestones
+
+### m32-review-debug — orientation debug log, pinned-look fix, roomier mobile Review, fixes · status: active
+- [ ] t01 pinned look frozen · t02 mobile Review room · t03 orientation debug log · t04 benchmark fixes · t05 gate speed · t06 docs
 <!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
 <!-- Agreed order (2026-12-14): Fixes + m18 in parallel, then m20 + m19, then m16 + m17 (both shipped), m15 last. One release per milestone. Review-screen fixes (loupe, slider, render status, face-box undo) are done inside m16. -->
 
