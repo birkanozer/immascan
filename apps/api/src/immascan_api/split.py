@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import faces, imaging, jobs, photo_meta, restore, scans
+from immascan_api import faces, imaging, jobs, ocr, photo_meta, restore, scans
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine
@@ -141,6 +141,7 @@ def apply_rects(
             photo.status = "review"  # a new crop is a new picture: it needs a look again
             # the render and the dust mask (master px) belong to the old master
             photo.render_path, photo.dust = None, restore.default_dust(s)
+            photo.printed = None  # the old master's text, in the same commit as the new cut
         for i in gone:
             crops += faces.drop_boxes(s, i)
             s.delete(old[i])
@@ -168,6 +169,7 @@ def apply_rects(
             restore.enqueue_dust(s, photo)
         restore.enqueue_render(s, photo)  # before faces: they read the render, not rebuild it
         faces.enqueue_detect(s, i)
+        ocr.enqueue(s, photo)  # claimed last (jobs.LOW): a hint can wait
     s.commit()
 
 

@@ -27,6 +27,8 @@ type IndexedCandidate = Candidate & {key: string};
 
 export type PlacePickerHandle = {
   flush: (focusOnInvalid: boolean) => Promise<boolean>;
+  /** Type `text` into the place search and focus it (a printed place name, m30). */
+  search: (text: string) => void;
 };
 
 function candidateKey(c: Candidate, idx: number): string {
@@ -350,6 +352,12 @@ export function PlacePicker({
       while (lookupRef.current) await lookupRef.current;
       const starOk = starRef.current ? await starRef.current : true;
       return commitCoords(focusOnInvalid) && starOk;
+    },
+    search(text: string) {
+      enterSeq.current += 1;
+      setTyped(text);
+      setActiveIndex(-1);
+      document.getElementById(inputId)?.focus();
     },
   }));
 

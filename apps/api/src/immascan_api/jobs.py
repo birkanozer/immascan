@@ -31,6 +31,7 @@ RETRY_SECONDS = 30.0  # how long a beat or a result retries on "database is lock
 REPORT_SECONDS = 1.0  # throttle for live progress updates from handlers
 API = "api"  # the API's dispatcher role; also re-queues jobs claimed before owners existed
 PINNED = ("scan",)  # need the scanner (USB bus, drivers volume): always run in the API container
+LOW = ("photo_ocr",)  # hints only: run when nothing else waits, so the next page is cut first
 HEARTBEAT = "worker.heartbeat"  # in the data dir; the worker container touches it while alive
 
 
@@ -57,6 +58,8 @@ def noop(payload: dict[str, Any]) -> None:
 NO_RETRY = ("scan_split", "scan_crop")
 CANCELLABLE = {"tile_region", "geo_pack"}
 HANDLERS: dict[str, Callable[[dict[str, Any]], None]] = {"noop": noop}
+# run in the transaction that marks a job of that kind failed (an error or a crashed worker)
+ON_FAIL: dict[str, Callable[[Session, dict[str, Any]], None]] = {}
 
 
 def sweep_parts(data: Path, *subs: str) -> None:
@@ -145,13 +148,17 @@ def _retry[T](fn: Callable[..., T], *args: Any) -> T:
 def _claim(
     engine: Engine, role: str, where: ColumnElement[bool]
 ) -> tuple[str, str, dict[str, Any], str] | None:
-    """Move the oldest queued job that `where` admits to running, owned by a new claim of
-    `role`. The SELECT comes first so an idle poll takes no write lock; the status guard on the
-    UPDATE keeps the claim atomic when two dispatchers race for the same row."""
+    """Move the oldest queued job that `where` admits (`LOW` kinds after all others) to running,
+    owned by a new claim of `role`. The SELECT comes first so an idle poll takes no write lock;
+    the status guard on the UPDATE keeps the claim atomic when two dispatchers race for the same
+    row."""
     owner = f"{role}:{new_id()}"
     with Session(engine) as s, s.begin():
         job_id = s.scalar(
-            select(Job.id).where(Job.status == JobStatus.QUEUED, where).order_by(Job.id).limit(1)
+            select(Job.id)
+            .where(Job.status == JobStatus.QUEUED, where)
+            .order_by(Job.kind.in_(LOW), Job.id)
+            .limit(1)
         )
         if job_id is None:
             return None
@@ -179,9 +186,13 @@ def _finish(
                 error=error,
                 finished_at=now(),
             )
+            .returning(Job.kind, Job.payload)
         )
+        row = res.first()
+        if row is not None and not done and (hook := ON_FAIL.get(row.kind)):
+            hook(s, row.payload)
         if (
-            res.rowcount == 0  # type: ignore[attr-defined]
+            row is None
             and done
             and s.scalar(
                 select(Job.id).where(
@@ -191,7 +202,7 @@ def _finish(
             is not None
         ):
             return
-    if res.rowcount == 0 and warn_lost:  # type: ignore[attr-defined]
+    if row is None and warn_lost:
         log.warning("job %s: taken for dead before it finished, result dropped", job_id)
 
 

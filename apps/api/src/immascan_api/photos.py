@@ -15,10 +15,16 @@ from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db
 from immascan_api.models import Job, JobStatus, Photo
-from immascan_api.photo_meta import BatchIn, MetaOut, PhotoMetaIn
+from immascan_api.photo_meta import BatchIn, DateIn, MetaOut, PhotoMetaIn
 
 router = APIRouter(prefix="/api/photos", tags=["photos"], dependencies=[Depends(require_session)])
 Status = Literal["processing", "review", "ready", "exported"]
+
+
+class PrintedOut(BaseModel):
+    lines: list[str]
+    date: DateIn | None  # the date hint parsed from `date_line`
+    date_line: str | None
 
 
 class PhotoOut(MetaOut):
@@ -37,6 +43,8 @@ class PhotoOut(MetaOut):
     duplicate_of: str | None
     duplicate_level: str | None
     duplicate_reason: str | None  # hash, embedding or both
+    printed: PrintedOut | None  # text on the print's border (m30): a hint, never applied here
+    printed_pending: bool  # the border is still to be read: Review keeps polling
 
 
 def out(p: Photo) -> PhotoOut:
@@ -57,6 +65,8 @@ def out(p: Photo) -> PhotoOut:
         duplicate_of=p.duplicate_of,
         duplicate_level=p.duplicate_level,
         duplicate_reason=p.duplicate_reason,
+        printed=PrintedOut.model_validate(p.printed) if p.printed else None,
+        printed_pending=p.printed_pending,
         **dict(photo_meta.meta_out(p)),
     )
 
@@ -113,6 +123,7 @@ class PhotoPatch(PhotoMetaIn):
     status: Literal["review", "ready"] | None = None  # the user's call: never out of exported
     colour: restore.ColourOut | None = None  # its `pick` is ignored: the stored one stays
     dust: restore.DustIn | None = None
+    printed_dismissed: Literal[True] | None = None  # drops the printed-text hint
 
 
 @router.patch("/{photo_id}")
@@ -141,6 +152,8 @@ def patch_photo(photo_id: str, body: PhotoPatch, db: Db) -> PhotoOut:
         restore.enqueue_render(db, photo)
     if turned:
         faces.turn_boxes(db, photo.id, turned)
+    if body.printed_dismissed:
+        photo.printed = None
     photo_meta.apply_photo(db, photo, body)
     photo.status = body.status or photo.status
     db.commit()
@@ -189,9 +202,11 @@ def _delete(db: Session, ids: list[str]) -> None:
     rows = list(db.scalars(select(Photo).where(Photo.id.in_(ids))))
     if len(rows) != len(ids):
         raise HTTPException(404, "photo_not_found")
-    # running render, dust or face jobs, and queued/running split or crop jobs, may still write
+    # running render, dust or face jobs, and queued/running split or crop jobs, may still write;
+    # a running border read (jobs.LOW) does not hold a delete up: it drops its result
     running = select(Job.id).where(
         Job.status == JobStatus.RUNNING,
+        Job.kind.not_in(jobs.LOW),
         Job.payload["photo_id"].as_string().in_(ids),
     )
     recut = any(split._busy(db, scan_id) for scan_id in {p.scan_id for p in rows})

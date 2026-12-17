@@ -149,6 +149,7 @@ describe('reviewPollMs', () => {
     expect(reviewPollMs(pending, false, 0, 600_000)).toBe(1000);
     expect(reviewPollMs([{rendered: true, dust: {enabled: true, mask: false}}], false, 0, 600_000)).toBe(1000);
     expect(reviewPollMs(done, false, 0, 600_000)).toBe(false);
+    expect(reviewPollMs([{...done[0], printed_pending: true}], false, 0, 600_000)).toBe(1000);
     expect(reviewPollMs(pending, false, 600_000, 600_000)).toBe(false);
     expect(reviewPollMs(undefined, false, 0, 600_000)).toBe(false);
   });

@@ -699,3 +699,13 @@ def test_complete_marks_done_and_finish_accepts_it(
     body = app_client.get(f"/api/jobs/{job_id}").json()
     assert (body["status"], body["progress"], body["error"]) == ("done", 1.0, None)
     assert body["finished_at"] is not None
+
+
+def test_low_priority_kinds_wait_for_the_rest(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _authed_client(monkeypatch) as c:
+        engine: Engine = c.app.state.engine  # type: ignore[attr-defined]
+        ocr_id = add_job(c, kind="photo_ocr", payload={"photo_id": "x"})
+        later_id = add_job(c, kind="tile_region", payload={})
+        assert [jobs._claim(engine, "w", true())[0] for _ in range(2)] == [later_id, ocr_id]  # type: ignore[index]

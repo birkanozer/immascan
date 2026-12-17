@@ -1,5 +1,6 @@
 import {api, batchIds} from './api';
 import type {PhotoDate} from './dates';
+import type {Printed} from './printed';
 
 export type PhotoPlace = {name: string; lat: number; lon: number; place_id: string | null};
 /** What `PATCH /api/photos[/{id}]` returns for one photo. */
@@ -12,6 +13,8 @@ export type PhotoMeta = {
   album_id: string; // 'default' for the Default album
   date_from_album: boolean; // the value came from the album's bulk date (or place)
   place_from_album: boolean;
+  printed?: Printed | null; // text on the print's border, a hint (m30)
+  printed_pending?: boolean; // the border is still to be read
 };
 export type MetaField = 'date' | 'place' | 'description';
 /** Fields left out are unchanged; `place: null` clears the place; `*_from_album: true` clears the
@@ -23,6 +26,11 @@ export type MetaPatch = {
   date_from_album?: true;
   place_from_album?: true;
 };
+
+/** Drop the printed-text hint of one photo. */
+export async function dismissPrinted(id: string): Promise<PhotoMeta> {
+  return api<PhotoMeta>(`/photos/${id}`, 'PATCH', {printed_dismissed: true});
+}
 
 /** Apply `patch` to one photo (`PATCH /photos/{id}`) or several (`PATCH /photos`). */
 export async function patchPhotosMeta(ids: string[], patch: MetaPatch): Promise<PhotoMeta[]> {

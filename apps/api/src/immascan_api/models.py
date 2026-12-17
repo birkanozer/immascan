@@ -235,6 +235,10 @@ class Photo(Base):
         ForeignKey("places.id", ondelete="SET NULL"), default=None
     )
     description: Mapped[str | None] = mapped_column(Text, default=None)
+    # border text (m30, ocr.py): {"lines": [...], "date": {kind, from, to, text} | None,
+    # "date_line": str | None}; None: nothing read, or the user dismissed the hint
+    printed: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    printed_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     album_id: Mapped[str | None] = mapped_column(  # None: the built-in Default album
         ForeignKey("albums.id", ondelete="SET NULL"), default=None
     )

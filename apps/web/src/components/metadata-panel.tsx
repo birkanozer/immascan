@@ -3,7 +3,8 @@ import {useLocale, useTranslations} from 'next-intl';
 import {useEffect, useId, useMemo, useRef, useState} from 'react';
 import {parseDate, previewDate} from '@/lib/dates';
 import {errorCode, errorKey} from '@/lib/errors';
-import {type MetaPatch, patchPhotosMeta, type PhotoMeta, type PhotoPlace} from '@/lib/meta';
+import {dismissPrinted, type MetaPatch, patchPhotosMeta, type PhotoMeta, type PhotoPlace} from '@/lib/meta';
+import {printedOffer} from '@/lib/printed';
 import {revertPatches, snapshot} from '@/lib/undo-meta';
 import {createWriteQueue, syncServerSeeds, type WriteQueue} from '@/lib/write-queue';
 import {useBeforeLeave} from './editor-tabs';
@@ -349,6 +350,27 @@ export function MetadataPanel({
     descDraft !== null ? descDraft.value : batch ? (batchApplied.description ?? '') : (first?.description ?? '');
   const shownPlace = batch ? (batchApplied.place ?? null) : (first?.place ?? null);
 
+  const offer = batch || !first ? null : printedOffer(first.printed, first.date);
+
+  /** The printed date goes through the date field's own save (queue, Undo, album flag). */
+  function applyPrinted() {
+    if (!offer?.date?.text) return;
+    const next = {ids: [...photoIds], value: offer.date.text};
+    dateDraftRef.current = next;
+    setDateDraft(next);
+    offerDate(false);
+  }
+
+  async function dismissPrintedHint() {
+    if (!first) return;
+    clearError('date');
+    try {
+      onSaved?.([await dismissPrinted(first.id)]);
+    } catch (err) {
+      if (mountedRef.current) setFieldErrors((prev) => ({...prev, date: errorCode(err)}));
+    }
+  }
+
   function renderUndo(field: FieldName) {
     if (!undoState || undoState.field !== field) return null;
     return (
@@ -375,6 +397,40 @@ export function MetadataPanel({
             ×
           </button>
         </p>
+      )}
+
+      {offer && (
+        <div className="meta-printed" role="group" aria-label={t('printedTitle')}>
+          {offer.date && (
+            <p>
+              <span>{t('printedDate', {line: offer.dateLine ?? '', date: previewDate(offer.date, locale)})}</span>
+              <button type="button" className="btn btn-sm" disabled={undoPending} onClick={applyPrinted}>
+                {t('printedApply')}
+              </button>
+            </p>
+          )}
+          {offer.places.length > 0 && (
+            <p>
+              <span>{t('printedText')}</span>
+              {offer.places.map((line) => (
+                <button
+                  key={line}
+                  type="button"
+                  className="btn btn-sm"
+                  aria-label={t('printedSearchPlace', {text: line})}
+                  onClick={() => placeRef.current?.search(line)}
+                >
+                  {line}
+                </button>
+              ))}
+            </p>
+          )}
+          <p>
+            <button type="button" className="btn btn-sm" onClick={() => void dismissPrintedHint()}>
+              {t('printedDismiss')}
+            </button>
+          </p>
+        </div>
       )}
 
       <div className="meta-field">

@@ -8,7 +8,7 @@ import immascan_api.db
 import pytest
 import pyvips
 from fastapi.testclient import TestClient
-from immascan_api import embeddings, imaging
+from immascan_api import embeddings, imaging, ocr
 from immascan_api.main import create_app
 from sqlalchemy import URL, create_engine
 
@@ -41,10 +41,11 @@ def data_dir(
 def no_learned_models(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Results on synthetic prints must not depend on whether this host has the orientation or
-    the embedding model (synthetic prints look alike to DINOv2: cosine up to ~0.94): tests see
-    the other weights only (a test that wants one points the dir back)."""
-    hidden = {imaging.ORIENT_MODEL, imaging.ORIENT_HEAD, embeddings.MODEL_FILE}
+    """Results on synthetic prints must not depend on whether this host has the orientation, the
+    embedding or the OCR model (synthetic prints look alike to DINOv2: cosine up to ~0.94; OCR
+    would add a job to every cut): tests see the other weights only (a test that wants one
+    points the dir back)."""
+    hidden = {imaging.ORIENT_MODEL, imaging.ORIENT_HEAD, embeddings.MODEL_FILE, ocr.DET, ocr.REC}
     real = next(filter(None, map(imaging.weights_file, hidden)), None)
     if real is None:
         return

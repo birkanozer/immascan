@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.23.0] - 2026-12-17
+
+### Added
+
+- Review > Details: a date a photo lab printed on the white border ("JUN 74", "12.08.1983") is read after the cut and offered as "Printed on the print: JUN 74 → June 1974" with **Use this date** (with Undo) or **Dismiss printed text**; other printed words search places. Never written without you; month and full dates only. A small text-recognition model (PP-OCRv3, Apache-2.0) ships in the image and runs as a background job after the other waiting work, about half a second per photo on a PC.
+
 ## [v1.22.0] - 2026-12-17
 
 ### Added

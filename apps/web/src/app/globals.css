@@ -75,6 +75,8 @@ section > :is(label, .field) { margin-block: 0.5rem; } /* stacked fields outside
 .meta-date-preview { font-size: 0.85rem; opacity: 0.85; min-height: 1.25em; }
 .meta-field-error { color: #b91c1c; font-size: 0.85rem; }
 .meta-batch-note { font-size: 0.9rem; opacity: 0.9; }
+.meta-printed { display: grid; gap: 0.35rem; padding: 0.5rem 0.75rem; border: 1px solid var(--accent); border-radius: 8px; font-size: 0.9rem; }
+.meta-printed p { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; overflow-wrap: anywhere; }
 .btn-sm { padding: 0.2rem 0.5rem; font-size: 0.85rem; }
 .place-picker { display: grid; gap: 0.45rem; }
 .place-current { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; padding: 0.35rem 0.5rem; border: 1px solid var(--line); border-radius: 6px; background: color-mix(in srgb, currentColor 4%, transparent); }

@@ -48,6 +48,7 @@ A shoebox of prints is a weekend of cropping, rotating and typing dates into a p
 - **Automatic split.** Prints are found, straightened, cut from the full-resolution scan and turned upright (face vote plus an orientation model). Every box can be fixed by mouse or keyboard.
 - **Non-destructive restoration.** Optional colour restoration with every step adjustable, instant in-browser colour preview, dust and scratch repair from a mask you approve, zoom and a full-resolution loupe. The scan is never altered: settings are stored and the photo is re-rendered from the master crop.
 - **Fuzzy dates.** `1975`, `summer 1975`, `12.06.1975`, `1970s`, `c. 1960`, in English or Turkish. No precision is invented.
+- **Printed dates.** A date a photo lab printed on the white border ("JUN 74", "12.08.1983") is read and offered as a hint you apply or dismiss; it is never written by itself.
 - **Places and maps.** Offline GeoNames place packs, favourites, a map picker with online or offline (Protomaps) tiles, and Nominatim search if you turn it on.
 - **People.** Local face detection and recognition, life stages from a birth date (a year, a month and year, or a full date), suggestions, and automatic tags for clear matches that you confirm.
 - **Duplicates.** Image hashes plus an image embedding catch rescans that are turned, cropped a little or recoloured, including photos exported earlier.
@@ -320,6 +321,8 @@ On 129 more archive scans, mostly 19th-century albumen prints and cards, the rul
 ### 4. Date, place and maps
 
 **Date.** In the **Details** tab, type a date the way you would say it: `1975`, `summer 1975`, `12.06.1975`, `1970s`, `c. 1960`, in English or Turkish. The line below shows how it was understood. Exact dates, months and years become real date tags; seasons, decades, ranges and "circa" are written as a keyword. Date and description save automatically when you leave the field (with an **Undo** button), and an invalid date stays until fixed.
+
+**Printed on the print.** Many lab prints carry a date (and sometimes a place or the lab's name) on their white border. After a cut, ImmaScan reads the border with a small text-recognition model (PP-OCR, Apache-2.0, in the image) as a background job that runs after the other waiting work, about half a second per photo on a PC. A date it is sure of shows above the date field as "Printed on the print: JUN 74 → June 1974" with **Use this date** (saved like a typed date, with **Undo**); other printed words are buttons that search places for that text. **Dismiss printed text** removes the hint. Nothing is written without you, and a photo cut again is read again. Only text on a light paper border is read, not text inside the picture or on a black border. A month or a full date is offered, never a bare year such as `1974` (it could be the lab's order number). Numbers are read day first (`12.08.83` is 12 August), US order only when day first is impossible (`08/25/83`).
 
 **Place.** The **Details** tab combines place search, suggestions and the map in one panel. Picking a place saves at once with **Undo**. Places come from several sources:
 
@@ -623,6 +626,7 @@ ImmaScan is source-available under the [PolyForm Noncommercial License 1.0.0](LI
 | SFace | face recognition | Apache-2.0 | in the image (fetched at build, sha256-pinned) |
 | MI-GAN | filling larger dust and scratch defects | MIT (weights); trained on Places2, whose terms are research-oriented | in the image (fetched at build, sha256-pinned) |
 | DINOv2 ViT-S/14 with registers (8-bit ONNX) | near-duplicate detection | Apache-2.0 | in the image (fetched at build, sha256-pinned) |
+| PP-OCRv3 English detection + recognition (PaddleOCR, RapidOCR's ONNX export) | dates printed on the print's border | Apache-2.0 | in the image (fetched at build, sha256-pinned) |
 | orientation-v1 (our own) | orientation of photos without clear faces | PolyForm Noncommercial 1.0.0; start weights BSD-3-Clause (torchvision); trained on CC BY 2.0 Open Images photos, each author credited in the `images.csv.gz` asset of the [`orientation-v1` release](https://github.com/birkanozer/immascan/releases/tag/orientation-v1) | fetched at build from that release ([model card](models/orientation/MODEL_CARD.md)) |
 | orientation-v2 (our own, opt-in) | orientation with `IMMASCAN_ORIENTATION=v2` | PolyForm Noncommercial 1.0.0; a head on the DINOv2 model above (Apache-2.0); trained on the same CC BY 2.0 photos as v1, each author credited in the `images.csv.gz` asset of the [`orientation-v1` release](https://github.com/birkanozer/immascan/releases/tag/orientation-v1) | fetched at build from the [`orientation-v2` release](https://github.com/birkanozer/immascan/releases/tag/orientation-v2) ([model card](models/orientation/MODEL_CARD.md)) |
 | InsightFace buffalo_l, buffalo_s | more accurate recognition | non-commercial | never in an image: the face recognition runner downloads them into its volume after you accept the licence in Settings |

@@ -14,8 +14,6 @@
 - [ ] preset strip thumbnails (the photo drawn in each preset, from m23's design): still name buttons after m25, waiting for the tool-row sign-off above (their look belongs to it); cost is no longer the obstacle: `GET /colour/presets` already renders the five looks on a ~150 kpx copy (~0.6 s on x86), so thumbnails could be served from it; a keyboard way to preview a preset without applying it (m24 peek is pointer-only)
 - [ ] user look at milestone exit: Strong colour cast now also takes a scene's own tint, and Dark's milder lift on the real dark scans (numbers in reports/20261217_0727_presets; no contact sheets were made unattended); whether automatic restoration should pick Dark for dark prints again (still Faded colour, user 2026-12-14)
 
-### m30-ocr-dates — printed date/place text on borders · status: planned (only if time is left; permissive OCR model only)
-
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
 - Gate speed: pytest on 6 workers with `--dist loadfile` gains only 1.65x because test_restore.py (22 of the 25 slowest tests, image rendering) stays on one worker; try `--dist load` (test_tiles.py's module fixture then runs once per worker) or split test_restore.py (test bench report 2026-12-17).
@@ -36,5 +34,6 @@
 - Duplicates: the Review compare view for two photos with different aspect ratios (m28 left it: `components/compare.tsx` and the Review page belonged to m23/m24 that night).
 - mDNS discovery: a scanner that answers with the PTR record alone (no SRV/TXT in the same reply) is not listed, and on a multi-homed host the query leaves only through the default route; verify on a Pi with the host network (m28).
 - Model runner image trim: built and smoke-tested on amd64 only; build the arm64 image once and run the same smoke test (m28).
+- Printed border dates (m30): measured on synthetic prints only; check hint rate and wrong hints on the user's real lab prints and the time per photo on a Pi 5; options seen in the spike: a Latin recognition model for Turkish place text (İ, Ş, Ğ), camera date imprints inside the picture (orange seven-segment digits), scans of print backs (lab stamps), text on black borders, a backfill job for photos cut before m30.
 
 ## Debate
