@@ -9,7 +9,7 @@
 
 <!-- Night run (user 2026-12-17): after the weekly token reset, work this queue top to bottom unattended; each milestone is gated, released to dev and promoted to main on its own. Items that need the user's hardware, data, accounts or a product decision stay in Later. -->
 
-### m25-restore-presets — distinct presets and Pi speed · status: built on feature/m25-restore-presets, exit review pending
+### m25-restore-presets — distinct presets and Pi speed · status: shipped v1.21.0; open: the user sign-off items below
 - [ ] Review tools (needs the user's sign-off at milestone exit): m24 replaced the m23 design's Instagram-like Tone / Local contrast / Strength / Advanced tool row (one tool open at a time) with the existing Review tabs plus icons (DECISIONS, m24); build that row if the user still wants it
 - [ ] preset strip thumbnails (the photo drawn in each preset, from m23's design): still name buttons after m25, waiting for the tool-row sign-off above (their look belongs to it); cost is no longer the obstacle: `GET /colour/presets` already renders the five looks on a ~150 kpx copy (~0.6 s on x86), so thumbnails could be served from it; a keyboard way to preview a preset without applying it (m24 peek is pointer-only)
 - [ ] user look at milestone exit: Strong colour cast now also takes a scene's own tint, and Dark's milder lift on the real dark scans (numbers in reports/20261217_0727_presets; no contact sheets were made unattended); whether automatic restoration should pick Dark for dark prints again (still Faded colour, user 2026-12-14)
