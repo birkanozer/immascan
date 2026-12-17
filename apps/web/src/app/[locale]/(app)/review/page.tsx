@@ -4,7 +4,7 @@ import {useSearchParams} from 'next/navigation';
 import {useTranslations} from 'next-intl';
 import {Suspense, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AlbumMove} from '@/components/album-move';
-import {Compare, type Look} from '@/components/compare';
+import {Compare, type DiffSide} from '@/components/compare';
 import {DustEditor} from '@/components/dust-editor';
 import {type BeforeLeaveHandler, EditorContext, EditorTabs, isTabId, type TabId} from '@/components/editor-tabs';
 import {useFaceEditor} from '@/components/face-editor';
@@ -18,13 +18,41 @@ import {lutKey, sameColour} from '@/lib/colour';
 import {errorCode, errorKey} from '@/lib/errors';
 import {isInsideMap, isTypingTarget, shouldIgnoreArrowNav} from '@/lib/keyboard';
 import type {PhotoMeta} from '@/lib/meta';
-import {LOOK_REST_MS, previousLook, type Rested, rest} from '@/lib/looks';
+import {differingSettings, lookLabel} from '@/lib/look-diff';
+import {
+  clearGeometryPending,
+  type CompareSource,
+  confirmedGeometry,
+  isOriginalLook,
+  keepPlaceholder,
+  LOOK_REST_MS,
+  leftSide,
+  lookKey,
+  markGeometryPending,
+  needsLutPreview,
+  needsServerPreview,
+  type PinnedLook,
+  PREVIEW_CACHE_MAX,
+  photoGeometry,
+  pinLook,
+  previewLookKey,
+  previousLook,
+  type Rested,
+  resolveDiffSide,
+  rest,
+  staleCacheEntries,
+  syncCompareSource,
+  syncPin,
+  syncPreviewTarget,
+} from '@/lib/looks';
 import {isBatchSelection, nextPhotoAfterReady} from '@/lib/selection';
 
 type Photo = PhotoMeta & {
   scan_id: string;
   index: number;
   rotation: number;
+  deskew_deg: number;
+  rect?: Partial<{cx: number; cy: number; w: number; h: number; angle: number}>;
   orientation_unsure: boolean;
   updated_at: string;
   rendered: boolean;
@@ -38,15 +66,51 @@ type Photo = PhotoMeta & {
 const POLL_MS = 10 * 60_000; // a render on a Pi takes seconds to a minute; a long queue more
 const RENDER_SPINNER_DELAY_MS = 300;
 const TAB_STORAGE_KEY = 'immascan:review:tab';
-const ORIGINAL: Look = {lut: null, strength: 0};
+
+const bytesToDataUrl = (bytes: Uint8Array, mime: string): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error ?? new Error('preview_decode'));
+    reader.readAsDataURL(new Blob([bytes.slice()], {type: mime}));
+  });
 
 /** The colour table of these settings for this photo: full strength, no CLAHE (the browser blends
  * the strength, the render adds local contrast). Shared by the live preview and "Show what changed". */
-const lutQuery = (photoId: string | undefined, colour: Colour | null | undefined) => ({
-  queryKey: ['lut', photoId, colour?.enabled ? lutKey(colour) : null],
-  queryFn: async () => {
-    const {bytes, headers} = await apiBytes(`/photos/${photoId}/colour/lut`, 'POST', {...colour!, strength: 100, clahe: false});
+const lutQuery = (photoId: string | undefined, geometry: string, colour: Colour | null | undefined) => ({
+  queryKey: ['lut', photoId, geometry, colour?.enabled ? lutKey(colour) : null],
+  queryFn: async ({signal}: {signal: AbortSignal}) => {
+    const {bytes, headers} = await apiBytes(
+      `/photos/${photoId}/colour/lut`,
+      'POST',
+      {...colour!, strength: 100, clahe: false},
+      signal,
+    );
     return {n: Number(headers.get('X-Lut-Size')), table: bytes};
+  },
+  staleTime: Infinity,
+  gcTime: 60_000,
+});
+
+/** Preview-size JPEG for looks with local contrast (CLAHE): cached per photo, geometry and look. */
+const previewQuery = (photoId: string | undefined, geometry: string | null, colour: Colour | null | undefined) => ({
+  queryKey: ['colour-preview', photoId, geometry, colour?.enabled ? previewLookKey(colour) : null],
+  queryFn: async ({signal}: {signal: AbortSignal}) => {
+    const {enabled, strength, clahe, advanced, preset, keep_tone} = colour!;
+    const {bytes} = await apiBytes(
+      `/photos/${photoId}/colour/preview`,
+      'POST',
+      {
+        enabled,
+        strength,
+        clahe,
+        advanced,
+        preset,
+        keep_tone,
+      },
+      signal,
+    );
+    return bytesToDataUrl(bytes, 'image/jpeg');
   },
   staleTime: Infinity,
   gcTime: 60_000,
@@ -146,37 +210,64 @@ function Review() {
     }
   }
 
+  const [pendingRotations, setPendingRotations] = useState<Record<string, number>>({});
+  const geometry = photo ? photoGeometry(photo) : '';
+  const previewGeometry = confirmedGeometry(photo?.id, geometry, pendingRotations);
+
   // instant preview: unsaved (or saved, not yet rendered) colour settings drawn in the browser
   // from the server's colour table, until the render of those settings is there
   const [live, setLive] = useState<{id: string; colour: Colour} | null>(null);
   const liveColour = live && photo && live.id === photo.id && (!sameColour(live.colour, photo.colour) || !photo.rendered) ? live.colour : null;
   // a dragged Advanced slider asks for one table when it rests 100 ms, not one per step (each
   // is a parameter fit on the server); strength is blended here and needs none
-  const [lutColour, setLutColour] = useState<{id: string; colour: Colour} | null>(null);
-  const wanted = liveColour && photo ? `${photo.id}:${lutKey(liveColour)}` : null;
-  const liveRef = useRef(liveColour);
+  const [lutColour, setLutColour] = useState<{id: string; geometry: string; colour: Colour} | null>(null);
+  const liveNeedsLut = needsLutPreview(liveColour);
+  const syncedLutColour = syncPreviewTarget(lutColour, photo?.id, geometry, liveNeedsLut);
+  if (lutColour !== syncedLutColour) {
+    setLutColour(syncedLutColour);
+  }
+  const wanted = liveNeedsLut && photo ? `${photo.id}:${geometry}:${lutKey(liveColour!)}` : null;
+  const liveRef = useRef<{id: string; geometry: string; colour: Colour} | null>(null);
   useEffect(() => {
-    liveRef.current = liveColour;
+    liveRef.current = photo && liveColour ? {id: photo.id, geometry, colour: liveColour} : null;
   });
   useEffect(() => {
     if (!wanted) return;
-    const timer = setTimeout(() => liveRef.current && setLutColour({id: wanted.split(':')[0], colour: liveRef.current}), 100);
+    const timer = setTimeout(() => liveRef.current && setLutColour(liveRef.current), 100);
     return () => clearTimeout(timer);
   }, [wanted]);
-  const lutFor = lutColour && photo && lutColour.id === photo.id && liveColour?.enabled ? lutColour.colour : null;
+  const lutFor = syncedLutColour ? syncedLutColour.colour : null;
   const lut = useQuery({
-    ...lutQuery(photo?.id, lutFor),
+    ...lutQuery(photo?.id, geometry, lutFor),
     enabled: !!lutFor?.enabled,
-    // the last table of this photo stays up while the next one loads (latest wins)
-    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === photo?.id ? prev : undefined),
+    // the last table of this photo stays up while the next one loads (latest wins),
+    // but drops when LUT preview turns off so switching back never flashes a stale preset
+    placeholderData: (prev, prevQuery) =>
+      keepPlaceholder(Boolean(lutFor), prevQuery?.queryKey, photo?.id, geometry) ? prev : undefined,
   });
 
-  // "Show what changed": the look shown before the latest change against the one shown now, both
-  // drawn from the original through their tables; the original when no earlier look rested.
-  // shortcut: compares colour tables and strength only, so a change of local contrast (CLAHE, added by the render) alone shows no difference; compare render previews if that matters
+  // A/B compare sources (Original / Pinned A / Before last change) and "Show what changed" diff map.
+  // Pinned A clears automatically on photo switch or rotation/crop change via syncPin; compareSource
+  // resets to 'original' on photo switch so 'before' never leaks onto the next photo's first edit.
   const [diffOn, setDiffOn] = useState(false);
+  const [sourceState, setSourceState] = useState<{photoId: string | null; source: CompareSource}>({
+    photoId: null,
+    source: 'original',
+  });
+  const [pinned, setPinned] = useState<PinnedLook<Colour> | null>(null);
+  const curPhotoId = photo?.id ?? null;
+  const syncedPin = photo ? syncPin(pinned, photo.id, geometry) : null;
+  if (pinned && syncedPin !== pinned) {
+    setPinned(null);
+  }
+  const compareSource = syncCompareSource(sourceState.source, sourceState.photoId, curPhotoId, syncedPin !== null);
+  if (sourceState.photoId !== curPhotoId || sourceState.source !== compareSource) {
+    setSourceState({photoId: curPhotoId, source: compareSource});
+  }
+  const setCompareSource = (source: CompareSource) => setSourceState({photoId: curPhotoId, source});
+
   const shown = photo ? (liveColour ?? photo.colour) : null;
-  const shownKey = photo && shown ? `${photo.id}:${shown.enabled ? `${lutKey(shown)}:${shown.strength}` : 'off'}` : null;
+  const shownKey = photo && shown ? `${photo.id}:${lookKey(shown)}` : null;
   const shownRef = useRef(shown);
   useEffect(() => {
     shownRef.current = shown;
@@ -187,13 +278,88 @@ function Review() {
     const timer = setTimeout(() => setRested((r) => (shownRef.current ? rest(r, shownKey, shownRef.current) : r)), LOOK_REST_MS);
     return () => clearTimeout(timer);
   }, [shownKey]);
-  const previous = photo && shownKey ? previousLook(rested, photo.id, shownKey) : null;
-  const fromLut = useQuery({...lutQuery(photo?.id, previous), enabled: diffOn && !!previous?.enabled});
-  // the live look reuses the preview's (debounced) table, one fetch per rest; until that table is
-  // the one for these settings (debounce, placeholder) the look is still loading, not "no change"
-  const toLut = useQuery({...lutQuery(photo?.id, photo?.colour), enabled: diffOn && !liveColour && !!photo?.colour.enabled});
+
+  const hasBefore = Boolean(photo && shownKey && previousLook(rested, photo.id, shownKey) !== null);
+  const resolvedLeft =
+    photo && shownKey
+      ? leftSide(compareSource, {photoId: photo.id, geometry, shownKey, rested, pinned: syncedPin})
+      : ({kind: 'original', look: null} as const);
+  const leftLook = resolvedLeft.look;
+  const comparingDuplicate = Boolean(photo && against === photo.id && photo.duplicate_of);
+
+  // Left side look: instant LUT when colour-only, or server preview when local contrast (CLAHE) is on
+  const leftNeedsPreview = !comparingDuplicate && needsServerPreview(leftLook);
+  const leftNeedsLut = !comparingDuplicate && needsLutPreview(leftLook);
+  const leftLut = useQuery({...lutQuery(photo?.id, geometry, leftLook), enabled: Boolean(photo && leftNeedsLut)});
+  const leftPreview = useQuery({
+    ...previewQuery(photo?.id, previewGeometry, leftLook),
+    enabled: Boolean(photo && previewGeometry && leftNeedsPreview),
+  });
+
+  // Right side ("Now"): instant LUT when colour-only; debounced server preview when local contrast is on
+  const rightNeedsServerPreview = Boolean(
+    photo && shown && needsServerPreview(shown) && (liveColour !== null || !photo.rendered || (diffOn && !comparingDuplicate)),
+  );
+  const wantRightPreview =
+    rightNeedsServerPreview && photo && shown && previewGeometry
+      ? `${photo.id}:${previewGeometry}:${previewLookKey(shown)}`
+      : null;
+  const [previewColour, setPreviewColour] = useState<{id: string; geometry: string; colour: Colour} | null>(null);
+  const syncedPreviewColour = syncPreviewTarget(previewColour, photo?.id, previewGeometry, rightNeedsServerPreview);
+  if (previewColour !== syncedPreviewColour) {
+    setPreviewColour(syncedPreviewColour);
+  }
+  const rightTargetRef = useRef<{id: string; geometry: string; colour: Colour} | null>(null);
+  useEffect(() => {
+    rightTargetRef.current = photo && shown && previewGeometry ? {id: photo.id, geometry: previewGeometry, colour: shown} : null;
+  });
+  useEffect(() => {
+    if (!wantRightPreview) return;
+    const timer = setTimeout(() => {
+      if (rightTargetRef.current) setPreviewColour(rightTargetRef.current);
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [wantRightPreview]);
+  const rightPreviewFor = syncedPreviewColour ? syncedPreviewColour.colour : null;
+  const rightPreview = useQuery({
+    ...previewQuery(photo?.id, previewGeometry, rightPreviewFor),
+    enabled: Boolean(photo && previewGeometry && rightPreviewFor && wantRightPreview),
+    // a cleared target (local contrast off or rotating) drops the old image instead of keeping it
+    placeholderData: (prev, prevQuery) =>
+      keepPlaceholder(Boolean(rightPreviewFor), prevQuery?.queryKey, photo?.id, previewGeometry) ? prev : undefined,
+  });
+  // Cap inactive server-preview JPEG cache entries so slider drags never grow memory unboundedly
+  useEffect(() => {
+    const inactive = qc
+      .getQueryCache()
+      .findAll({queryKey: ['colour-preview'], type: 'inactive'})
+      .map((q) => ({queryKey: q.queryKey, updatedAt: q.state.dataUpdatedAt}));
+    for (const stale of staleCacheEntries(inactive, PREVIEW_CACHE_MAX)) {
+      qc.removeQueries({queryKey: stale.queryKey, exact: true});
+    }
+  }, [qc, rightPreview.dataUpdatedAt, leftPreview.dataUpdatedAt]);
+
+  const rightPreviewKeyMatches = Boolean(shown && rightPreviewFor && previewLookKey(rightPreviewFor) === previewLookKey(shown));
+  const rightPreviewMatches = Boolean(rightPreviewKeyMatches && !rightPreview.isPlaceholderData && rightPreview.data);
+  const rightPreviewFailed = Boolean(rightPreviewKeyMatches && rightPreview.isError);
+  const rightPreviewPending = Boolean(
+    rightNeedsServerPreview && (liveColour !== null || !photo?.rendered) && !rightPreviewMatches && !rightPreviewFailed,
+  );
+
+  // Saved colour-only right side LUT for "Show what changed" when no live edit is active
+  const toLut = useQuery({
+    ...lutQuery(photo?.id, geometry, photo?.colour),
+    enabled: Boolean(!comparingDuplicate && diffOn && !liveColour && needsLutPreview(photo?.colour ?? null)),
+  });
   const liveTable = liveColour && lutFor && lutKey(lutFor) === lutKey(liveColour) && !lut.isPlaceholderData ? lut.data : undefined;
-  const look = (c: Colour | null, q: {data?: Look['lut']}): Look | null => (!c?.enabled ? ORIGINAL : q.data ? {lut: q.data, strength: c.strength / 100} : null);
+  const liveLutFailed = Boolean(liveColour && lutFor && lutKey(lutFor) === lutKey(liveColour) && lut.isError);
+
+  const diffFrom: DiffSide | null = resolveDiffSide(leftLook, leftPreview, leftLut);
+  const diffTo: DiffSide | null = resolveDiffSide(
+    shown,
+    {data: rightPreviewMatches ? rightPreview.data : undefined, isError: rightPreviewFailed},
+    liveColour ? {data: liveTable, isError: liveLutFailed} : toLut,
+  );
 
   const faces = useFaceEditor(photo?.id ?? null, !batchMode && effectiveTab === 'faces' && !editing, photo?.rotation ?? 0);
 
@@ -278,6 +444,8 @@ function Review() {
     const rotation = (photo.rotation + by + 360) % 360;
     touched();
     setLive(null); // the preview's pixels are of the old orientation
+    setPendingRotations((m) => markGeometryPending(m, photo.id));
+    void qc.cancelQueries({queryKey: ['colour-preview', photo.id]});
     // optimistic, so a second quick press builds on the first instead of on stale data
     qc.setQueryData<{items: Photo[]}>(['photos', view], (d) =>
       d && {items: d.items.map((p) => (p.id === photo.id ? {...p, rotation, orientation_unsure: false, rendered: false} : p))},
@@ -288,6 +456,8 @@ function Review() {
     } catch (err) {
       setError(errorCode(err));
       await qc.invalidateQueries({queryKey: ['photos']});
+    } finally {
+      setPendingRotations((m) => clearGeometryPending(m, photo.id));
     }
   }
 
@@ -303,8 +473,18 @@ function Review() {
     try {
       const saved = await api<Photo>(`/photos/${photo.id}`, 'PATCH', body);
       qc.setQueryData<{items: Photo[]}>(['photos', view], (d) => d && {items: d.items.map((p) => (p.id === saved.id ? saved : p))});
-      // the server may resolve keep_tone: follow it, or the preview stays drawn over the finished render
-      if (body.colour) setLive((l) => (l && l.colour === body.colour ? {id: saved.id, colour: saved.colour} : l));
+      // the server may resolve keep_tone: follow it, or the preview stays drawn over the finished render;
+      // seed the resolved cache entry from the unresolved one so no redundant preview/LUT request fires
+      if (body.colour) {
+        if (body.colour.keep_tone === null && saved.colour.keep_tone !== null) {
+          const g = photoGeometry(saved);
+          const cachedPreview = qc.getQueryData<string>(['colour-preview', saved.id, g, previewLookKey(body.colour)]);
+          if (cachedPreview) qc.setQueryData(['colour-preview', saved.id, g, previewLookKey(saved.colour)], cachedPreview);
+          const cachedLut = qc.getQueryData(['lut', saved.id, g, lutKey(body.colour)]);
+          if (cachedLut) qc.setQueryData(['lut', saved.id, g, lutKey(saved.colour)], cachedLut);
+        }
+        setLive((l) => (l && l.colour === body.colour ? {id: saved.id, colour: saved.colour} : l));
+      }
     } catch (err) {
       setError(errorCode(err));
       if (body.colour) setLive(null); // not saved: the preview would show settings that are not
@@ -427,7 +607,30 @@ function Review() {
     );
 
   const src = (variant: string) => `/api/photos/${photo.id}/image?variant=${variant}&r=${photo.rotation}`;
-  const comparing = against === photo.id && photo.duplicate_of;
+  const originalSrc = `${src('original')}&g=${encodeURIComponent(geometry)}`;
+  const comparing = comparingDuplicate;
+  const leftDiffs = comparing ? [] : differingSettings(leftLook, shown);
+  const leftSideVisual =
+    comparing || isOriginalLook(leftLook)
+      ? undefined
+      : needsServerPreview(leftLook)
+        ? {image: leftPreview.data, pending: leftPreview.isPending && !leftPreview.isError}
+        : leftLut.data
+          ? {live: {base: originalSrc, lut: leftLut.data, strength: leftLook!.strength / 100}}
+          : undefined;
+  const rightSideVisual =
+    shown && needsServerPreview(shown) && (liveColour !== null || !photo.rendered)
+      ? {image: rightPreview.data, pending: rightPreviewPending}
+      : liveColour && isOriginalLook(liveColour)
+        ? {live: {base: originalSrc, lut: null, strength: 0}}
+        : liveColour && lut.data
+          ? {live: {base: originalSrc, lut: lut.data, strength: liveColour.strength / 100}}
+          : undefined;
+  const handlePin = () => {
+    if (!shown) return;
+    setPinned(pinLook(photo.id, geometry, shown));
+    setCompareSource('pinned');
+  };
   const stripItems = items.map((p) => ({
     id: p.id,
     thumb: `/api/photos/${p.id}/image?variant=preview&r=${p.rotation}&v=${p.updated_at}`,
@@ -506,7 +709,7 @@ function Review() {
                   <DustEditor
                     photoId={photo.id}
                     version={`${photo.updated_at}-${photo.rotation}`}
-                    image={src('original')}
+                    image={originalSrc}
                     after={`${src('preview')}&v=${photo.updated_at}`}
                     onDone={(saved) => {
                       setEditing(null);
@@ -519,23 +722,38 @@ function Review() {
                 ) : (
                   <Compare
                     key={photo.id}
-                    before={comparing ? `/api/photos/${photo.duplicate_of}/image?variant=preview` : src('original')}
+                    before={comparing ? `/api/photos/${photo.duplicate_of}/image?variant=preview` : originalSrc}
                     beforeLabel={comparing ? t('restore.duplicateSide') : undefined}
                     after={`${src('preview')}&v=${photo.updated_at}`}
                     loupe={`/api/photos/${photo.id}/image?variant=render&v=${photo.updated_at}-${photo.rendered}`}
                     overlay={photoOverlay}
-                    diff={{
-                      on: diffOn,
-                      toggle: () => setDiffOn((on) => !on),
-                      base: `${src('original')}&v=${photo.updated_at}`, // a crop edit changes the original
-                      from: previous ? look(previous, fromLut) : ORIGINAL,
-                      to: liveColour ? look(liveColour, {data: liveTable}) : look(photo.colour, toLut),
-                      fromOriginal: !previous,
-                    }}
-                    live={
-                      liveColour && (!liveColour.enabled || lut.data)
-                        ? {base: src('original'), lut: liveColour.enabled ? (lut.data ?? null) : null, strength: liveColour.enabled ? liveColour.strength / 100 : 0}
-                        : undefined
+                    leftVisual={leftSideVisual}
+                    rightVisual={rightSideVisual}
+                    ab={
+                      comparing
+                        ? undefined
+                        : {
+                            activeSource: resolvedLeft.kind,
+                            onSourceChange: setCompareSource,
+                            hasPin: syncedPin !== null,
+                            hasBefore,
+                            onPin: handlePin,
+                            leftLabel: lookLabel(leftLook, leftDiffs),
+                            rightLabel: lookLabel(shown, leftDiffs),
+                            diffs: leftDiffs,
+                          }
+                    }
+                    diff={
+                      comparing
+                        ? undefined
+                        : {
+                            on: diffOn,
+                            toggle: () => setDiffOn((on) => !on),
+                            base: originalSrc,
+                            from: diffFrom,
+                            to: diffTo,
+                            pair: resolvedLeft.kind,
+                          }
                     }
                   >
                     {effectiveTab === 'faces' ? faces.overlay : null}

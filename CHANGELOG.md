@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.16.0] - 2026-12-17
+
+### Added
+
+- Review, Compare: compare any two colour looks, not only against the original. Choose the left side on the compare bar — **Original**, **Pinned A** or **Before last change** — against **Now** on the right. **Pin as A** (updates to **Update A** once pinned) stores the whole current look (preset, tone, local contrast, strength and Advanced overrides) per photo in the browser and clears it on a photo switch, crop or rotation change; **Before last change** compares with the look that rested on screen (400 ms) before your latest edit.
+- Review, Compare: **Alternate** toggle crossfades between the two sides every 2.5 s (0.4 s fade) on the full photo with a side label showing which is up. Off by default; a tap on the photo, the toggle or hiding the tab stops it, and `prefers-reduced-motion` switches with a hard cut.
+- Review, Compare: one-line labels per side show the preset name plus a `+N` chip for the other settings that differ between the two sides; tapping or hovering the chip opens a popover listing only the differing settings as `A → Now` rows (settings with no effect, such as local-contrast clip limit with local contrast off or neutral balance with tone kept, are not counted).
+- Review, Compare: looks with local contrast (CLAHE) preview without waiting for a render job via `POST /api/photos/{id}/colour/preview` (preview-size JPEG, cached per look in the browser, short spinner on the loading side); colour-only looks stay instant in the browser through the colour table.
+
+### Changed
+
+- Review, Compare: **Show what changed** (`D`) now compares whichever two sides are shown (Original, Pinned A or Before last change against Now) and sees local contrast as well, using the server preview when either side has local contrast on.
+- API: `PhotoOut` now carries `rect` (the photo's crop rectangle) so clients can detect crop changes and clear a pinned look.
+
 ## [v1.15.1] - 2026-12-17
 
 ### Fixed

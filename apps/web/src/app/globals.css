@@ -135,7 +135,15 @@ p.chip { display: block; margin: 0; padding: 0.5rem 0.75rem; border-radius: 8px;
 .compare.loupe-on { touch-action: none; cursor: crosshair; }
 .compare .stage { position: relative; transform-origin: 0 0; }
 .compare .stage > img:first-child { display: block; }
-.compare .stage > canvas.after { position: absolute; inset: 0; width: 100%; height: 100%; }
+.compare-before-layer, .compare-after-layer { position: absolute; inset: 0; width: 100%; height: 100%; }
+.compare-before-layer > img, .compare-after-layer > img, .compare-layer-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; max-width: none; max-height: none; }
+.compare.alternating { cursor: pointer; }
+.compare.alternating .compare-after-layer { transition: opacity 0.4s ease; }
+@media (prefers-reduced-motion: reduce) { .compare.alternating .compare-after-layer { transition: none; } }
+.compare-alt-badge { position: absolute; top: 0.5rem; left: 50%; transform: translateX(-50%); max-width: calc(100% - 1rem); z-index: 2; pointer-events: none; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--bg); box-shadow: 0 1px 4px rgb(0 0 0 / 25%); }
+.compare-side-spinner { position: absolute; top: 0.5rem; z-index: 3; width: 1.75rem; height: 1.75rem; border-radius: 50%; background: rgb(18 18 37 / 72%); box-shadow: 0 1px 4px rgb(0 0 0 / 35%); display: grid; place-items: center; pointer-events: none; }
+.compare-side-spinner.is-left { left: 0.5rem; }
+.compare-side-spinner.is-right { right: 0.5rem; }
 .loupe { position: absolute; z-index: 3; width: 160px; height: 160px; transform: translate(-50%, -50%); overflow: hidden; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px #000, 0 4px 14px rgb(0 0 0 / 50%); background: Canvas; color: CanvasText; display: grid; place-items: center; line-height: normal; pointer-events: none; background-repeat: no-repeat; } /* the lens image is its background, set by script */
 .loupe small { padding: 1rem; text-align: center; font-size: 0.8rem; }
 .compare-wrap figcaption .toolbar { display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0.25rem; }
@@ -148,6 +156,22 @@ p.chip { display: block; margin: 0; padding: 0.5rem 0.75rem; border-radius: 8px;
 .diff-chip { position: absolute; bottom: 0.5rem; left: 0.5rem; max-width: calc(100% - 1rem); z-index: 2; pointer-events: none; line-height: 1.4; background: var(--bg); box-shadow: 0 1px 4px rgb(0 0 0 / 25%); }
 .compare-wrap figcaption { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
 .compare-wrap figcaption.toolbar { justify-content: flex-start; } /* the dust editor's tools */
+.compare-wrap figcaption.compare-bar { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 0.35rem; width: 100%; min-width: 0; }
+.compare-labels { position: relative; display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; min-width: 0; }
+.compare-side { display: inline-flex; align-items: center; gap: 0.25rem; min-width: 0; max-width: 50%; }
+.compare-side.is-right { justify-content: flex-end; }
+.compare-side-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; font-weight: 500; }
+.compare-diff-chip { flex: 0 0 auto; min-width: 2.75rem; min-height: 2.75rem; padding: 0.2rem 0.5rem; border-radius: 999px; border-color: var(--accent); font-size: 0.85rem; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
+.compare-diff-popover { position: absolute; top: calc(100% + 0.35rem); left: 0; right: 0; z-index: 25; width: min(24rem, 100%); margin-inline: auto; padding: 0.6rem 0.75rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); box-shadow: 0 4px 16px rgb(0 0 0 / 22%); box-sizing: border-box; font-size: 0.85rem; }
+.compare-diff-popover::before { content: ''; position: absolute; left: 0; right: 0; bottom: 100%; height: 0.45rem; }
+.compare-diff-head { margin: 0 0 0.4rem; font-weight: 600; }
+.compare-diff-list { display: grid; gap: 0.25rem; margin: 0; grid-template-columns: minmax(0, 1fr); }
+.compare-diff-row { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; }
+.compare-diff-row dt { color: var(--muted); }
+.compare-diff-row dd { margin: 0; font-weight: 500; text-align: right; }
+.compare-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.35rem; min-width: 0; }
+.compare-sources { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
+.compare-bar .btn { min-height: 2.75rem; min-width: 2.75rem; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; }
 /* Review editor shell: one component tree; mobile stacked (<900px) and desktop Layout A (>=900px) */
 html:has(.editor) { --phone-photo-h: clamp(10rem, 34dvh, 19rem); --phone-multi-h: 8.5rem; --phone-tabs-h: 3.25rem; --phone-bar-h: 3.75rem; scroll-padding-top: calc(var(--phone-photo-h) + var(--phone-tabs-h) + 0.5rem); scroll-padding-bottom: calc(var(--phone-bar-h) + 0.5rem); }
 html:has(.editor-workspace.is-multi) { scroll-padding-top: calc(var(--phone-multi-h) + var(--phone-tabs-h) + 0.5rem); }
@@ -168,6 +192,7 @@ html:has(.editor-workspace.is-multi) { scroll-padding-top: calc(var(--phone-mult
 .editor-photo .compare { display: block; width: min(calc(100cqw - 10px), calc((100cqh - 10px) * var(--ar, 0.75))); }
 .editor-photo .compare > img:first-child, .editor-photo .compare .stage > img:first-child { width: 100%; height: auto; max-width: none; max-height: none; }
 .editor-photo .compare-wrap figcaption { width: 100%; flex-wrap: wrap; justify-content: center; gap: 0.25rem 0.5rem; font-size: 0.85rem; }
+.editor-photo .compare-wrap figcaption.compare-bar { flex-wrap: nowrap; justify-content: flex-start; gap: 0.35rem; }
 .editor-overlay-chips { position: absolute; top: 0.5rem; left: 0.5rem; z-index: 2; display: flex; flex-wrap: wrap; gap: 0.35rem; max-width: calc(100% - 1rem); pointer-events: none; line-height: 1.4; }
 .editor-overlay-chips .chip { pointer-events: auto; background: var(--bg); box-shadow: 0 1px 4px rgb(0 0 0 / 25%); }
 .editor-spinner { position: absolute; bottom: 0.5rem; right: 0.5rem; z-index: 2; width: 1.75rem; height: 1.75rem; border-radius: 50%; background: rgb(18 18 37 / 72%); box-shadow: 0 1px 4px rgb(0 0 0 / 35%); display: grid; place-items: center; pointer-events: none; }
@@ -229,6 +254,10 @@ html:has(.editor-workspace.is-multi) { scroll-padding-top: calc(var(--phone-mult
   .editor-workspace:not(.is-multi) .compare-wrap { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; gap: 0.35rem; }
   .editor-photo .compare-frame { position: static; height: clamp(14rem, 55dvh, 26rem); border-bottom: 0; }
   .editor-photo .compare-wrap figcaption { justify-content: space-between; font-size: 0.9rem; flex: 0 0 auto; }
+  .editor-photo .compare-wrap figcaption.compare-bar { gap: 0.25rem; }
+  .compare-controls { justify-content: space-between; }
+  .compare-diff-popover { top: auto; bottom: calc(100% + 0.35rem); }
+  .compare-diff-popover::before { top: 100%; bottom: auto; }
   .editor-selection-grid { grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: 0.75rem; padding: 0.5rem; }
   .editor-panel { grid-area: panel; display: flex; flex-direction: column; min-height: 0; border-bottom: 0; border-radius: 10px 10px 0 0; }
   .editor-tabs { flex: 1; min-height: 0; }

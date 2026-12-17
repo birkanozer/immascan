@@ -26,6 +26,68 @@ const REVIEW_LABELS = {
   },
 } as const;
 
+const COMPARE_LABELS = {
+  en: {
+    colour: 'Colour',
+    viewer: 'Photo',
+    bar: 'Compare controls',
+    sourceLabel: 'Left side to compare',
+    sourceOriginal: 'Original',
+    sourcePinned: 'Pinned A',
+    sourceBefore: 'Before last change',
+    pin: 'Pin as A',
+    pinUpdate: 'Update A',
+    alternate: 'Alternate',
+    now: 'Now',
+    slotA: 'A',
+    slotBefore: 'Before',
+    off: 'Off',
+    on: 'On',
+    diffTitle: 'Differing settings',
+    settingStrength: 'Strength',
+    previewLoading: 'Updating preview…',
+    colourOn: 'Restore colour',
+    preset: 'Preset',
+    presetFaded: 'Faded colour',
+    presetSepia: 'Sepia',
+    keepTone: "Keep the print's tone",
+    clahe: 'Local contrast',
+    side: (slot: string, name: string) => `${slot} · ${name}`,
+    pair: (from: string, to: string) => `${from} → ${to}`,
+    diffChip: (side: string, count: number) =>
+      `${side}: +${count} ${count === 1 ? 'more differing setting' : 'more differing settings'}`,
+  },
+  tr: {
+    colour: 'Renk',
+    viewer: 'Fotoğraf',
+    bar: 'Karşılaştırma kontrolleri',
+    sourceLabel: 'Karşılaştırılacak sol taraf',
+    sourceOriginal: 'Orijinal',
+    sourcePinned: 'Sabitlenen A',
+    sourceBefore: 'Son değişiklikten önce',
+    pin: 'A olarak sabitle',
+    pinUpdate: "A'yı güncelle",
+    alternate: 'Sırayla göster',
+    now: 'Şimdi',
+    slotA: 'A',
+    slotBefore: 'Önce',
+    off: 'Kapalı',
+    on: 'Açık',
+    diffTitle: 'Farklı ayarlar',
+    settingStrength: 'Güç',
+    previewLoading: 'Önizleme güncelleniyor…',
+    colourOn: 'Rengi onar',
+    preset: 'Hazır ayar',
+    presetFaded: 'Solmuş renk',
+    presetSepia: 'Sepya',
+    keepTone: 'Baskının tonunu koru',
+    clahe: 'Yerel kontrast',
+    side: (slot: string, name: string) => `${slot} · ${name}`,
+    pair: (from: string, to: string) => `${from} → ${to}`,
+    diffChip: (side: string, count: number) => `${side}: +${count} farklı ayar daha`,
+  },
+} as const;
+
 async function login(page: Page) {
   await page.goto('/en/login/');
   await page.getByLabel('Password').fill(PASSWORD);
@@ -528,5 +590,219 @@ test('all four settings pages pass axe, fit 390px without overflow, and wire hin
         }
       }
     }
+  }
+});
+
+// m23 compare bar: left sources, Pin A + +N diff popover (Escape focus return), Alternate swap
+// (including reducedMotion: 'reduce'), local-contrast preview JPEG, axe and 390 px overflow.
+test('review compare bar covers sources, diff popover, alternate, local contrast, axe and 390px overflow', async ({
+  page,
+}) => {
+  await login(page);
+
+  const list = (await (await page.request.get('/api/photos?status=review&limit=10')).json()) as {
+    items: {id: string}[];
+  };
+  expect(list.items.length).toBeGreaterThanOrEqual(1);
+  const photoId = list.items[0].id;
+
+  const assertNoHorizontalOverflow = async (label: string) => {
+    const {scrollWidth, clientWidth} = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    }));
+    expect(scrollWidth, `${label} horizontal overflow`).toBeLessThanOrEqual(clientWidth);
+  };
+
+  try {
+    for (const viewport of [
+      {width: 390, height: 844},
+      {width: 1440, height: 900},
+    ]) {
+      await page.setViewportSize(viewport);
+      for (const scheme of ['light', 'dark'] as const) {
+        for (const lang of ['en', 'tr'] as const) {
+          const L = COMPARE_LABELS[lang];
+          const tag = `${viewport.width}x${viewport.height} ${scheme} ${lang}`;
+          await page.emulateMedia({colorScheme: scheme, reducedMotion: 'no-preference'});
+
+          // Reset the photo to Faded (no local contrast) so every iteration starts identically.
+          const resetRes = await page.request.patch(`/api/photos/${photoId}`, {
+            headers: {'X-ImmaScan': '1'},
+            data: {
+              colour: {
+                enabled: true,
+                strength: 100,
+                clahe: false,
+                preset: 'faded',
+                keep_tone: null,
+                advanced: {},
+              },
+            },
+          });
+          expect(resetRes.ok(), `${tag} reset photo`).toBe(true);
+
+          await page.goto(`/${lang}/review/`);
+          await expect(page.getByRole('tablist')).toBeVisible();
+          await page.getByRole('tab', {name: L.colour}).click();
+          await expect(page.getByRole('tab', {name: L.colour})).toHaveAttribute('aria-selected', 'true');
+
+          const viewer = page.getByRole('group', {name: L.viewer});
+          const compareBar = page.getByRole('group', {name: L.bar});
+          const sources = page.getByRole('group', {name: L.sourceLabel});
+          const originalBtn = sources.getByRole('button', {name: L.sourceOriginal, exact: true});
+          const pinnedBtn = sources.getByRole('button', {name: L.sourcePinned, exact: true});
+          const beforeBtn = sources.getByRole('button', {name: L.sourceBefore, exact: true});
+          const presetSelect = page.getByRole('combobox', {name: L.preset});
+
+          await expect(compareBar).toBeVisible();
+          await expect(page.getByRole('checkbox', {name: L.colourOn})).toBeChecked();
+          await expect(presetSelect).toHaveValue('faded');
+          await expect(originalBtn).toHaveAttribute('aria-pressed', 'true');
+          await expect(page.getByTitle(L.sourceOriginal, {exact: true})).toHaveText(L.sourceOriginal);
+          await expect(viewer.getByRole('img', {name: L.sourceOriginal})).toBeVisible();
+
+          // Wait past LOOK_REST_MS (400 ms) so "Before last change" records the initial look.
+          await page.waitForTimeout(550);
+
+          // Pin A, switch preset to Sepia (also flips default tone keeping), check +N chip & popover.
+          const pinnedLeftLabel = L.side(L.slotA, L.presetFaded);
+          const beforeLeftLabel = L.side(L.slotBefore, L.presetFaded);
+          const rightLabel = L.side(L.now, L.presetSepia);
+
+          await compareBar.getByRole('button', {name: L.pin, exact: true}).click();
+          await expect(pinnedBtn).toHaveAttribute('aria-pressed', 'true');
+          await expect(page.getByTitle(pinnedLeftLabel, {exact: true})).toHaveText(pinnedLeftLabel);
+
+          await presetSelect.selectOption('sepia');
+          await expect(page.getByTitle(rightLabel, {exact: true})).toHaveText(rightLabel);
+          await expect(beforeBtn).toBeEnabled();
+
+          const diffChip = page.getByRole('button', {name: L.diffChip(L.now, 1), exact: true});
+          await expect(diffChip).toBeVisible();
+          await expect(diffChip).toHaveText('+1');
+          await diffChip.click();
+          await expect(diffChip).toHaveAttribute('aria-expanded', 'true');
+
+          const popover = page.getByRole('region', {name: L.diffTitle});
+          await expect(popover).toBeVisible();
+          await expect(popover.getByRole('term')).toHaveText([L.preset, L.keepTone]);
+          await expect(popover.getByRole('definition')).toHaveText([
+            L.pair(L.presetFaded, L.presetSepia),
+            L.pair(L.off, L.on),
+          ]);
+          await expect(popover).not.toContainText(L.clahe);
+          await expect(popover).not.toContainText(L.settingStrength);
+          if (viewport.width === 390) await assertNoHorizontalOverflow(`${tag} popover`);
+
+          await page.keyboard.press('Escape');
+          await expect(popover).toHaveCount(0);
+          await expect(diffChip).toHaveAttribute('aria-expanded', 'false');
+          await expect(diffChip).toBeFocused();
+
+          // Pick each left source (Before last change / Original / Pinned A) and verify the left label changes.
+          await beforeBtn.click();
+          await expect(beforeBtn).toHaveAttribute('aria-pressed', 'true');
+          await expect(page.getByTitle(beforeLeftLabel, {exact: true})).toHaveText(beforeLeftLabel);
+          await expect(viewer.getByRole('img', {name: beforeLeftLabel})).toBeVisible();
+
+          await originalBtn.click();
+          await expect(originalBtn).toHaveAttribute('aria-pressed', 'true');
+          await expect(page.getByTitle(L.sourceOriginal, {exact: true})).toHaveText(L.sourceOriginal);
+          await expect(viewer.getByRole('img', {name: L.sourceOriginal})).toBeVisible();
+
+          await pinnedBtn.click();
+          await expect(pinnedBtn).toHaveAttribute('aria-pressed', 'true');
+          await expect(page.getByTitle(pinnedLeftLabel, {exact: true})).toHaveText(pinnedLeftLabel);
+          await expect(viewer.getByRole('img', {name: pinnedLeftLabel})).toBeVisible();
+
+          // Alternate swaps the left/right layers within 3.5 s; reducedMotion removes the transition.
+          const readRightLayer = () =>
+            viewer.getByRole('img', {name: rightLabel}).evaluate((el) => {
+              const layer = el.parentElement;
+              if (!layer) return null;
+              const cs = getComputedStyle(layer);
+              return {
+                inlineOpacity: layer.style.opacity,
+                opacity: cs.opacity,
+                transitionProperty: cs.transitionProperty,
+                transitionDuration: cs.transitionDuration,
+              };
+            });
+
+          const alternateBtn = compareBar.getByRole('button', {name: L.alternate, exact: true});
+          await alternateBtn.click();
+          await expect(alternateBtn).toHaveAttribute('aria-pressed', 'true');
+          await expect.poll(async () => (await readRightLayer())?.inlineOpacity).toBe('0');
+          await expect.poll(async () => (await readRightLayer())?.transitionDuration).toBe('0.4s');
+          await expect
+            .poll(async () => (await readRightLayer())?.inlineOpacity, {timeout: 3500})
+            .toBe('1');
+          await alternateBtn.click();
+          await expect(alternateBtn).toHaveAttribute('aria-pressed', 'false');
+
+          await page.emulateMedia({colorScheme: scheme, reducedMotion: 'reduce'});
+          await alternateBtn.click();
+          await expect(alternateBtn).toHaveAttribute('aria-pressed', 'true');
+          await expect.poll(readRightLayer).toEqual({
+            inlineOpacity: '0',
+            opacity: '0',
+            transitionProperty: 'none',
+            transitionDuration: '0s',
+          });
+          await expect
+            .poll(readRightLayer, {timeout: 3500})
+            .toEqual({
+              inlineOpacity: '1',
+              opacity: '1',
+              transitionProperty: 'none',
+              transitionDuration: '0s',
+            });
+          await alternateBtn.click();
+          await expect(alternateBtn).toHaveAttribute('aria-pressed', 'false');
+          await page.emulateMedia({colorScheme: scheme, reducedMotion: 'no-preference'});
+
+          // Local contrast pinned as A (leftNeedsPreview) triggers POST /colour/preview returning image/jpeg.
+          const clahe = page.getByRole('checkbox', {name: L.clahe});
+          await expect(clahe).not.toBeChecked();
+          const previewResponse = page.waitForResponse(
+            (res) =>
+              res.request().method() === 'POST' &&
+              /\/api\/photos\/[^/]+\/colour\/preview$/.test(new URL(res.url()).pathname),
+          );
+          const claheOnPatch = page.waitForResponse(
+            (res) =>
+              res.request().method() === 'PATCH' &&
+              new URL(res.url()).pathname === `/api/photos/${photoId}`,
+          );
+          await clahe.check();
+          expect((await claheOnPatch).ok(), `${tag} clahe on`).toBe(true);
+          await expect(clahe).toBeChecked();
+          await compareBar.getByRole('button', {name: L.pinUpdate, exact: true}).click();
+          const pinnedClaheLabel = L.side(L.slotA, L.presetSepia);
+          await expect(page.getByTitle(pinnedClaheLabel, {exact: true})).toHaveText(pinnedClaheLabel);
+          const claheOffPatch = page.waitForResponse(
+            (res) =>
+              res.request().method() === 'PATCH' &&
+              new URL(res.url()).pathname === `/api/photos/${photoId}`,
+          );
+          await clahe.uncheck();
+          expect((await claheOffPatch).ok(), `${tag} clahe off`).toBe(true);
+          await expect(clahe).not.toBeChecked();
+          await pinnedBtn.click();
+          await expect(pinnedBtn).toHaveAttribute('aria-pressed', 'true');
+          const res = await previewResponse;
+          expect(res.status(), `${tag} preview status`).toBe(200);
+          expect(res.headers()['content-type'] ?? '', `${tag} preview content-type`).toMatch(/^image\/jpeg\b/i);
+          await expect(page.getByText(L.previewLoading)).toHaveCount(0);
+
+          // Accessibility check on the compare view and no horizontal overflow at 390 px.
+          if (viewport.width === 390) await assertNoHorizontalOverflow(`${tag} compare`);
+          await expectAccessible(page);
+        }
+      }
+    }
+  } finally {
+    await page.emulateMedia({reducedMotion: 'no-preference'});
   }
 });

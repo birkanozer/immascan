@@ -9,10 +9,8 @@
 
 <!-- Night run (user 2026-12-17): after the weekly token reset, work this queue top to bottom unattended; each milestone is gated, released to dev and promoted to main on its own. Items that need the user's hardware, data, accounts or a product decision stay in Later. -->
 
-### m23-compare-ab — A/B compare and alternate crossfade · status: planned (plans/20261216_2227_m23-compare-ab)
-- [ ] t01 colour preview endpoint (CLAHE) · t02 compare sources logic · t03 compare bar + alternate + labels · t05 dev-server verification
-
-### m24-review-layout — unified Instagram-like Review (its own release, after m23) · status: planned (same plan folder, t04)
+### m24-review-layout — unified Instagram-like Review (its own release, after m23) · status: planned (plans/20261216_2227_m23-compare-ab, t04)
+- [ ] carried from the m23 final review (same files): turning local contrast on shows the old saved render on the right while the preview loads (review/page.tsx ~621); a photos poll in flight during a rotation can cache a wrongly rotated preview: cancel the photos query before the optimistic update (review/page.tsx ~440); the +N popover swallows Escape for the whole page while open by hover (compare.tsx ~327)
 - [ ] reproduce the photo scrolling away at 390 px first; pinned photo asserted in Playwright; preset thumbnail strip (tap/hold); edit tool row; desktop same components
 
 ### fix batch 2 — after m23 ships · status: planned
@@ -22,6 +20,7 @@
 
 ### m25-restore-presets — distinct presets and Pi speed · status: planned
 - [ ] Strong colour cast and Dark made measurably distinct from Faded on the synthetic + licensed set ; if not clearly distinct, hide them from the preset lists but keep the names valid (user 2026-12-17: photos already on them keep working, nothing deleted); "same as X" when two presets look alike on a photo; yellowed colour portrait not taken for Sepia; kept-tone clipping and preview edge misses (Later "Restoration presets")
+- [ ] each local-contrast preview decodes the whole master on the server (restore.py colour_preview): fetch strength 100 once and blend strength in the browser (m23 final review)
 - [ ] store colour parameters / LUT for speed on a Pi; re-tile masters cut before v0.8.0
 
 ### m26-export — export completeness · status: planned

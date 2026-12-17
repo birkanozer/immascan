@@ -4,7 +4,21 @@ import {applyLut, type Lut} from '@/lib/lut';
 
 /** The screen-sized original mapped through the server's colour table and blended by the
  * strength, in a canvas: what the render will look like, while a slider moves. */
-export function LivePreview({base, lut, strength, alt, style}: {base: string; lut: Lut | null; strength: number; alt: string; style?: CSSProperties}) {
+export function LivePreview({
+  base,
+  lut,
+  strength,
+  alt,
+  className = 'after',
+  style,
+}: {
+  base: string;
+  lut: Lut | null;
+  strength: number;
+  alt: string;
+  className?: string;
+  style?: CSSProperties;
+}) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [pixels, setPixels] = useState<ImageData | null>(null);
   useEffect(() => {
@@ -37,5 +51,5 @@ export function LivePreview({base, lut, strength, alt, style}: {base: string; lu
     });
     return () => cancelAnimationFrame(frame);
   }, [pixels, lut, strength]);
-  return <canvas ref={canvas} className="after" role="img" aria-label={alt} style={style} />;
+  return <canvas ref={canvas} className={className} role="img" aria-label={alt} style={style} />;
 }

@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import pyvips
 from fastapi.testclient import TestClient
-from immascan_api import cleanup, embeddings, imaging, restore
+from immascan_api import cleanup, embeddings, imaging, restore, split
 from immascan_api.models import ExportHash, Job, Photo, Scan
 from numpy.typing import NDArray
 from sqlalchemy import select, update
@@ -1171,3 +1171,115 @@ def test_preview_table_endpoint(app_client: TestClient, data_dir: Path) -> None:
     before = app_client.get(f"/api/photos/{photo.id}").json()["colour"]
     app_client.post(url, json={"enabled": True, "strength": 30})
     assert app_client.get(f"/api/photos/{photo.id}").json()["colour"] == before  # nothing saved
+
+
+def test_colour_preview_matches_full_render_with_clahe(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    """CLAHE runs on the preview-sized master rather than full resolution: compare against the
+    real full-res render downscaled to the same size, with rotation and strength applied."""
+    photo = split_page(app_client, data_dir)[0]
+    idle(app_client)
+    # Larger than PHOTO_PREVIEW_LONG_SIDE so CLAHE runs at two different resolutions.
+    big = cv2.resize(scene(), (3000, 2000), interpolation=cv2.INTER_CUBIC)
+    faded = np.clip(big * [0.78, 0.72, 0.52] + [0.14, 0.12, 0.06], 0, 1) * 255
+    master = data_dir / photo.master_path
+    pyvips.Image.new_from_array(faded.astype(np.uint8)).copy(interpretation="srgb").tiffsave(
+        str(master), compression="deflate", predictor="horizontal", tile=True
+    )
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    colour = {"enabled": True, "clahe": True, "strength": 80}
+    with Session(engine) as s, s.begin():
+        p = s.get_one(Photo, photo.id)
+        p.rotation, p.colour, p.render_path = 90, colour, None
+
+    url = f"/api/photos/{photo.id}/colour/preview"
+    res = app_client.post(url, json=colour)
+    assert res.status_code == 200
+    assert res.headers["content-type"] == "image/jpeg"
+    assert res.headers["cache-control"] == "no-store"
+    shown = pyvips.Image.new_from_buffer(res.content, "")
+    assert max(shown.width, shown.height) == split.PHOTO_PREVIEW_LONG_SIDE
+    assert shown.height > shown.width  # 90° rotation of the 3000x2000 landscape master
+
+    full = imaging.render(data_dir, row(app_client, photo.id))
+    assert max(full.width, full.height) == 3000
+    full_small = full.resize(split.PHOTO_PREVIEW_LONG_SIDE / max(full.width, full.height))
+    assert (full_small.width, full_small.height) == (shown.width, shown.height)
+    diff = np.abs(shown.numpy().astype(np.float32) - full_small.numpy().astype(np.float32))
+    # CLAHE tile histograms depend slightly on resolution (~0.8 levels raw) and the endpoint
+    # returns Q=90 JPEG (~1.7 mean abs levels total on 0..255); allow 2.5.
+    assert diff.mean() < 2.5
+
+    off = pyvips.Image.new_from_buffer(
+        app_client.post(url, json=colour | {"clahe": False}).content, ""
+    )
+    assert np.abs(shown.numpy().astype(np.float32) - off.numpy().astype(np.float32)).mean() > 2.0
+
+
+def test_colour_preview_endpoint(app_client: TestClient, data_dir: Path) -> None:
+    photo = split_page(app_client, data_dir)[0]
+    idle(app_client)
+    url = f"/api/photos/{photo.id}/colour/preview"
+
+    missing = app_client.post("/api/photos/nope/colour/preview", json={})
+    assert missing.status_code == 404 and missing.json()["detail"] == "photo_not_found"
+    assert app_client.post(url, json={"strength": 101}).status_code == 422
+    assert app_client.post(url, json={"bogus": 1}).status_code == 422
+
+    # PhotoOut exposes crop rect so the client can detect crop changes without an angle change.
+    meta = app_client.get(f"/api/photos/{photo.id}").json()
+    assert set(meta["rect"]) == set(split.RECT_KEYS)
+
+    # enabled=False and strength=0 both pass through the un-corrected master preview identically.
+    off_disabled = app_client.post(url, json={"enabled": False, "clahe": True, "strength": 80})
+    off_zero = app_client.post(url, json={"enabled": True, "clahe": True, "strength": 0})
+    assert off_disabled.status_code == 200 and off_zero.status_code == 200
+    assert off_disabled.content == off_zero.content
+
+    # advanced.clahe_clip override and pick pass-through are accepted like /colour/lut.
+    clip_low = app_client.post(
+        url, json={"enabled": True, "clahe": True, "advanced": {"clahe_clip": 0.5}, "pick": None}
+    )
+    clip_high = app_client.post(
+        url, json={"enabled": True, "clahe": True, "advanced": {"clahe_clip": 5.0}}
+    )
+    assert clip_low.status_code == 200 and clip_high.status_code == 200
+    assert clip_low.content != clip_high.content
+
+    # Null keep_tone resolves through with_tone (setting 'always' -> keep_tone=True) like LUT.
+    put = {"enabled": False, "preset": "auto", "keep_tone": "always"}
+    assert app_client.put("/api/settings/auto_colour", json=put).status_code == 200
+    res_null = app_client.post(url, json={"enabled": True, "preset": "bw", "keep_tone": None})
+    res_true = app_client.post(url, json={"enabled": True, "preset": "bw", "keep_tone": True})
+    res_false = app_client.post(url, json={"enabled": True, "preset": "bw", "keep_tone": False})
+    assert res_null.status_code == 200
+    assert res_null.headers["content-type"] == "image/jpeg"
+    assert res_null.headers["cache-control"] == "no-store"
+    assert res_null.content == res_true.content
+    assert res_null.content != res_false.content
+
+    # Preview does not persist colour settings or queue a render job.
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    before_colour = app_client.get(f"/api/photos/{photo.id}").json()["colour"]
+    with Session(engine) as s:
+        before_jobs = len(list(s.scalars(select(Job.id).where(Job.kind == "photo_render"))))
+    res = app_client.post(url, json={"enabled": True, "strength": 30, "clahe": True})
+    assert res.status_code == 200
+    assert app_client.get(f"/api/photos/{photo.id}").json()["colour"] == before_colour
+    with Session(engine) as s:
+        after_jobs = len(list(s.scalars(select(Job.id).where(Job.kind == "photo_render"))))
+    assert after_jobs == before_jobs
+
+    # Uncut photo (empty master_path) and missing master file on disk both return 404.
+    with Session(engine) as s, s.begin():
+        uncut = Photo(scan_id=photo.scan_id, index=9, rect={}, master_path="")
+        s.add(uncut)
+        s.flush()
+        uncut_id = uncut.id
+    res_uncut = app_client.post(f"/api/photos/{uncut_id}/colour/preview", json={})
+    assert res_uncut.status_code == 404 and res_uncut.json()["detail"] == "photo_not_found"
+
+    (data_dir / photo.master_path).unlink()
+    res_gone = app_client.post(url, json={})
+    assert res_gone.status_code == 404 and res_gone.json()["detail"] == "photo_not_found"

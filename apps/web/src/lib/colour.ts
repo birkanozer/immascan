@@ -90,7 +90,7 @@ export type AutoPick = {
   limits?: Record<string, number>; // the thresholds the rules used (missing on picks made before)
 };
 
-type ColourSettings = {enabled: boolean; strength: number; clahe: boolean; advanced: Advanced; preset: Preset; keep_tone: boolean | null};
+export type ColourSettings = {enabled: boolean; strength: number; clahe: boolean; advanced: Advanced; preset: Preset; keep_tone: boolean | null};
 
 /** Whether the tone is kept: the photo's own choice, else the preset's (only Sepia keeps it). */
 export const keepsTone = (c: Pick<ColourSettings, 'preset' | 'keep_tone'>) => c.keep_tone ?? c.preset === 'sepia';

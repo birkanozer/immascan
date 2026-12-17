@@ -672,6 +672,19 @@ def colour_lut(colour: ColourIn, params: dict[str, Any], n: int = LUT_SIZE) -> N
     return np.asarray(img.numpy(), np.uint8).reshape(n, n, n, 3)
 
 
+def colour_preview(data: Path, photo: Photo, colour: ColourIn) -> pyvips.Image:
+    """Preview-size copy of the master with `colour` (including CLAHE and strength) and the
+    photo's rotation applied, 8-bit sRGB. Dust is not applied."""
+    from immascan_api import split  # split imports restore
+
+    master = imaging.open_image(data / photo.master_path)
+    scale = min(1.0, split.PHOTO_PREVIEW_LONG_SIDE / max(master.width, master.height))
+    small = (master.resize(scale) if scale < 1 else master).copy_memory()
+    params = stats(data, photo, colour) if colour.enabled and colour.strength else {}
+    img = global_colour(to_unit(small), colour, params)
+    return img.rot(f"d{photo.rotation}") if photo.rotation else img
+
+
 def tone_value(tone: KeepTone) -> bool | None:
     """`ColourIn.keep_tone` a default of `tone` stores: "preset" leaves it to the preset."""
     return {"always": True, "never": False}.get(tone)
@@ -1179,6 +1192,27 @@ def colour_lut_of(photo_id: str, body: ColourOut, db: Db) -> Response:
         table.tobytes(),
         media_type="application/octet-stream",
         headers={"X-Lut-Size": str(n), "Cache-Control": "no-store"},
+    )
+
+
+@router.post("/{photo_id}/colour/preview")
+def colour_preview_of(photo_id: str, body: ColourOut, db: Db) -> Response:
+    """Preview-size JPEG of the photo with these (unsaved) colour settings applied, including
+    local contrast (CLAHE), strength and the photo's rotation; dust is not applied. Changes
+    nothing (POST because the settings are a body)."""
+    data = Settings.from_env().data
+    if (
+        (photo := db.get(Photo, photo_id)) is None
+        or not photo.master_path
+        or not (data / photo.master_path).is_file()
+    ):
+        raise HTTPException(404, "photo_not_found")
+    body = with_tone(db, photo, body)
+    img = colour_preview(data, photo, body)
+    return Response(
+        img.jpegsave_buffer(Q=90),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store"},
     )
 
 

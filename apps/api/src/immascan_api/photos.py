@@ -28,6 +28,7 @@ class PhotoOut(MetaOut):
     rotation: int
     orientation_unsure: bool
     deskew_deg: float
+    rect: dict[str, float]
     status: str
     updated_at: str
     colour: restore.ColourOut
@@ -46,6 +47,7 @@ def out(p: Photo) -> PhotoOut:
         rotation=p.rotation,
         orientation_unsure=p.orientation_unsure,
         deskew_deg=p.deskew_deg,
+        rect=p.rect or {},
         status=p.status,
         updated_at=p.updated_at,
         # colour not decided yet (first render pending) shows as off

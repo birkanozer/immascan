@@ -1,10 +1,23 @@
 'use client';
 import {useTranslations} from 'next-intl';
-import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {LivePreview} from '@/components/live-preview';
+import {diffRegions} from '@/lib/diffmap';
 import {dividerAfterDrag, hitsHandle} from '@/lib/drag';
 import {shouldIgnoreGlobalKey} from '@/lib/keyboard';
-import {diffRegions} from '@/lib/diffmap';
+import {describeSettingDiff, type DiffValueFormat, type LookLabel, type SettingDiff} from '@/lib/look-diff';
+import {
+  ALTERNATE_MS,
+  type AlternateSide,
+  COMPARE_SOURCES,
+  closePopover,
+  type CompareSource,
+  type DiffSide as GenericDiffSide,
+  isTapGesture,
+  nextAlternateSide,
+  type PopoverState,
+  togglePopoverPin,
+} from '@/lib/looks';
 import {applyLut, type Lut} from '@/lib/lut';
 import {FIT, keepInView, loupeLayout, MAX_SCALE, NUDGE, panBy, STEP, toPhoto, type View, wheelFactor, zoomAt} from '@/lib/zoom';
 
@@ -30,13 +43,73 @@ type Gesture =
  * could not be had (409 until the render exists, or a decode failure): the lens says so. */
 type Full = {for: string; w: number; h: number};
 
-/** A colour look drawn in the browser: the original through `lut`, blended by `strength` (0..1). */
-export type Look = {lut: Lut | null; strength: number};
+/** One side of the diff map: either the original mapped through a LUT, a rendered preview image
+ * (used for looks with local contrast / CLAHE), or a failed fetch. */
+export type DiffSide = GenericDiffSide<Lut>;
 
-/** Where the looks `from` and `to` of the original at `base` differ visibly (see lib/diffmap), on
- * a copy at most DIFF_PX on the long side; null while the image or a look (null) is loading,
- * 'failed' when the image could not be loaded. */
-function useDiffMap(base: string | null, from: Look | null, to: Look | null) {
+/** Visual override for one side of the compare view (either an in-browser LUT canvas or a server
+ * preview JPEG for looks with local contrast). */
+export type CompareSideVisual = {
+  live?: {base: string; lut: Lut | null; strength: number};
+  image?: string;
+  pending?: boolean;
+};
+
+/** A/B compare bar props: source picker, Pin A button, one-line labels with +N differing-settings
+ * popover. Omitted when comparing against a duplicate photo. */
+export type CompareAbProps = {
+  activeSource: CompareSource;
+  onSourceChange: (source: CompareSource) => void;
+  hasPin: boolean;
+  hasBefore: boolean;
+  onPin: () => void;
+  leftLabel: LookLabel;
+  rightLabel: LookLabel;
+  diffs: SettingDiff[];
+};
+
+const SOURCE_KEYS: Record<CompareSource, 'sourceOriginal' | 'sourcePinned' | 'sourceBefore'> = {
+  original: 'sourceOriginal',
+  pinned: 'sourcePinned',
+  before: 'sourceBefore',
+};
+
+const DIFF_PAIR_KEYS: Record<CompareSource, 'pairOriginal' | 'pairPinned' | 'pairPrevious'> = {
+  original: 'pairOriginal',
+  pinned: 'pairPinned',
+  before: 'pairPrevious',
+};
+
+/** Decode an image URL into an RGBA buffer of exact size `w x h` for pixel-level diffing. */
+function useDiffImage(src: string | null, w: number, h: number) {
+  const [pixels, setPixels] = useState<{src: string; w: number; h: number; data: Uint8ClampedArray | null} | null>(null);
+  const matches = Boolean(src && w > 0 && h > 0 && pixels && pixels.src === src && pixels.w === w && pixels.h === h);
+  useEffect(() => {
+    if (!src || w <= 0 || h <= 0 || matches) return;
+    let current = true;
+    const img = new Image();
+    img.onload = () => {
+      if (!current) return;
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d', {willReadFrequently: true})!;
+      ctx.drawImage(img, 0, 0, w, h);
+      setPixels({src, w, h, data: ctx.getImageData(0, 0, w, h).data});
+    };
+    img.onerror = () => current && setPixels({src, w, h, data: null});
+    img.src = src;
+    return () => {
+      current = false;
+    };
+  }, [src, w, h, matches]);
+  return matches ? pixels : null;
+}
+
+/** Where the looks `from` and `to` of the photo at `base` differ visibly (see lib/diffmap), on
+ * a copy at most DIFF_PX on the long side; null while an image or look is loading, 'failed' when
+ * an image could not be loaded. Supports any pair of LUT looks and server preview images (CLAHE). */
+function useDiffMap(base: string | null, from: DiffSide | null, to: DiffSide | null) {
   const [pixels, setPixels] = useState<{for: string; data: ImageData | null} | null>(null);
   const have = pixels?.for;
   useEffect(() => {
@@ -59,37 +132,73 @@ function useDiffMap(base: string | null, from: Look | null, to: Look | null) {
       current = false;
     };
   }, [base, have]);
-  // primitive deps: the caller's look objects are new on every render, their tables are not
-  const [fl, fs, tl, ts] = [from?.lut, from?.strength, to?.lut, to?.strength];
+
+  const baseData = base && pixels?.for === base ? pixels.data : null;
+  const w = baseData?.width ?? 0;
+  const h = baseData?.height ?? 0;
+  const fromSrc = base && from?.kind === 'image' ? from.src : null;
+  const toSrc = base && to?.kind === 'image' ? to.src : null;
+  const fromImg = useDiffImage(fromSrc, w, h);
+  const toImg = useDiffImage(toSrc, w, h);
+
+  // primitive deps: the caller's side objects are new on every render, their tables/URLs are not
+  const fromKind = from?.kind ?? null;
+  const fl = from?.kind === 'lut' ? from.lut : undefined;
+  const fs = from?.kind === 'lut' ? from.strength : undefined;
+  const toKind = to?.kind ?? null;
+  const tl = to?.kind === 'lut' ? to.lut : undefined;
+  const ts = to?.kind === 'lut' ? to.strength : undefined;
+
   return useMemo(() => {
-    if (!base || !pixels || pixels.for !== base) return null;
+    if (!base) return null;
+    if (fromKind === 'failed' || toKind === 'failed') return 'failed';
+    if (!pixels || pixels.for !== base) return null;
     if (!pixels.data) return 'failed';
-    if (fs === undefined || ts === undefined) return null;
-    const {width: w, height: h, data} = pixels.data;
+    if (!fromKind || !toKind) return null;
+    const {width, height, data} = pixels.data;
     const draw = (lut: Lut | null | undefined, strength: number) => {
       const out = new Uint8ClampedArray(data.length);
       if (lut) applyLut(data, out, lut, strength);
       else out.set(data);
       return out;
     };
-    return {w, h, regions: diffRegions(draw(fl, fs), draw(tl, ts), w, h)};
-  }, [base, pixels, fl, fs, tl, ts]);
+    let a: Uint8ClampedArray;
+    if (fromKind === 'image') {
+      if (!fromImg) return null;
+      if (!fromImg.data) return 'failed';
+      a = fromImg.data;
+    } else {
+      a = draw(fl, fs ?? 0);
+    }
+    let b: Uint8ClampedArray;
+    if (toKind === 'image') {
+      if (!toImg) return null;
+      if (!toImg.data) return 'failed';
+      b = toImg.data;
+    } else {
+      b = draw(tl, ts ?? 0);
+    }
+    return {w: width, h: height, regions: diffRegions(a, b, width, height)};
+  }, [base, pixels, fromKind, fl, fs, fromImg, toKind, tl, ts, toImg]);
 }
 
 /** Before/after view: drag the compare handle (or use the arrow keys on it); hold `\` or the button
- * to see the whole original. Zoom with the wheel, a pinch, the buttons or `+`/`-`/`0`; drag pans
- * while zoomed. The loupe (`l`) is a circular lens over the photo that follows the pointer or finger
- * (or arrow keys when focused), showing the full-resolution render at 100 % (the preview
- * magnified until it has loaded). `diff` adds "Show what changed" (`d`): circles around the regions
- * where two colour looks of the photo differ visibly. The lens is moved by direct style writes, not by React state. Both images must have
- * the same aspect ratio. `children` are laid over the photo (face boxes); `loupe` is the
- * full-resolution render's URL, fetched once when the loupe is first turned on; `live` replaces the processed image with the original mapped through a colour table. */
+ * to see the whole left side; toggle Alternate to crossfade between both sides every 2.5 s. Zoom
+ * with the wheel, a pinch, the buttons or `+`/`-`/`0`; drag pans while zoomed. The loupe (`l`) is a
+ * circular lens over the photo that follows the pointer or finger (or arrow keys when focused),
+ * showing the full-resolution render at 100 % (the preview magnified until it has loaded). `diff`
+ * adds "Show what changed" (`d`): circles around the regions where the two compared looks differ
+ * visibly. The lens is moved by direct style writes, not by React state. Both images must have the
+ * same aspect ratio. `children` are laid over the photo (face boxes); `loupe` is the full-resolution
+ * render's URL, fetched once when the loupe is first turned on. */
 export function Compare({
   before,
   after,
   beforeLabel,
   loupe,
-  live,
+  leftVisual,
+  rightVisual,
+  ab,
   overlay,
   diff,
   children,
@@ -98,21 +207,34 @@ export function Compare({
   after: string;
   beforeLabel?: string;
   loupe?: string;
-  live?: {base: string; lut: Lut | null; strength: number};
+  leftVisual?: CompareSideVisual;
+  rightVisual?: CompareSideVisual;
+  ab?: CompareAbProps;
   overlay?: React.ReactNode;
-  /** `fromOriginal`: `from` is the original (no earlier look of this photo was shown). */
-  diff?: {on: boolean; toggle: () => void; base: string; from: Look | null; to: Look | null; fromOriginal: boolean};
+  diff?: {on: boolean; toggle: () => void; base: string; from: DiffSide | null; to: DiffSide | null; pair: CompareSource};
   children?: React.ReactNode;
 }) {
   const t = useTranslations('compare');
   const td = useTranslations('diffMap');
+  const tr = useTranslations('restore');
+  const tAll = useTranslations();
+  const popoverId = useId();
+
   const changes = useDiffMap(diff?.on ? diff.base : null, diff?.from ?? null, diff?.to ?? null);
-  const diffText = !diff?.on || changes === 'failed'
-    ? ''
-    : `${td(diff.fromOriginal ? 'pairOriginal' : 'pairPrevious')} · ${!changes ? td('working') : changes.regions.length ? td('found', {count: changes.regions.length}) : td('none')}`;
-  const label = beforeLabel ?? t('before');
+  const diffText =
+    !diff?.on || changes === 'failed'
+      ? ''
+      : `${td(DIFF_PAIR_KEYS[diff.pair])} · ${!changes ? td('working') : changes.regions.length ? td('found', {count: changes.regions.length}) : td('none')}`;
+
   const [pos, setPos] = useState(50);
   const [held, setHeld] = useState(false);
+  const [alternateOn, setAlternateOn] = useState(false);
+  const [alternateSide, setAlternateSide] = useState<AlternateSide>('before');
+  const [popoverState, setPopoverState] = useState<PopoverState>({
+    source: ab?.activeSource ?? null,
+    pinned: false,
+    hovered: false,
+  });
   const [view, setView] = useState<View>(FIT);
   const [loupeOn, setLoupeOn] = useState(false);
   const [full, setFull] = useState<Full | null>(null);
@@ -122,9 +244,37 @@ export function Compare({
   const lifted = useRef(false); // a finger drives the lens: it sits above the finger
   const frame = useRef<HTMLDivElement>(null);
   const handleRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const popoverBodyRef = useRef<HTMLDivElement>(null);
+  const chipTriggerRef = useRef<HTMLButtonElement | null>(null);
   const viewRef = useRef(view);
   const pointers = useRef(new Map<number, Point>());
   const gesture = useRef<Gesture | null>(null);
+  const tapStart = useRef<{id: number; p: Point} | null>(null);
+
+  const leftSlotText = ab ? t(SOURCE_KEYS[ab.activeSource]) : (beforeLabel ?? t('before'));
+  const leftLabelText = ab
+    ? ab.activeSource === 'original'
+      ? t('sourceOriginal')
+      : t('sideLabel', {
+          slot: ab.activeSource === 'pinned' ? t('slotA') : t('slotBefore'),
+          name: ab.leftLabel.presetKey ? tr(ab.leftLabel.presetKey) : t('off'),
+        })
+    : (beforeLabel ?? t('before'));
+  const rightLabelText = ab
+    ? t('sideLabel', {
+        slot: t('now'),
+        name: ab.rightLabel.presetKey ? tr(ab.rightLabel.presetKey) : t('off'),
+      })
+    : t('after');
+  const leftExtra = ab?.leftLabel.extra ?? 0;
+  const rightExtra = ab?.rightLabel.extra ?? 0;
+  const hasPopoverRows = Boolean(ab && ab.diffs.length > 0 && (leftExtra > 0 || rightExtra > 0));
+  const curSource = ab?.activeSource ?? null;
+  if (popoverState.source !== curSource || (!hasPopoverRows && (popoverState.pinned || popoverState.hovered))) {
+    setPopoverState({source: curSource, pinned: false, hovered: false});
+  }
+  const popoverOpen = hasPopoverRows && popoverState.source === curSource && (popoverState.pinned || popoverState.hovered);
 
   const box = () => frame.current!.getBoundingClientRect();
   const local = (e: {clientX: number; clientY: number}): Point => {
@@ -145,10 +295,60 @@ export function Compare({
     setLoupeOn((on) => !on);
   };
   const toggleDiff = () => diff?.toggle();
+  const toggleAlternate = () => {
+    if (alternateOn) {
+      setAlternateOn(false);
+    } else {
+      setAlternateSide('before');
+      setAlternateOn(true);
+    }
+  };
   const keyActions = useRef({zoom, fit, toggleLoupe, toggleDiff});
   useEffect(() => {
     keyActions.current = {zoom, fit, toggleLoupe, toggleDiff};
   });
+
+  useEffect(() => {
+    if (!alternateOn) return;
+    const id = window.setInterval(() => {
+      setAlternateSide((s) => nextAlternateSide(s));
+    }, ALTERNATE_MS);
+    const onVisibility = () => {
+      if (document.hidden) setAlternateOn(false);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [alternateOn]);
+
+  useEffect(() => {
+    if (!popoverOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        if (popoverBodyRef.current?.contains(document.activeElement)) {
+          const trigger = chipTriggerRef.current?.isConnected
+            ? chipTriggerRef.current
+            : popoverRef.current?.querySelector<HTMLButtonElement>('.compare-diff-chip');
+          trigger?.focus();
+        }
+        setPopoverState(closePopover);
+      }
+    };
+    const onDown = (e: PointerEvent) => {
+      if (popoverRef.current && e.target instanceof Node && !popoverRef.current.contains(e.target)) {
+        setPopoverState(closePopover);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('pointerdown', onDown);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('pointerdown', onDown);
+    };
+  }, [popoverOpen]);
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -243,16 +443,24 @@ export function Compare({
     if (e.pointerType === 'touch') pointers.current.set(e.pointerId, p);
     const ps = [...pointers.current.values()];
     if (ps.length === 2) {
+      tapStart.current = null;
       gesture.current = {kind: 'pinch', dist: Math.max(1, Math.hypot(ps[0][0] - ps[1][0], ps[0][1] - ps[1][1])), view: viewRef.current};
       frame.current?.setPointerCapture(e.pointerId);
       e.preventDefault();
       return;
     }
 
+    const onInteractive = e.target instanceof Element && Boolean(e.target.closest('button, a, [role="button"], .face-layer g'));
+    if (alternateOn && !onInteractive) {
+      tapStart.current = {id: e.pointerId, p};
+    } else {
+      tapStart.current = null;
+    }
+
     const stageW = r.width * viewRef.current.scale;
     const stageX = p[0] - viewRef.current.x;
     const targetIsHandle = e.target instanceof Element && !!e.target.closest('.compare-handle');
-    if (!held && (targetIsHandle || hitsHandle(pos / 100, stageX, stageW, HANDLE_HIT_PX, p[1], r.height))) {
+    if (!alternateOn && !held && (targetIsHandle || hitsHandle(pos / 100, stageX, stageW, HANDLE_HIT_PX, p[1], r.height))) {
       pointers.current.set(e.pointerId, p);
       gesture.current = {kind: 'divider', start: pos / 100, startX: p[0], width: stageW};
       frame.current?.setPointerCapture(e.pointerId);
@@ -281,6 +489,9 @@ export function Compare({
   }
   function onPointerMove(e: React.PointerEvent) {
     const p = local(e);
+    if (tapStart.current && tapStart.current.id === e.pointerId && !isTapGesture(tapStart.current.p, p)) {
+      tapStart.current = null;
+    }
     const g = gesture.current;
     if (pointers.current.has(e.pointerId)) {
       pointers.current.set(e.pointerId, p);
@@ -307,6 +518,15 @@ export function Compare({
     }
   }
   function onPointerUp(e: React.PointerEvent) {
+    if (alternateOn && tapStart.current && tapStart.current.id === e.pointerId && isTapGesture(tapStart.current.p, local(e))) {
+      setAlternateOn(false);
+    }
+    tapStart.current = null;
+    pointers.current.delete(e.pointerId);
+    if (pointers.current.size === 0 || gesture.current?.kind === 'pinch') gesture.current = null;
+  }
+  function onPointerCancel(e: React.PointerEvent) {
+    tapStart.current = null;
     pointers.current.delete(e.pointerId);
     if (pointers.current.size === 0 || gesture.current?.kind === 'pinch') gesture.current = null;
   }
@@ -339,11 +559,59 @@ export function Compare({
     update((v, w, h) => keepInView(v, next[0], next[1], w, h));
   }
 
+  const formatDiffVal = (v: DiffValueFormat) => {
+    if (v.kind === 'key') return tAll(v.key);
+    if (v.kind === 'percent') return t('percent', {value: v.value});
+    return String(v.value);
+  };
+
   const split = held ? 100 : pos;
+  const shownSide: AlternateSide = held ? 'before' : alternateSide;
   const zoomed = view.scale > 1;
   const showLoupe = Boolean(loupe && loupeOn);
   const splitLeft = `calc(${view.x}px + ${split * view.scale}%)`;
-  const frameClass = ['compare', zoomed && 'zoomed', showLoupe && 'loupe-on'].filter(Boolean).join(' ');
+  const frameClass = ['compare', zoomed && 'zoomed', showLoupe && 'loupe-on', alternateOn && 'alternating'].filter(Boolean).join(' ');
+  const afterLayerStyle = alternateOn ? {opacity: shownSide === 'after' ? 1 : 0} : {clipPath: `inset(0 0 0 ${split}%)`};
+  const hasLeftOverlay = Boolean(leftVisual?.image || leftVisual?.live);
+  const afterImgSrc = rightVisual?.image ?? after;
+  const anyPreviewPending = Boolean(leftVisual?.pending || rightVisual?.pending);
+  const holdText =
+    ab?.activeSource === 'pinned' ? t('holdPinned') : ab?.activeSource === 'before' ? t('holdBefore') : t('hold');
+  const sliderLabel = ab
+    ? ab.activeSource === 'pinned'
+      ? t('sliderPinned')
+      : ab.activeSource === 'before'
+        ? t('sliderBefore')
+        : t('slider')
+    : beforeLabel
+      ? t('sliderSides', {left: beforeLabel, right: t('after')})
+      : t('slider');
+
+  const statusText =
+    showLoupe && cur && !ready ? t('loupePending') : anyPreviewPending ? t('previewLoading') : diffText;
+
+  const renderDiffChip = (count: number, sideLabel: string) =>
+    count > 0 ? (
+      <button
+        type="button"
+        className="btn compare-diff-chip"
+        aria-expanded={popoverOpen}
+        aria-controls={popoverOpen ? popoverId : undefined}
+        aria-label={t('diffChipLabel', {side: sideLabel, count})}
+        onPointerEnter={(e) => {
+          if (e.pointerType === 'mouse') {
+            chipTriggerRef.current = e.currentTarget;
+            setPopoverState((s) => ({...s, hovered: true}));
+          }
+        }}
+        onClick={(e) => {
+          chipTriggerRef.current = e.currentTarget;
+          setPopoverState(togglePopoverPin);
+        }}
+      >
+        +{count}
+      </button>
+    ) : null;
 
   return (
     <figure className="compare-wrap">
@@ -359,15 +627,30 @@ export function Compare({
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
-          onPointerCancel={onPointerUp}
+          onPointerCancel={onPointerCancel}
         >
           <div className="stage" style={{transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`}}>
             {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
-            <img src={before} alt={label} onLoad={keepRatio} draggable={false} />
-            {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
-            <img src={after} alt={live ? '' : t('after')} style={{clipPath: `inset(0 0 0 ${split}%)`}} draggable={false} />
-            {/* drawn over the server's image, which shows until the first frame is ready */}
-            {live && <LivePreview {...live} alt={t('after')} style={{clipPath: `inset(0 0 0 ${split}%)`}} />}
+            <img src={before} alt={hasLeftOverlay ? '' : leftLabelText} onLoad={keepRatio} draggable={false} />
+            {hasLeftOverlay && leftVisual && (
+              <div className="compare-before-layer">
+                {leftVisual.image && (
+                  /* eslint-disable-next-line @next/next/no-img-element -- static export, API-served preview */
+                  <img src={leftVisual.image} alt={leftLabelText} draggable={false} />
+                )}
+                {leftVisual.live && !leftVisual.image && (
+                  <LivePreview {...leftVisual.live} className="compare-layer-canvas" alt={leftLabelText} />
+                )}
+              </div>
+            )}
+            <div className="compare-after-layer" style={afterLayerStyle}>
+              {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
+              <img src={afterImgSrc} alt={rightVisual?.live && !rightVisual.image ? '' : rightLabelText} draggable={false} />
+              {/* drawn over the server's image, which shows until the first frame is ready */}
+              {rightVisual?.live && !rightVisual.image && (
+                <LivePreview {...rightVisual.live} className="compare-layer-canvas" alt={rightLabelText} />
+              )}
+            </div>
             {diff?.on && changes && changes !== 'failed' && changes.regions.length > 0 && (
               <svg className="diff-layer" viewBox={`0 0 ${changes.w} ${changes.h}`} preserveAspectRatio="none" aria-hidden="true">
                 {changes.regions.map((r) => {
@@ -381,23 +664,42 @@ export function Compare({
             )}
             {children}
           </div>
-          <span className="compare-line" style={{left: splitLeft}} aria-hidden="true" />
-          <div
-            ref={handleRef}
-            className="compare-handle"
-            role="slider"
-            tabIndex={0}
-            aria-label={t('slider')}
-            aria-orientation="horizontal"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(pos)}
-            style={{left: splitLeft}}
-            onKeyDown={onHandleKeyDown}
-          >
-            <span aria-hidden="true">↔</span>
-          </div>
+          {!alternateOn && (
+            <>
+              <span className="compare-line" style={{left: splitLeft}} aria-hidden="true" />
+              <div
+                ref={handleRef}
+                className="compare-handle"
+                role="slider"
+                tabIndex={0}
+                aria-label={sliderLabel}
+                aria-orientation="horizontal"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(pos)}
+                style={{left: splitLeft}}
+                onKeyDown={onHandleKeyDown}
+              >
+                <span aria-hidden="true">↔</span>
+              </div>
+            </>
+          )}
           {overlay}
+          {leftVisual?.pending && (
+            <span className="compare-side-spinner is-left" aria-hidden="true">
+              <span className="editor-spinner-ring" />
+            </span>
+          )}
+          {rightVisual?.pending && (
+            <span className="compare-side-spinner is-right" aria-hidden="true">
+              <span className="editor-spinner-ring" />
+            </span>
+          )}
+          {alternateOn && (
+            <span className="chip compare-alt-badge" aria-hidden="true">
+              {shownSide === 'before' ? leftLabelText : rightLabelText}
+            </span>
+          )}
           {diffText && (
             <span className="chip diff-chip" aria-hidden="true">
               {diffText}
@@ -409,53 +711,119 @@ export function Compare({
               className="loupe"
               role="img"
               aria-label={t('loupeLabel')}
-              style={cur && !ready ? undefined : {backgroundImage: `url("${ready ? loupe : after}")`}}
+              style={cur && !ready ? undefined : {backgroundImage: `url("${ready ? loupe : afterImgSrc}")`}}
             >
               {cur && !ready && <small aria-hidden="true">{t('loupePending')}</small>}
             </div>
           )}
         </div>
       </div>
-      <figcaption>
-        <span>{label}</span>
-        <button
-          type="button"
-          className="btn"
-          aria-pressed={held}
-          onPointerDown={() => setHeld(true)}
-          onPointerUp={() => setHeld(false)}
-          onPointerLeave={() => setHeld(false)}
-          onKeyDown={(e) => (e.key === ' ' || e.key === 'Enter') && setHeld(true)}
-          onKeyUp={() => setHeld(false)}
+      <figcaption className="compare-bar">
+        <div
+          ref={popoverRef}
+          className="compare-labels"
+          onPointerLeave={(e) => {
+            if (e.pointerType === 'mouse') setPopoverState((s) => ({...s, hovered: false}));
+          }}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setPopoverState(closePopover);
+          }}
         >
-          {t('hold')}
-        </button>
-        <span className="toolbar" role="group" aria-label={t('zoomTools')}>
-          <button type="button" className="btn" onClick={() => zoom(1 / STEP)} disabled={!zoomed} aria-label={t('zoomOut')} aria-keyshortcuts="-">
-            −
-          </button>
-          <output>{Math.round(view.scale * 100)} %</output>
-          <button type="button" className="btn" onClick={() => zoom(STEP)} disabled={view.scale >= MAX_SCALE} aria-label={t('zoomIn')} aria-keyshortcuts="+">
-            +
-          </button>
-          <button type="button" className="btn" onClick={fit} disabled={!zoomed} aria-keyshortcuts="0">
-            {t('fit')}
-          </button>
-          {loupe && (
-            <button type="button" className="btn" aria-pressed={loupeOn} onClick={toggleLoupe} aria-keyshortcuts="L">
-              {t('loupe')}
+          <span className="compare-side is-left">
+            <span className="compare-side-name" title={leftLabelText}>
+              {leftLabelText}
+            </span>
+            {renderDiffChip(leftExtra, leftSlotText)}
+          </span>
+          <span className="compare-side is-right">
+            <span className="compare-side-name" title={rightLabelText}>
+              {rightLabelText}
+            </span>
+            {renderDiffChip(rightExtra, t('now'))}
+          </span>
+          {popoverOpen && ab && (
+            <div ref={popoverBodyRef} id={popoverId} className="compare-diff-popover" role="region" aria-label={t('diffTitle')} tabIndex={-1}>
+              <p className="compare-diff-head">{t('diffPair', {from: leftSlotText, to: t('now')})}</p>
+              <dl className="compare-diff-list">
+                {ab.diffs.map((d) => {
+                  const row = describeSettingDiff(d);
+                  return (
+                    <div key={row.key} className="compare-diff-row">
+                      <dt>{tAll(row.labelKey)}</dt>
+                      <dd>{t('diffPair', {from: formatDiffVal(row.from), to: formatDiffVal(row.to)})}</dd>
+                    </div>
+                  );
+                })}
+              </dl>
+            </div>
+          )}
+        </div>
+        <div className="compare-controls" role="group" aria-label={t('bar')}>
+          {ab && (
+            <div className="compare-sources" role="group" aria-label={t('sourceLabel')}>
+              {COMPARE_SOURCES.map((src) => {
+                const disabled = (src === 'pinned' && !ab.hasPin) || (src === 'before' && !ab.hasBefore);
+                return (
+                  <button
+                    key={src}
+                    type="button"
+                    className="btn"
+                    disabled={disabled}
+                    aria-pressed={ab.activeSource === src}
+                    onClick={() => ab.onSourceChange(src)}
+                  >
+                    {t(SOURCE_KEYS[src])}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {ab && (
+            <button type="button" className="btn" onClick={ab.onPin}>
+              {ab.hasPin ? t('pinUpdate') : t('pin')}
             </button>
           )}
-          {diff && (
-            <button type="button" className="btn" aria-pressed={diff.on} onClick={diff.toggle} aria-keyshortcuts="D" aria-describedby="diff-keys">
-              {td('toggle')}
+          <button type="button" className="btn" aria-pressed={alternateOn} onClick={toggleAlternate}>
+            {t('alternate')}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            aria-pressed={held}
+            onPointerDown={() => setHeld(true)}
+            onPointerUp={() => setHeld(false)}
+            onPointerLeave={() => setHeld(false)}
+            onKeyDown={(e) => (e.key === ' ' || e.key === 'Enter') && setHeld(true)}
+            onKeyUp={() => setHeld(false)}
+          >
+            {holdText}
+          </button>
+          <span className="toolbar" role="group" aria-label={t('zoomTools')}>
+            <button type="button" className="btn" onClick={() => zoom(1 / STEP)} disabled={!zoomed} aria-label={t('zoomOut')} aria-keyshortcuts="-">
+              −
             </button>
-          )}
-        </span>
-        <span>{t('after')}</span>
+            <output>{Math.round(view.scale * 100)} %</output>
+            <button type="button" className="btn" onClick={() => zoom(STEP)} disabled={view.scale >= MAX_SCALE} aria-label={t('zoomIn')} aria-keyshortcuts="+">
+              +
+            </button>
+            <button type="button" className="btn" onClick={fit} disabled={!zoomed} aria-keyshortcuts="0">
+              {t('fit')}
+            </button>
+            {loupe && (
+              <button type="button" className="btn" aria-pressed={loupeOn} onClick={toggleLoupe} aria-keyshortcuts="L">
+                {t('loupe')}
+              </button>
+            )}
+            {diff && (
+              <button type="button" className="btn" aria-pressed={diff.on} onClick={diff.toggle} aria-keyshortcuts="D" aria-describedby="diff-keys">
+                {td('toggle')}
+              </button>
+            )}
+          </span>
+        </div>
       </figcaption>
       <span className="sr-only" role="status">
-        {showLoupe && cur && !ready ? t('loupePending') : diffText}
+        {statusText}
       </span>
       <small id="compare-keys" className="sr-only">
         {t('keys')}

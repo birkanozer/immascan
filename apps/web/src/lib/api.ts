@@ -17,22 +17,29 @@ export async function api<T = unknown>(path: string, method = 'GET', body?: unkn
 }
 
 /** Like `api`, for an answer that is raw bytes (the colour table): the bytes and the headers. */
-export async function apiBytes(path: string, method = 'GET', body?: unknown): Promise<{bytes: Uint8Array; headers: Headers}> {
-  const res = await call(path, method, body);
+export async function apiBytes(
+  path: string,
+  method = 'GET',
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<{bytes: Uint8Array; headers: Headers}> {
+  const res = await call(path, method, body, signal);
   return {bytes: new Uint8Array(await res.arrayBuffer()), headers: res.headers};
 }
 
-async function call(path: string, method: string, body: unknown): Promise<Response> {
+async function call(path: string, method: string, body: unknown, signal?: AbortSignal): Promise<Response> {
   let res: Response;
   try {
     res = await fetch(`/api${path}`, {
       method,
       credentials: 'include',
+      signal,
       // FormData sets its own multipart Content-Type (with the boundary); a Blob goes as is
       headers: {'X-ImmaScan': '1', ...(body === undefined || raw(body) ? {} : {'Content-Type': 'application/json'})},
       body: body === undefined || raw(body) ? (body as BodyInit | undefined) : JSON.stringify(body),
     });
-  } catch {
+  } catch (err) {
+    if (signal?.aborted) throw err;
     throw new ApiError(0, 'network');
   }
   if (!res.ok) {
