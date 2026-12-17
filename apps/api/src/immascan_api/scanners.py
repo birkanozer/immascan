@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import escl, sane
+from immascan_api import escl, mdns, sane
 from immascan_api.auth import require_session
 from immascan_api.db import Db
 from immascan_api.jobs import JobError
@@ -53,6 +53,11 @@ class ScannerOut(BaseModel):
 
 class Detected(BaseModel):
     device: str
+    model: str
+
+
+class Discovered(BaseModel):
+    url: str
     model: str
 
 
@@ -128,11 +133,29 @@ def out(r: Scanner, paths: list[ScannerPath]) -> ScannerOut:
     )
 
 
+class DeviceMissing(JobError):
+    """`scanner_device_missing` naming the way to repair: the first SANE way whose device left."""
+
+    def __init__(self, path_id: str) -> None:
+        super().__init__("scanner_device_missing")
+        self.path_id = path_id
+
+
+class Problem(HTTPException):
+    """An API error with extra problem members (ids and codes only, never sentences)."""
+
+    def __init__(self, status: int, code: str, **extra: str) -> None:
+        super().__init__(status, code)
+        self.extra = extra
+
+
 def http_error(e: JobError) -> HTTPException:
     """A scanner failure as an API error; the code is the JobError message."""
     invalid = str(e) in ("scanner_tls_untrusted", "invalid_scanner_url")
     if str(e) == "scanner_device_missing":  # a state the user fixes in Settings, not a failure
-        return HTTPException(409, str(e))
+        return Problem(
+            409, str(e), **({"missing_path": e.path_id} if isinstance(e, DeviceMissing) else {})
+        )
     return HTTPException(422 if invalid else 502, str(e))
 
 
@@ -207,7 +230,7 @@ def options_for(db: Session, scanner: Scanner, check_missing: bool = True) -> di
                 missing = missing or path.id
     if result is None:
         if missing is not None:  # the repair is the useful answer, whatever the other ways did
-            raise JobError("scanner_device_missing")
+            raise DeviceMissing(missing)
         assert last is not None
         raise last
     return {**result, "missing_path": missing}
@@ -293,6 +316,22 @@ def detected(db: Db) -> list[Detected]:
         raise HTTPException(502, "scanner_unreachable")
     known = _bound(db)
     return [Detected(device=d, model=m) for d, m in listing if d not in known]
+
+
+@router.get("/discovered")
+def discovered(db: Db) -> list[Discovered]:
+    """eSCL scanners that answer mDNS and are not added yet: suggestions, added through
+    `POST /api/scanners` like a typed address. Empty without the host network."""
+    if not mdns.possible():
+        return []
+    # the same scanner whether it was added by address or host name, over http or https
+    urls = db.scalars(select(ScannerPath.url).where(ScannerPath.url.is_not(None)))
+    known = {(urlsplit(u).hostname or "").lower() for u in urls}
+    return [
+        Discovered(url=normalize_url(u), model=m)
+        for u, m, host in mdns.discover()
+        if not {(urlsplit(u).hostname or "").lower(), host.lower()} & known
+    ]
 
 
 def _attach_or_create(db: Session, name: str, path: ScannerPath) -> Scanner:

@@ -1,4 +1,5 @@
-import type {Scanner} from './scan';
+import {ApiError} from './api';
+import type {Options, Scanner} from './scan';
 
 /** The ways into a scanner, in preference order (codes of the API's `PathLabel`). */
 export const PATH_LABELS = ['epsonscan2_usb', 'epsonscan2_network', 'sane', 'escl'] as const;
@@ -56,4 +57,11 @@ export function scanNote(payload: Record<string, unknown> | undefined, preferred
     failed: preferred && preferred !== used ? preferred : null,
     dpi: typeof got === 'number' && typeof asked === 'number' && got !== asked ? got : null,
   };
+}
+
+/** The way Settings offers to repair (a replugged USB scanner): the one the API names, in the
+ * options when another way still answers, in the 409 when every way failed. */
+export function movedPath(opts: Options | undefined, error: unknown): string | undefined {
+  const named = opts?.missing_path ?? (error instanceof ApiError && error.code === 'scanner_device_missing' ? error.problem.missing_path : undefined);
+  return typeof named === 'string' ? named : undefined;
 }

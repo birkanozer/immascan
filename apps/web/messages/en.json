@@ -87,7 +87,10 @@
     "pickDevice": "Pick its device…",
     "useDevice": "Use this device",
     "network": "Network scanners (eSCL)",
-    "networkHelp": "Scanners on your network that speak eSCL (AirScan) are added by their address."
+    "networkHelp": "Scanners on your network that speak eSCL (AirScan) are added by their address.",
+    "discovered": "Found on your network",
+    "noneDiscovered": "None found. Finding network scanners needs the host network on Linux; you can always add one by its address.",
+    "addFound": "Add {model}"
   },
   "add": {
     "title": "Add a scanner by address",

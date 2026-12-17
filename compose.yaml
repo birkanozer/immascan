@@ -14,7 +14,7 @@ services:
       IMMASCAN_LOG_LEVEL: info  # debug | info | warning | error
       # IMMASCAN_PORT: "8470"  # also change the right side of `ports`
       # IMMASCAN_TRUSTED_PROXIES: "172.18.0.1"  # reverse proxy IPs whose X-Forwarded-Proto is trusted (Secure cookie)  # leak-scan: allow
-    # Linux, host network (for mDNS scanner discovery once it ships) and optional USB: drop `ports`, then
+    # Linux, host network (for mDNS discovery of network scanners) and optional USB: drop `ports`, then
     # network_mode: host
     # devices: ["/dev/bus/usb:/dev/bus/usb"]  # only if you scan over USB; never `privileged`
     # group_add: ["<gid of the group that owns /dev/bus/usb/*/*, e.g. lp or scanner>"]  # the container user needs it to open the device

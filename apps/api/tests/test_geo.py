@@ -412,6 +412,23 @@ def test_nearest_prefers_populated_place_over_closer_feature_and_falls_back(
     assert r2.json()["item"]["name"] == "Gölcük, Bursa, Turkey"
 
 
+def test_nearest_prefers_a_hamlet_without_population_over_a_populated_area(
+    dump: Path, app_client: TestClient
+) -> None:
+    """Class P counts as a place even with population 0; a populated row of another class (an
+    administrative area) does not, and a populated town farther away loses to the hamlet."""
+    rows = [
+        row(301, "Merkez İlçe", "Merkez Ilce", "", "A", "TR", "16", 90_000, lat=40.185, lon=29.06),
+        row(302, "Küçük Mezra", "Kucuk Mezra", "", "P", "TR", "16", 0, lat=40.198, lon=29.06),
+        row(303, "Kasaba", "Kasaba", "", "P", "TR", "16", 5_000, lat=40.234, lon=29.06),
+    ]
+    with zipfile.ZipFile(dump / "TR.zip", "w") as z:
+        z.writestr("TR.txt", "\n".join(rows) + "\n")
+    install(app_client)
+    r = app_client.get("/api/places/nearest", params={"lat": 40.18, "lon": 29.06})
+    assert r.json()["item"]["name"] == "Küçük Mezra, Bursa, Turkey"
+
+
 def test_nearest_no_pack_offline_makes_no_network_call(
     app_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -27,10 +27,6 @@
 - [ ] Jobs screen paging and filter; Review beyond the first 200 photos; progress reporting from the remaining job handlers
 - [ ] Settings help as tooltips only (user 2026-12-17): an (i) next to each setting shows its explanation on hover/tap/focus, the hint lines go (replaces the m17 hint-line ruling); manual dark mode switch; e2e in Turkish and a failed-export path; reverse-proxy example with TLS
 
-### m28-faces-places-scanners — loose ends · status: planned
-- [ ] runner re-key race; model runner image trim; nearest place prefers GeoNames class P; scanner repair offers the failing SANE way; mDNS discovery of network scanners
-- [ ] duplicates: rotation-invariant hashes, compare view for different aspect ratios; offline map labels
-
 ### m29-import-phone — phone shots and other scans · status: planned
 - [ ] perspective (keystone) correction, glare handling, HEIC (only with a permissively licensed decoder) and EXIF orientation; multi-page TIFF/PDF, very large files, original EXIF date as a date hint
 
@@ -54,5 +50,9 @@
 - Google Photos export (append-only scope; OAuth verification hassle for self-hosters).
 - iCloud export (experimental, unofficial pyicloud upload).
 - Other scanner brands: test matrix and brand notes.
+
+- Duplicates: the Review compare view for two photos with different aspect ratios (m28 left it: `components/compare.tsx` and the Review page belonged to m23/m24 that night).
+- mDNS discovery: a scanner that answers with the PTR record alone (no SRV/TXT in the same reply) is not listed, and on a multi-homed host the query leaves only through the default route; verify on a Pi with the host network (m28).
+- Model runner image trim: built and smoke-tested on amd64 only; build the arm64 image once and run the same smoke test (m28).
 
 ## Debate

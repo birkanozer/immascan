@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.18.0] - 2026-12-17
+
+### Added
+
+- Settings > Scanners, Network scanners: "Found on your network" lists the eSCL (AirScan) scanners that answer mDNS and are not added yet (`GET /api/scanners/discovered`); "Add" opens the add-by-address dialog with the address filled in, so the local-network check and the certificate question are the same as for a typed address. It needs the host network on Linux (the list is empty otherwise) and a scanner that sends its address and port with its answer. No new dependency: a small standard-library mDNS query. Checked against a real eSCL scanner on amd64; the support matrix says "pending" for arm64.
+- Offline maps show names (places, roads, water, points of interest), house numbers and route numbers in the app's language, drawn with the browser's own fonts (nothing extra is downloaded, every script shows). Town dots, the shield shapes behind route numbers and one-way arrows are left out.
+
+### Changed
+
+- Duplicates: the pHash/dHash check also matches a rescan that is turned a quarter, half or three quarters (the new photo is hashed at its four turns against the stored upright hashes, like the image vectors). The limits and the stored hashes are unchanged.
+- The nearest place for a map click prefers GeoNames populated places (feature class P), so a village without a population figure is no longer passed over for a populated area or town farther away (migration 0013). Place packs installed before keep the old rule (a population above zero) until they are downloaded again.
+- The model runner image is smaller: 378 MB instead of 476 MB unpacked (amd64); test suites, unused ONNX Runtime and numpy tools, the ONNX Runtime C library and Pillow's AVIF, WebP, font and colour-profile parts are no longer in it.
+
+### Fixed
+
+- Faces: two re-keys of the model runner at the same moment (a face job and the Models page noticing a pack change together) no longer fail with a database error or `runner_pack_taken`; the second one follows the first.
+- Settings > Scanners: when every way of a scanner fails and it has two SANE ways, the "Scanner moved" repair is offered for the way whose device is gone, not for the first SANE way. The 409 `scanner_device_missing` problem from `GET /api/scanners/{id}/options` now carries `missing_path`.
+
 ## [v1.17.0] - 2026-12-17
 
 ### Added

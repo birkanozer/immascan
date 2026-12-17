@@ -458,6 +458,18 @@ def test_hashes_match_a_rescan_and_not_another_picture() -> None:
     assert restore.distance(h[0], restore.hashes(other)[0]) > restore.POSSIBLE
 
 
+def test_turned_hashes_match_a_turned_rescan_and_not_another_picture() -> None:
+    a = (scene(1200, 1800) * 255).astype(np.uint8)
+    up = restore.hashes(a)
+    other = restore.turned_hashes(np.ascontiguousarray(a[:, ::-1]))  # mirrored: another picture
+    for k in (1, 2, 3):
+        turned = restore.turned_hashes(np.ascontiguousarray(np.rot90(a, k)))
+        assert turned[0] == restore.hashes(np.ascontiguousarray(np.rot90(a, k)))  # upright first
+        best = min((restore.distance(p, up[0]), restore.distance(d, up[1])) for p, d in turned)
+        assert best[0] <= restore.DUPLICATE and best[1] <= restore.DHASH_AGREES
+    assert min(restore.distance(p, up[0]) for p, _ in other) > restore.POSSIBLE
+
+
 def test_duplicates_are_flagged(app_client: TestClient, data_dir: Path) -> None:
     first = split_page(app_client, data_dir)
     idle(app_client)
@@ -467,6 +479,11 @@ def test_duplicates_are_flagged(app_client: TestClient, data_dir: Path) -> None:
     for p, q in zip(first, again, strict=True):
         body = app_client.get(f"/api/photos/{q.id}").json()
         assert (body["duplicate_of"], body["duplicate_level"]) == (p.id, "duplicate")
+    turned = again[1]  # the second copy turned a quarter: its hashes still meet the first's
+    app_client.patch(f"/api/photos/{turned.id}", json={"rotation": 90})
+    idle(app_client)
+    body = app_client.get(f"/api/photos/{turned.id}").json()
+    assert (body["duplicate_of"], body["duplicate_reason"]) == (first[1].id, "hash")
     engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
     with Session(engine) as s, s.begin():  # the first scan was exported and cleaned up
         for p in first:

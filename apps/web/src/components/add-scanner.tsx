@@ -4,10 +4,11 @@ import {useTranslations} from 'next-intl';
 import {useId, useRef, useState} from 'react';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
-import type {Scanner} from '@/lib/scan';
+import type {Discovered, Scanner} from '@/lib/scan';
 
-/** "Add by address" button and its dialog. A self-signed certificate needs an explicit second step. */
-export function AddScanner({onAdded}: {onAdded?: (id: string) => void}) {
+/** "Add by address" button and its dialog, or with `found` an "Add" for a scanner found on the
+ * network, its address filled in. A self-signed certificate needs an explicit second step. */
+export function AddScanner({onAdded, found}: {onAdded?: (id: string) => void; found?: Discovered}) {
   const t = useTranslations();
   const qc = useQueryClient();
   const id = useId();
@@ -15,12 +16,12 @@ export function AddScanner({onAdded}: {onAdded?: (id: string) => void}) {
   const urlId = `${id}-url`;
   const hintId = `${id}-hint`;
   const dialog = useRef<HTMLDialogElement>(null);
-  const [url, setUrl] = useState('');
+  const [url, setUrl] = useState(found?.url ?? '');
   const add = useMutation({
     mutationFn: (trust: boolean) => api<Scanner>('/scanners', 'POST', {url, allow_self_signed: trust}),
     onSuccess: (s) => {
       dialog.current?.close();
-      setUrl('');
+      setUrl(found?.url ?? '');
       void qc.invalidateQueries({queryKey: ['scanners']});
       onAdded?.(s.id);
     },
@@ -30,8 +31,13 @@ export function AddScanner({onAdded}: {onAdded?: (id: string) => void}) {
 
   return (
     <>
-      <button type="button" className="btn" onClick={() => dialog.current?.showModal()}>
-        {t('scan.addByUrl')}
+      <button
+        type="button"
+        className="btn"
+        aria-label={found ? t('scanners.addFound', {model: found.model}) : undefined}
+        onClick={() => dialog.current?.showModal()}
+      >
+        {found ? t('scanners.add') : t('scan.addByUrl')}
       </button>
       <dialog ref={dialog} aria-labelledby={titleId} onClose={() => add.reset()}>
         <form

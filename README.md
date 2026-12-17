@@ -150,7 +150,7 @@ One physical scanner is one card under Settings > Scanners, however many ways re
 
 ### Network scanners (eSCL / AirScan)
 
-Network scanners that speak eSCL work from every platform. Add one by address under Settings > Scanners, for example `https://<scanner-ip>/eSCL`. Only addresses on your local network are accepted. Scanners usually have a self-signed certificate: ImmaScan then asks whether to trust it, for this scanner only. Discovery by mDNS is planned and needs the host network on Linux, so for now add scanners by address.
+Network scanners that speak eSCL work from every platform. Add one by address under Settings > Scanners, for example `https://<scanner-ip>/eSCL`. Only addresses on your local network are accepted. Scanners usually have a self-signed certificate: ImmaScan then asks whether to trust it, for this scanner only. With the host network on Linux (see `compose.yaml`), Settings > Scanners also lists the eSCL scanners that answer mDNS on your network (under "Found on your network"); adding one still asks about its certificate like a typed address. On Docker Desktop, or on Linux without the host network, add scanners by address.
 
 ### USB scanners (SANE)
 
@@ -440,7 +440,7 @@ To go back to one container: run `docker compose rm -sf worker`, remove the two 
 
 - **Place packs.** GeoNames packs for any country are downloaded under Settings > Places & maps, when you start them. After that, place search works offline.
 - **Offline maps.** Regions are extracted from the Protomaps planet build under Settings > Places & maps, by country, a drawn area or coordinates.
-- **Labels.** Offline maps have no place labels yet.
+- **Labels.** Offline maps show names (places, roads, water, points of interest), house numbers and route numbers in the app's language, drawn with your browser's own fonts (nothing extra is downloaded); town dots, shield shapes behind route numbers and one-way arrows are left out.
 
 ## Platform support
 
@@ -448,7 +448,7 @@ To go back to one container: run `docker compose rm -sf worker`, remove the two 
 |---|---|---|---|---|
 | File import | yes | yes | yes | yes |
 | eSCL network scan, by address | yes | yes | yes | yes |
-| eSCL network scan, mDNS discovery | planned (host network) | planned (host network) | no | no |
+| eSCL network scan, mDNS discovery | yes (host network) | pending (host network) | no | no |
 | USB scan (free SANE backends) | yes (`/dev/bus/usb`) | yes | no | no |
 | Epson Scan 2 driver, from Epson's files (Settings > Drivers & platform) | yes (USB, Wi-Fi) | pending (built from Epson's source, USB only) | no | no |
 | Face recognition runner (InsightFace, on by default) | yes (buffalo_l) | yes (buffalo_s; measured under qemu only) | yes | yes |
@@ -573,7 +573,7 @@ To stop updates: `systemctl --user disable --now immascan-update.timer`. `docker
 - SMB, FTPS and Immich export have not been tested against real servers. Folder and SFTP are covered by tests.
 - The arm64 image has run under qemu only, never on a Raspberry Pi, so Pi speed and memory are unmeasured.
 - Orientation can be unsure on photos without clear faces; those are marked "orientation unsure".
-- Scanners are added by address; mDNS discovery is planned.
+- Network scanners are found by mDNS only with the host network on Linux, and only when the scanner answers with its address and port in one reply; otherwise add them by address.
 
 ## Development
 

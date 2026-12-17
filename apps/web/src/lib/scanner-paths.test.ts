@@ -1,6 +1,7 @@
 import {describe, expect, test} from 'bun:test';
 import type {Scanner} from './scan';
-import {deviceLabels, mergeCandidates, pathLabelKey, scanNote} from './scanner-paths';
+import {ApiError} from './api';
+import {deviceLabels, mergeCandidates, movedPath, pathLabelKey, scanNote} from './scanner-paths';
 
 const sc = (id: string, model: string): Scanner => ({id, kind: 'sane', name: id, model, presets: {dpi: null, mode: null, auto_colour: null}, paths: []});
 
@@ -33,4 +34,17 @@ describe('scanNote', () => {
   test('unknown path label, no note', () => expect(scanNote({...base, path_label: 'x'}, 'sane')).toBeNull());
   test('unknown preferred path: only the used one', () => expect(scanNote(base, undefined)?.failed).toBeNull());
   test('no payload', () => expect(scanNote(undefined, 'sane')).toBeNull());
+});
+
+describe('movedPath', () => {
+  const opts = {resolutions: [], modes: [], formats: []};
+  test('from the options when another way answers', () => expect(movedPath({...opts, missing_path: 'p2'}, null)).toBe('p2'));
+  test('from the 409 when every way failed', () => {
+    expect(movedPath(undefined, new ApiError(409, 'scanner_device_missing', {missing_path: 'p2'}))).toBe('p2');
+  });
+  test('nothing to repair', () => {
+    expect(movedPath(opts, null)).toBeUndefined();
+    expect(movedPath(undefined, new ApiError(502, 'scanner_unreachable'))).toBeUndefined();
+    expect(movedPath(undefined, new Error('x'))).toBeUndefined();
+  });
 });

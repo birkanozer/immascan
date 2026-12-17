@@ -4,6 +4,8 @@ export class ApiError extends Error {
     readonly status: number,
     /** problem+json `detail`: a machine code, never shown to the user as text */
     readonly code: string | null,
+    /** the problem document's other members (ids and codes, e.g. `missing_path`) */
+    readonly problem: Record<string, unknown> = {},
   ) {
     super(code ?? String(status));
   }
@@ -44,7 +46,7 @@ async function call(path: string, method: string, body: unknown, signal?: AbortS
   }
   if (!res.ok) {
     const problem = await res.json().catch(() => null);
-    throw new ApiError(res.status, typeof problem?.detail === 'string' ? problem.detail : null);
+    throw new ApiError(res.status, typeof problem?.detail === 'string' ? problem.detail : null, problem ?? {});
   }
   return res;
 }

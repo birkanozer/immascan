@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from immascan_api import imports, jobs, scans, support
+from immascan_api import imports, jobs, mdns, scans, support
 from immascan_api.jobs import JobError
 from immascan_api.main import create_app
 from immascan_api.models import Job, Scan
@@ -194,7 +194,7 @@ def test_platform_reports_this_install(
         (net / name / "operstate").write_text("up\n")
         if physical:
             (net / name / "device").mkdir()
-    monkeypatch.setattr(support, "SYS_NET", net)
+    monkeypatch.setattr(mdns, "SYS_NET", net)
     monkeypatch.setattr(support, "USB_BUS", tmp_path / "no-usb")
     libs = tmp_path / "sane"
     libs.mkdir()

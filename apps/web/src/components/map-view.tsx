@@ -1,7 +1,7 @@
 'use client';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type {Map as MapLibreMap, Marker} from 'maplibre-gl';
-import {useTranslations} from 'next-intl';
+import {useLocale, useTranslations} from 'next-intl';
 import {useEffect, useRef, useState} from 'react';
 import {clampBbox, pickSource, ONLINE_STYLE, regionStyle, type Bbox} from '@/lib/map-style';
 import {useRegions, useTileConfig} from '@/lib/maps';
@@ -43,6 +43,7 @@ export function MapView({
   className?: string;
 }) {
   const t = useTranslations('maps');
+  const locale = useLocale();
   const config = useTileConfig();
   const regions = useRegions();
   const box = useRef<HTMLDivElement>(null);
@@ -78,7 +79,7 @@ export function MapView({
       const at = cb.current.pin;
       const m = new maplibre.Map({
         container: el,
-        style: source.kind === 'online' ? ONLINE_STYLE : regionStyle(source.region, location.origin),
+        style: source.kind === 'online' ? ONLINE_STYLE : regionStyle(source.region, location.origin, locale),
         center: at
           ? [at.lon, at.lat]
           : source.kind === 'region'

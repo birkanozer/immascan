@@ -18,14 +18,23 @@ describe('pickSource', () => {
 });
 
 describe('regionStyle', () => {
-  const style = regionStyle(tr, 'http://host');
+  const style = regionStyle(tr, 'http://host', 'tr');
+  const labels = style.layers.filter((l) => l.type === 'symbol');
   test('points at the served archive', () => {
     expect(style.sources.protomaps).toMatchObject({type: 'vector', url: 'pmtiles://http://host/tiles/tr.pmtiles'});
   });
-  test('has drawable layers but needs no glyphs', () => {
+  test('has place labels in the UI language, drawn with local fonts', () => {
     expect(style.layers.length).toBeGreaterThan(10);
-    expect(style.layers.some((l) => l.type === 'symbol')).toBe(false);
+    expect(labels.map((l) => l.id)).toContain('places_locality');
+    expect(JSON.stringify(labels.find((l) => l.id === 'places_locality'))).toContain('name:tr');
     expect(style.glyphs).toBeUndefined();
+  });
+  test('needs no sprite: no icons, no icon-only layers', () => {
+    expect(style.sprite).toBeUndefined();
+    for (const l of labels) {
+      expect(l.layout?.['icon-image']).toBeUndefined();
+      expect(l.layout?.['text-field']).toBeDefined();
+    }
   });
 });
 

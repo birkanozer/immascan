@@ -124,6 +124,7 @@ def _rows(raw: IO[bytes], pack: str, admin1: dict[str, str], countries: dict[str
             int(r[14] or 0),
             int(r[0]),
             pack,
+            r[6],  # feature class, last: the geo_names columns are the first nine
         )
 
 
@@ -166,8 +167,8 @@ def import_pack(payload: dict[str, Any]) -> None:
         )
         insert_coords = (
             "INSERT OR REPLACE INTO geo_coords"
-            "(pack, geonameid, name, admin1, country, lat, lon, population) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            "(pack, geonameid, name, admin1, country, lat, lon, population, feature_class) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
         # Staging pack id (never in geo_packs, so live lookups ignore it) keeps an existing pack's
         # rows intact if a re-import fails mid-way, without depending on FTS5 rowids (reused).
@@ -177,7 +178,7 @@ def import_pack(payload: dict[str, Any]) -> None:
             return [(*r[:9], staging) for r in rows]
 
         def coord_rows(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
-            return [(staging, r[8], r[0], r[3], r[4], r[5], r[6], r[7]) for r in rows]
+            return [(staging, r[8], r[0], r[3], r[4], r[5], r[6], r[7], r[10]) for r in rows]
 
         # New rows go in under the staging id, the old rows are swapped out in one short
         # transaction at the end: a failed import leaves the installed pack intact.
@@ -470,8 +471,9 @@ def nearest_local(
 ) -> Candidate | None:
     """Nearest place in installed GeoNames packs within `radius_km` (default 25 km), using the
     indexed `geo_coords` bounding-box prefilter so a Pi never scans the FTS5 table. Prefers the
-    closest populated row (`population > 0`) within the radius and falls back to the closest
-    row of any kind only when none exist."""
+    closest place within the radius: GeoNames class P (a hamlet without a population figure
+    too), or for rows without a class (packs installed before m28) `population > 0`; falls back
+    to the closest row of any kind only when none exist."""
     dlat = radius_km / KM_PER_DEG_LAT
     min_lat, max_lat = max(-90.0, lat - dlat), min(90.0, lat + dlat)
     cos_lat = math.cos(math.radians(lat))
@@ -494,7 +496,8 @@ def nearest_local(
     for min_lon, max_lon in lon_ranges:
         rows = db.execute(
             text(
-                "SELECT geonameid, name, admin1, country, lat, lon, population FROM geo_coords "
+                "SELECT geonameid, name, admin1, country, lat, lon, population, feature_class "
+                "FROM geo_coords "
                 "WHERE pack IN (SELECT id FROM geo_packs) "
                 "AND lat BETWEEN :min_lat AND :max_lat "
                 "AND lon BETWEEN :min_lon AND :max_lon"
@@ -506,7 +509,7 @@ def nearest_local(
             if d > radius_km:
                 continue
             pop = int(r.population or 0)
-            if pop > 0:
+            if r.feature_class == "P" if r.feature_class else pop > 0:
                 if (
                     best_pop_row is None
                     or d < best_pop_d - 1e-6

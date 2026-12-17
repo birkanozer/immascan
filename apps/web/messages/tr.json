@@ -87,7 +87,10 @@
     "pickDevice": "Aygıtını seçin…",
     "useDevice": "Bu aygıtı kullan",
     "network": "Ağ tarayıcıları (eSCL)",
-    "networkHelp": "Ağınızdaki eSCL (AirScan) destekli tarayıcılar adresleriyle eklenir."
+    "networkHelp": "Ağınızdaki eSCL (AirScan) destekli tarayıcılar adresleriyle eklenir.",
+    "discovered": "Ağınızda bulunanlar",
+    "noneDiscovered": "Bulunamadı. Ağ tarayıcılarını bulmak Linux'ta ana makine ağını gerektirir; tarayıcıyı her zaman adresiyle ekleyebilirsiniz.",
+    "addFound": "{model} ekle"
   },
   "add": {
     "title": "Tarayıcıyı adresle ekle",

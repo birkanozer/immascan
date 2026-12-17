@@ -10,6 +10,18 @@ COPY apps/model-runner/pyproject.toml apps/model-runner/
 COPY apps/model-runner/src apps/model-runner/src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable --package immascan-model-runner
+# Trim what the runner never loads (m28: 476 MB -> 378 MB unpacked, amd64): test suites, onnxruntime's
+# model tools, numpy's f2py, the ONNX Runtime C library (the Python module has it built in),
+# and Pillow's AVIF/WebP/font/colour-profile modules with their bundled libraries (the runner only
+# reads PNG). Licences, notices and dist-info stay. The smoke test is a real InferenceSession.
+RUN cd /app/.venv/lib/python3.*/site-packages \
+    && find . -depth -type d -name tests -exec rm -rf {} + \
+    && rm -rf onnxruntime/tools onnxruntime/transformers onnxruntime/quantization numpy/f2py \
+        onnxruntime/capi/libonnxruntime.so.* /app/.venv/bin/f2py /app/.venv/bin/onnxruntime_test \
+        PIL/_avif.* PIL/_webp.* PIL/_imagingft.* PIL/_imagingcms.* PIL/_imagingtk.* \
+        pillow.libs/libavif-* pillow.libs/libwebp* pillow.libs/libsharpyuv-* \
+        pillow.libs/libfreetype-* pillow.libs/libharfbuzz-* pillow.libs/libbrotli* \
+        pillow.libs/libpng16-* pillow.libs/liblcms2-*
 
 FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58
 RUN useradd --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin immascan \

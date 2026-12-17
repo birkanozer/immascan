@@ -10,8 +10,8 @@ import {SettingsNav} from '@/components/settings-nav';
 import {api} from '@/lib/api';
 import {errorCode, errorKey} from '@/lib/errors';
 import {useApi} from '@/lib/geo';
-import {colourChoice, colourValue, type Detected, type Options, type Presets, type Scanner} from '@/lib/scan';
-import {deviceLabels, mergeCandidates, pathLabelKey} from '@/lib/scanner-paths';
+import {colourChoice, colourValue, type Detected, type Discovered, type Options, type Presets, type Scanner} from '@/lib/scan';
+import {deviceLabels, mergeCandidates, movedPath, pathLabelKey} from '@/lib/scanner-paths';
 
 const MODES = ['color', 'gray', 'lineart'];
 
@@ -47,11 +47,8 @@ function ScannerCard({scanner, all}: {scanner: Scanner; all: Scanner[]}) {
   const dropPath = (pid: string) => removePath.mutate(pid, {onSuccess: () => void qc.invalidateQueries({queryKey: ['options']})});
   const others = mergeCandidates(scanner, all);
   const opts = options.data;
-  // a way that moved (replugged USB), even when another way still answers; when every way is
-  // gone the options fail with scanner_device_missing and the first SANE way is the one to repair
-  const movedPath =
-    opts?.missing_path ??
-    (options.isError && errorCode(options.error) === 'scanner_device_missing' ? scanner.paths.find((p) => p.kind === 'sane')?.id : undefined);
+  // a way that moved (replugged USB), even when another way still answers
+  const moved = movedPath(opts, options.error);
   const set = (change: Partial<Presets>) => {
     save.reset();
     setPresets((p) => ({...p, ...change}));
@@ -146,7 +143,7 @@ function ScannerCard({scanner, all}: {scanner: Scanner; all: Scanner[]}) {
           </label>
         </div>
         <ColourSelect value={colourChoice(presets.auto_colour)} onChange={(c) => set({auto_colour: colourValue(c)})} />
-        {movedPath ? <MovedDevice scanner={scanner} pathId={movedPath} /> : options.isError && <p>{t('scanners.offline')}</p>}
+        {moved ? <MovedDevice scanner={scanner} pathId={moved} /> : options.isError && <p>{t('scanners.offline')}</p>}
         <div className="row">
           <button type="submit" className="btn primary" disabled={save.isPending}>
             {t('scanners.save')}
@@ -244,6 +241,39 @@ function DetectedList() {
   );
 }
 
+/** eSCL scanners that answered mDNS (host network only), added like a typed address. */
+function DiscoveredList() {
+  const t = useTranslations('scanners');
+  // each look is a 2 s network query: only on open and on "Look again", not on window focus
+  const found = useQuery({
+    queryKey: ['scanners', 'discovered'],
+    queryFn: () => api<Discovered[]>('/scanners/discovered'),
+    refetchOnWindowFocus: false,
+    staleTime: Infinity,
+  });
+  return (
+    <>
+      <h3>{t('discovered')}</h3>
+      {found.isPending && <p aria-busy="true">{t('searching')}</p>}
+      {found.data?.length === 0 && <p>{t('noneDiscovered')}</p>}
+      <ul>
+        {found.data?.map((d) => (
+          <li key={d.url} className="row">
+            <span>
+              {d.model} · <code>{d.url}</code>
+            </span>
+            <AddScanner found={d} onAdded={() => void found.refetch()} />
+          </li>
+        ))}
+      </ul>
+      <button type="button" className="btn" disabled={found.isFetching} onClick={() => found.refetch()}>
+        {t('refresh')}
+      </button>
+      <Err error={found.error} />
+    </>
+  );
+}
+
 export default function Page() {
   const t = useTranslations();
   const scanners = useQuery({queryKey: ['scanners'], queryFn: () => api<Scanner[]>('/scanners')});
@@ -266,6 +296,7 @@ export default function Page() {
         <h2 id="escl-h">{t('scanners.network')}</h2>
         <p>{t('scanners.networkHelp')}</p>
         <AddScanner />
+        <DiscoveredList />
       </section>
     </>
   );

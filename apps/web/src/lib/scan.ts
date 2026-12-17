@@ -4,6 +4,8 @@ export type Presets = {dpi: number | null; mode: string | null; auto_colour: boo
 export type ScannerPath = {id: string; kind: 'sane' | 'escl_manual'; label: PathLabel; preferred: boolean};
 export type Scanner = {id: string; kind: 'sane' | 'escl_manual'; name: string; model: string; presets: Presets; paths: ScannerPath[]};
 export type Detected = {device: string; model: string};
+/** An eSCL scanner that answered mDNS, not added yet. */
+export type Discovered = {url: string; model: string};
 export type Options = {resolutions: number[]; modes: string[]; formats: string[]; missing_path?: string | null};
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed';
 export type Job = {id: string; status: JobStatus; progress: number; error: string | null; payload?: Record<string, unknown>};

@@ -13,7 +13,7 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from immascan_api import escl, jobs, outbound, sane, scanners, scans
+from immascan_api import escl, jobs, mdns, outbound, sane, scanners, scans
 from immascan_api.jobs import JobError
 from immascan_api.models import Album, Job, JobStatus, Scan, ScannerPath
 from PIL import Image
@@ -633,6 +633,26 @@ def device_of(client: TestClient, pid: str) -> str | None:
 
 def add_escl(client: TestClient, **kw: Any) -> Any:
     return client.post("/api/scanners", json={"url": BASE, **kw})
+
+
+def test_discovered_lists_mdns_scanners_not_added_yet(
+    app_client: TestClient, mock_escl: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mock_escl(Device())
+    add_escl(app_client)
+    other = "https://scanner2.test/eSCL"
+    found = [
+        ("http://192.168.7.60/eSCL", "Acme Test Series", "scanner.test"),  # leak-scan: allow
+        ("https://scanner.test:8443/eSCL", "Acme Test Series", "x.local"),  # same host
+        (other, "Acme Two", "scanner2.local"),
+    ]
+    monkeypatch.setattr(mdns, "discover", lambda: found)
+    monkeypatch.setattr(mdns, "possible", lambda: False)
+    assert app_client.get("/api/scanners/discovered").json() == []  # no host network: no query
+    monkeypatch.setattr(mdns, "possible", lambda: True)
+    assert app_client.get("/api/scanners/discovered").json() == [
+        {"url": other, "model": "Acme Two"}
+    ]
 
 
 def test_registry_add_list_options_delete(app_client: TestClient, mock_escl: Any) -> None:
@@ -1685,6 +1705,13 @@ def test_all_paths_unreachable_reports_last_error(
     with pytest.raises(JobError, match="scanner_device_missing"):
         scans.scan_job({"scanner_id": sid, "dpi": 300, "mode": "color"})
     assert app_client.get("/api/scans").json()["items"] == []
+    # Settings offers the repair for the way that is gone, not the first SANE way
+    paths = next(s for s in app_client.get("/api/scanners").json() if s["id"] == sid)["paths"]
+    gone = next(p["id"] for p in paths if p["label"] == "sane")
+    assert paths[0]["id"] != gone
+    r = app_client.get(f"/api/scanners/{sid}/options")
+    assert (r.status_code, r.json()["detail"]) == (409, "scanner_device_missing")
+    assert r.json()["missing_path"] == gone
 
 
 def test_sane_scan_timeout_does_not_fall_back(

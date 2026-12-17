@@ -6,7 +6,7 @@ Separate FastAPI service (package `immascan_model_runner`, uv workspace member) 
 
 - Run: `uv run uvicorn immascan_model_runner.main:app --port 8471`.
 - Test: `uv run pytest apps/model-runner/tests -q`.
-- Image: `docker buildx bake model-runner` (`docker/Dockerfile.model-runner`, port 8471, no weights inside).
+- Image: `docker buildx bake model-runner` (`docker/Dockerfile.model-runner`, port 8471, no weights inside). The build deletes unused parts of the venv (onnxruntime tools, the ONNX Runtime C library, Pillow formats other than PNG, test suites): new code that needs one of them must take it off that list.
 
 ## Conventions
 

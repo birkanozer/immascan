@@ -138,7 +138,7 @@ def create_app() -> FastAPI:
     async def http_problem(_: Request, exc: HTTPException) -> JSONResponse:
         # Starlette fills `detail` with the status phrase when none was given; that is no code
         detail = exc.detail if exc.detail != phrase(exc.status_code) else None
-        return problem(exc.status_code, detail, exc.headers)
+        return problem(exc.status_code, detail, exc.headers, **getattr(exc, "extra", {}))
 
     @app.exception_handler(RequestValidationError)
     async def validation_problem(_: Request, exc: RequestValidationError) -> JSONResponse:

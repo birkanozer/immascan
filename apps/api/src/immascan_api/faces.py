@@ -15,7 +15,7 @@ import numpy as np
 import pyvips
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
@@ -264,13 +264,27 @@ def follow_runner(db: Session, row: Model, dev: Device | None) -> Model:
     re-embed is queued. Run by every face batch, the Models page and the app's start, so face
     work never waits for someone to open Settings."""
     got = runners.info(row.url or "", dev)
+    first_cut = got["threshold"] is not None and db.get(Setting, f"threshold:{got['id']}") is None
+    flagged = got["ready"] and db.get(Setting, REEMBED_WHEN_READY) is not None
+    if got["id"] != row.id or first_cut or flagged:
+        # about to write: SQLite's write lock before reading what to change, so two follows at
+        # once (a face batch and the Models page) neither both re-key nor see the other's new row
+        # as "taken". Only then: an unchanged pack writes nothing and holds no lock.
+        touch = update(Model).where(Model.id == row.id).values(url=Model.url)
+        if not db.execute(touch.execution_options(synchronize_session=False)).rowcount:  # type: ignore[attr-defined]
+            found = db.scalar(select(Model).where(Model.url == row.url))
+            if found is None:  # removed meanwhile
+                raise runners.RunnerError("model_unavailable")
+            row = found  # re-keyed by the other one meanwhile
     if got["id"] != row.id and got["kind"] == "embed":
         row = rekey(db, row, got)
         if row.id != got["id"]:  # that pack's id is registered at another address: say so
             raise runners.RunnerError("runner_pack_taken")
     if got["id"] == row.id and got["threshold"] is not None:  # the pack's own cut-off, at once
         db.merge(Setting(key=f"threshold:{row.id}", value=float(got["threshold"])))
-    flag = db.get(Setting, REEMBED_WHEN_READY)
+    # read again under the lock: the other follow may have queued the re-embed meanwhile
+    fresh = select(Setting).where(Setting.key == REEMBED_WHEN_READY)
+    flag = db.scalars(fresh.execution_options(populate_existing=True)).first()
     if flag and got["ready"] and got["id"] == row.id == active_model(db) == flag.value:
         queue_reembed(db)
         db.delete(flag)

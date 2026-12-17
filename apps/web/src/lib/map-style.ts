@@ -1,5 +1,5 @@
 import {layers, namedFlavor} from '@protomaps/basemaps';
-import type {StyleSpecification} from 'maplibre-gl';
+import type {LayerSpecification, StyleSpecification} from 'maplibre-gl';
 
 // OpenFreeMap needs no key and its policy allows apps; the style carries the OSM attribution.
 export const ONLINE_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
@@ -27,14 +27,21 @@ export function pickSource(online: boolean, regions: Region[], at?: {lat: number
   return region ? {kind: 'region', region} : null;
 }
 
-// shortcut: the offline style has no labels, they need glyph files served by us (Protomaps'
-// basemaps-assets); add them and drop the filter when offline names are wanted.
-export function regionStyle(region: Region, origin: string): StyleSpecification {
+/** The offline style: the region's vector tiles with its names, house and route numbers in `lang`.
+ * Without a `glyphs` URL MapLibre draws the labels with the browser's own fonts, so nothing is
+ * downloaded and every script shows. No sprite is served: icons (town dots, road shields) are
+ * dropped and icon-only layers (one-way arrows) go. */
+export function regionStyle(region: Region, origin: string, lang: string): StyleSpecification {
   return {
     version: 8,
     sources: {
       protomaps: {type: 'vector', url: `pmtiles://${origin}/tiles/${region.id}.pmtiles`, attribution: '© OpenStreetMap contributors'},
     },
-    layers: layers('protomaps', namedFlavor('light')).filter((l) => l.type !== 'symbol'),
+    layers: layers('protomaps', namedFlavor('light'), {lang}).flatMap((l): LayerSpecification[] => {
+      if (l.type !== 'symbol') return [l];
+      if (!l.layout?.['text-field']) return [];
+      const {'icon-image': _icon, ...layout} = l.layout;
+      return [{...l, layout}];
+    }),
   };
 }

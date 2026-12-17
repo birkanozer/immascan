@@ -542,20 +542,30 @@ def hashes(rgb: NDArray[np.uint8]) -> tuple[str, str]:
     return np.packbits(phash).tobytes().hex(), np.packbits(dhash).tobytes().hex()
 
 
+def turned_hashes(rgb: NDArray[np.uint8]) -> list[tuple[str, str]]:
+    """`hashes` of the photo at its four quarter turns, upright first: a turned rescan still
+    meets the stored (upright) hashes of the first copy, like the image vectors do."""
+    return [hashes(np.ascontiguousarray(np.rot90(rgb, k))) for k in range(4)]
+
+
 def distance(a: str, b: str) -> int:
     return (int(a, 16) ^ int(b, 16)).bit_count()
 
 
 def find_duplicate(
-    s: Session, photo: Photo, turns: NDArray[np.float32] | None = None
+    s: Session,
+    photo: Photo,
+    turns: NDArray[np.float32] | None = None,
+    hash_turns: list[tuple[str, str]] | None = None,
 ) -> tuple[str | None, str | None, str | None]:
     """(id, level, reason) of the closest earlier picture: a photo still here or an exported
-    one's hash row; level "duplicate", "possible" or None; reason "hash" (pHash/dHash),
-    "embedding" (image vector, `turns` = the photo's quarter turns from embeddings.embed, or its
-    stored vector) or "both" when they point at the same picture. The stronger level wins, the
-    hash on a tie. Warn
+    one's hash row; level "duplicate", "possible" or None; reason "hash" (pHash/dHash at the
+    photo's quarter turns from `turned_hashes`, or its stored upright ones), "embedding" (image
+    vector, `turns` = the photo's quarter turns from embeddings.embed, or its stored vector) or
+    "both" when they point at the same picture. The stronger level wins, the hash on a tie. Warn
     only. An exported photo is not checked against export hashes (its own is there)."""
     assert photo.phash and photo.dhash
+    hash_turns = hash_turns or [(photo.phash, photo.dhash)]
     exported = photo.status == "exported"
     others = list(
         s.execute(
@@ -567,7 +577,12 @@ def find_duplicate(
     if not exported:
         others += s.execute(select(ExportHash.id, ExportHash.phash, ExportHash.dhash))
     best = min(
-        ((distance(photo.phash, p), distance(photo.dhash, d), i) for i, p, d in others if p and d),
+        (
+            (distance(tp, p), distance(td, d), i)
+            for i, p, d in others
+            if p and d
+            for tp, td in hash_turns
+        ),
         default=None,
     )
     by_hash: tuple[str | None, str | None] = (None, None)
@@ -981,11 +996,12 @@ def photo_render(payload: dict[str, Any]) -> None:
             else:
                 os.utime(final)
             photo.render_path = str(final.relative_to(data))
-            photo.phash, photo.dhash = hashes(np.ascontiguousarray(small[..., :3]))
+            hash_turns = turned_hashes(np.ascontiguousarray(small[..., :3]))
+            photo.phash, photo.dhash = hash_turns[0]
             photo.embedding = None if turns is None else turns[0].tobytes()
             photo.embedding_model = None if turns is None else embeddings.MODEL_ID
             photo.duplicate_of, photo.duplicate_level, photo.duplicate_reason = find_duplicate(
-                s, photo, turns
+                s, photo, turns, hash_turns
             )
             s.commit()
             try:  # the render is saved: a failed clean-up must not fail the job

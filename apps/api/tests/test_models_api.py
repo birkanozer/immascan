@@ -781,6 +781,35 @@ def test_the_app_follows_the_runner_pack_at_start(
     assert _queued(app_client) == 0 and _flag(app_client) is None
 
 
+def test_two_follows_at_once_re_key_the_runner_once(
+    app_client: TestClient, compose_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A face batch and a Models page load notice the same pack change together: the other one
+    re-keys while this one reads the runner; this one then follows that, no error, one re-embed."""
+    _ready_and_active(app_client, compose_runner)
+    compose_runner.info["id"] = compose_runner.model_id = "fake-s"
+    engine, info = engine_of(app_client), runners.info
+
+    def racing_info(url: str, dev: Any = None) -> dict[str, Any]:
+        monkeypatch.setattr(runners, "info", info)  # the other one runs once, inside this read
+        with Session(engine) as other:
+            faces.follow_runner(other, other.get(Model, "fake-embed"), None)  # type: ignore[arg-type]
+            other.commit()
+        return info(url, dev)
+
+    with Session(engine) as s:
+        row = s.get(Model, "fake-embed")
+        assert row is not None
+        monkeypatch.setattr(runners, "info", racing_info)
+        assert faces.follow_runner(s, row, None).id == "fake-s"
+        s.commit()
+    assert [r.id for r in rows(app_client, Model)] == ["fake-s"] and _queued(app_client) == 1
+    with Session(engine) as s:
+        assert faces.active_model(s) == "fake-s"
+        faces.follow_runner(s, s.get_one(Model, "fake-s"), None)  # unchanged: writes nothing
+        assert not s.connection().connection.dbapi_connection.in_transaction  # type: ignore[union-attr]
+
+
 def test_typing_the_compose_runner_address_goes_through_its_proof(
     app_client: TestClient, compose_runner: FakeRunner
 ) -> None:

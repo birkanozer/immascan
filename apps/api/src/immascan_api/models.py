@@ -386,6 +386,7 @@ class GeoCoord(Base):
     lat: Mapped[float] = mapped_column(Float)
     lon: Mapped[float] = mapped_column(Float)
     population: Mapped[int] = mapped_column(Integer)
+    feature_class: Mapped[str | None] = mapped_column(String, default=None)  # NULL: pre-0013 pack
 
 
 class TileRegion(Base):
