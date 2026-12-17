@@ -40,8 +40,14 @@ export default function Jobs() {
                 <tr key={j.id}>
                   <td>{t.has(`jobs.kinds.${j.kind}`) ? t(`jobs.kinds.${j.kind}`) : j.kind}</td>
                   <td>
-                    {t(`job.${j.status}`)}
-                    {j.status === 'failed' && <> · {t(errorKey(j.error))}</>}
+                    {j.status === 'failed' && j.error === 'cancelled' ? (
+                      t('errors.cancelled') // cancelled is stored as failed + error 'cancelled'
+                    ) : (
+                      <>
+                        {t(`job.${j.status}`)}
+                        {j.status === 'failed' && <> · {t(errorKey(j.error))}</>}
+                      </>
+                    )}
                   </td>
                   <td>{format.dateTime(new Date(j.created_at), {dateStyle: 'short', timeStyle: 'short'})}</td>
                   <td>

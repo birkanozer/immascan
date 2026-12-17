@@ -26,6 +26,7 @@ import {
   previousLook,
   type Rested,
   resolveDiffSide,
+  resolveRested,
   rest,
   staleCacheEntries,
   syncCompareSource,
@@ -49,6 +50,19 @@ describe('look pairing', () => {
     r = rest(r, 'p:A', 'A');
     expect(r.map((x) => x.look)).toEqual(['B', 'A']);
     expect(previousLook(r, 'p', 'p:A')).toBe('B');
+  });
+
+  test('keep_tone resolved by the server after the rest time is not a second step', () => {
+    let r: Rested<string> = rest([], 'p:faded,0', 'faded');
+    r = rest(r, 'p:sepia,0', 'sepia'); // preset switched, keep_tone still null, rested after 400 ms
+    expect(previousLook(r, 'p', 'p:sepia,0')).toBe('faded');
+    r = resolveRested(r, 'p:sepia,0', 'p:sepia,1', 'sepia+tone'); // the answer: keep_tone true
+    r = rest(r, 'p:sepia,1', 'sepia+tone'); // the resolved look rests
+    expect(r.map((x) => x.look)).toEqual(['faded', 'sepia+tone']);
+    expect(previousLook(r, 'p', 'p:sepia,1')).toBe('faded');
+    // no rested look to replace (answer inside the rest time) or another look is newest: unchanged
+    expect(resolveRested(r, 'p:other', 'p:x', 'x')).toBe(r);
+    expect(resolveRested(r, 'p:sepia,1', 'p:sepia,1', 'y')).toBe(r);
   });
 
   test('a new photo starts from the original', () => {

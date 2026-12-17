@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.19.1] - 2026-12-17
+
+### Fixed
+
+- Review, Compare: when the server settled the tone choice (keep tone) of a preset more than 0.4 s after the switch, "Before last change" and the `+N` chip counted that answer as a second edit; it now replaces the first.
+- Settings > Scanners: Remove on a way stayed disabled for the 10 s or more the detected-devices list takes to refresh; it only waits for the scanner list now.
+- Jobs: a queued job cancelled by deleting its photo shows as Cancelled, not Failed.
+
+### Changed
+
+- Development: the gate runs pytest on 6 xdist workers (`-n 6 --dist loadfile`); single-test runs stay serial.
+
 ## [v1.19.0] - 2026-12-17
 
 ### Changed

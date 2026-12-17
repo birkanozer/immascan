@@ -41,6 +41,7 @@ import {
   type Rested,
   resolveDiffSide,
   rest,
+  resolveRested,
   staleCacheEntries,
   syncCompareSource,
   syncPin,
@@ -496,6 +497,9 @@ function Review() {
           const cachedLut = qc.getQueryData(['lut', saved.id, g, lutKey(body.colour)]);
           if (cachedLut) qc.setQueryData(['lut', saved.id, g, lutKey(saved.colour)], cachedLut);
         }
+        // the same edit: its resolved look replaces the rested one instead of counting as a step
+        const from = `${photo.id}:${lookKey(body.colour)}`;
+        setRested((r) => resolveRested(r, from, `${saved.id}:${lookKey(saved.colour)}`, saved.colour));
         setLive((l) => (l && l.colour === body.colour ? {id: saved.id, colour: saved.colour} : l));
       }
     } catch (err) {

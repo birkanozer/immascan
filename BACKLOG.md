@@ -9,11 +9,6 @@
 
 <!-- Night run (user 2026-12-17): after the weekly token reset, work this queue top to bottom unattended; each milestone is gated, released to dev and promoted to main on its own. Items that need the user's hardware, data, accounts or a product decision stay in Later. -->
 
-### fix batch 2 — after m23 ships · status: planned
-- [ ] look pairing records two looks when the server resolves keep_tone after > 400 ms (v1.15.0 final review; since m23 it also feeds "Before last change" and the +N popover)
-- [ ] e2e `scanners.spec.ts` "two scanners merge into one card": the merged card's Remove button stays disabled (removePath pending) for 15 s; seen twice on 2026-12-17, passed once
-- [ ] photo delete: cancelled queued jobs show as failed rows in the Jobs view; show them as cancelled (v1.15.1 review)
-
 ### m25-restore-presets — distinct presets and Pi speed · status: planned
 - [ ] Strong colour cast and Dark made measurably distinct from Faded on the synthetic + licensed set ; if not clearly distinct, hide them from the preset lists but keep the names valid (user 2026-12-17: photos already on them keep working, nothing deleted); "same as X" when two presets look alike on a photo; yellowed colour portrait not taken for Sepia; kept-tone clipping and preview edge misses (Later "Restoration presets")
 - [ ] each local-contrast preview decodes the whole master on the server (restore.py colour_preview): fetch strength 100 once and blend strength in the browser (m23 final review)

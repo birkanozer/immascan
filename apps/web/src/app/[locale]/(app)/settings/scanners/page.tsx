@@ -1,5 +1,5 @@
 'use client';
-import {useQuery, useQueryClient} from '@tanstack/react-query';
+import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {ConfirmDialog, confirmDialog} from 'primereact/confirmdialog';
 import {useState} from 'react';
@@ -42,9 +42,17 @@ function ScannerCard({scanner, all}: {scanner: Scanner; all: Scanner[]}) {
   }
   const save = useApi(() => api(`/scanners/${scanner.id}`, 'PATCH', {name, presets}), 'scanners');
   const remove = useApi(() => api(`/scanners/${scanner.id}`, 'DELETE'), 'scanners');
-  const removePath = useApi((pid: string) => api(`/scanners/${scanner.id}/paths/${pid}`, 'DELETE'), 'scanners');
-  // not awaited: an offline scanner's options answer late and would keep the buttons disabled
-  const dropPath = (pid: string) => removePath.mutate(pid, {onSuccess: () => void qc.invalidateQueries({queryKey: ['options']})});
+  // waits for the scanner list only: the detected-devices list (scanimage -L) can take 10 s and would keep the buttons disabled
+  const removePath = useMutation({
+    mutationFn: (pid: string) => api(`/scanners/${scanner.id}/paths/${pid}`, 'DELETE'),
+    onSuccess: async () => {
+      void qc.invalidateQueries({queryKey: ['scanners', 'detected']});
+      void qc.invalidateQueries({queryKey: ['scanners', 'discovered']});
+      void qc.invalidateQueries({queryKey: ['options']});
+      await qc.invalidateQueries({queryKey: ['scanners'], exact: true});
+    },
+  });
+  const dropPath = (pid: string) => removePath.mutate(pid);
   const others = mergeCandidates(scanner, all);
   const opts = options.data;
   // a way that moved (replugged USB), even when another way still answers

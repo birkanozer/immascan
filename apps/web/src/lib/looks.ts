@@ -88,6 +88,12 @@ export type Rested<T> = {key: string; look: T}[];
 /** The rested looks after `look` (key `key`) rested: the last two, newest last. */
 export const rest = <T>(r: Rested<T>, key: string, look: T): Rested<T> => (r.at(-1)?.key === key ? r : [...r.slice(-1), {key, look}]);
 
+/** The server resolved `keep_tone` of the look keyed `from` (rested already: > LOOK_REST_MS ago) into
+ * the look keyed `to`: the same edit, so it takes the place of the newest rested look instead of
+ * becoming a step of its own ("Before last change", the +N chip). */
+export const resolveRested = <T>(r: Rested<T>, from: string, to: string, look: T): Rested<T> =>
+  from !== to && r.at(-1)?.key === from ? [...r.slice(0, -1), {key: to, look}] : r;
+
 /** The look to compare the shown one (`shownKey`) with: the newest rested look of this photo that
  * differs from it; null when there is none (compare with the original). */
 export const previousLook = <T>(r: Rested<T>, photoId: string, shownKey: string): T | null =>

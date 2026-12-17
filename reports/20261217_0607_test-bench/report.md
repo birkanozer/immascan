@@ -64,3 +64,31 @@ Checklist result:
 - SKILL.md section 6 does not say to run gate-par.sh and the instrumented pytest one after the
   other (running both at once skews timings); this doubles pytest time (~40 min total here).
 - The gate key in CLAUDE.md is `- gate:` (list item); the value must be parsed with sed.
+
+## xdist trial (fix/batch-2)
+
+Checklist items closed by reading the code: scripts/tests/test_leak_scan.py runs git only with
+`-C <tmp_path/repo>` and GIT_CONFIG_GLOBAL/SYSTEM=/dev/null; the fixed-path hits are harmless
+(test_jobs: engine guard refuses /var/tmp, nothing written; test_api: asserts the default data
+string; test_drivers_prepare: asserts /tmp/postinst-ran does not exist; test_driver_allowlist_add:
+read-only probe). No test writes outside tmp_path. pytest-xdist 3.9.0 added as a dev dependency.
+
+Measured with a model-training job (4 threads) running on the box, so absolute times are about
+2x the earlier serial run (882 s); compare the rows with each other only.
+
+| Run | Wall | CPU% (time -v) | Max RSS (largest process) | Result |
+|---|---|---|---|---|
+| `-n0 -p no:cacheprovider` | 29:06 | 86% | 4.0 GB | 1003 passed, 4 skipped |
+| `-n 6 --dist loadfile -p no:cacheprovider` | 17:39 | 172% | 2.5 GB | 1003 passed, 4 skipped |
+
+- Same counts, no failures: safe. Speed-up only 1.65x: with loadfile the slowest module
+  (test_restore.py, image rendering) runs on one worker and bounds the wall time; time -v CPU% and
+  RSS cover only the processes it waited on, not the sum of the workers.
+- Whole-box memory during the gate run (free, sampled every 5 s, all steps incl. other users):
+  baseline 13.5 GB used, peak 20.8 GB, so about 7.3 GB for the gate with 6 workers. Below the 12 GB
+  threshold, so -n 4 was not tried.
+- Gate (CLAUDE.md `- gate:` now has `pytest -q -n 6 --dist loadfile`; addopts unchanged):
+  ruff 1 s, mypy 69 s, pytest 1019 s, web 107 s, fixtures+leak scan 9 s, TOTAL 1019 s wall, all ok
+  (previous serial gate 14m42s with an idle box).
+- Next lever if wall time matters: split test_restore.py or use `--dist loadscope`/`load` after
+  moving its module-scoped fixtures, so its tests spread over workers.
