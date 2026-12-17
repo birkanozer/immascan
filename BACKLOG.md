@@ -9,10 +9,6 @@
 
 <!-- Night run (user 2026-12-17): after the weekly token reset, work this queue top to bottom unattended; each milestone is gated, released to dev and promoted to main on its own. Items that need the user's hardware, data, accounts or a product decision stay in Later. -->
 
-### m24-review-layout — unified Instagram-like Review (its own release, after m23) · status: planned (plans/20261216_2227_m23-compare-ab, t04)
-- [ ] carried from the m23 final review (same files): turning local contrast on shows the old saved render on the right while the preview loads (review/page.tsx ~621); a photos poll in flight during a rotation can cache a wrongly rotated preview: cancel the photos query before the optimistic update (review/page.tsx ~440); the +N popover swallows Escape for the whole page while open by hover (compare.tsx ~327)
-- [ ] reproduce the photo scrolling away at 390 px first; pinned photo asserted in Playwright; preset thumbnail strip (tap/hold); edit tool row; desktop same components
-
 ### fix batch 2 — after m23 ships · status: planned
 - [ ] look pairing records two looks when the server resolves keep_tone after > 400 ms (v1.15.0 final review; since m23 it also feeds "Before last change" and the +N popover)
 - [ ] e2e `scanners.spec.ts` "two scanners merge into one card": the merged card's Remove button stays disabled (removePath pending) for 15 s; seen twice on 2026-12-17, passed once
@@ -22,6 +18,8 @@
 - [ ] Strong colour cast and Dark made measurably distinct from Faded on the synthetic + licensed set ; if not clearly distinct, hide them from the preset lists but keep the names valid (user 2026-12-17: photos already on them keep working, nothing deleted); "same as X" when two presets look alike on a photo; yellowed colour portrait not taken for Sepia; kept-tone clipping and preview edge misses (Later "Restoration presets")
 - [ ] each local-contrast preview decodes the whole master on the server (restore.py colour_preview): fetch strength 100 once and blend strength in the browser (m23 final review)
 - [ ] store colour parameters / LUT for speed on a Pi; re-tile masters cut before v0.8.0
+- [ ] Review tools (needs the user's sign-off at milestone exit): m24 replaced the m23 design's Instagram-like Tone / Local contrast / Strength / Advanced tool row (one tool open at a time) with the existing Review tabs plus icons (DECISIONS, m24); build that row if the user still wants it
+- [ ] preset strip thumbnails (the photo drawn in each preset, from m23's design): m24 ships name buttons, since each thumbnail costs a colour-table fit per preset per photo on the server; add once LUTs are stored (item above); a keyboard way to preview a preset without applying it (m24 peek is pointer-only)
 
 ### m27-ops-polish — jobs, lists, theme, e2e, proxy · status: planned
 - [ ] Jobs screen paging and filter; Review beyond the first 200 photos; progress reporting from the remaining job handlers

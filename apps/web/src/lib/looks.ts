@@ -75,6 +75,10 @@ export const isOriginalLook = (c: ColourSettings | null): boolean => !c || !c.en
 export const needsServerPreview = (c: ColourSettings | null): boolean =>
   Boolean(c?.enabled && c.clahe && c.strength > 0);
 
+/** True when a look has a colour table to draw in the browser (enabled, strength > 0), with or
+ * without local contrast (the table leaves it out). */
+export const needsColourTable = (c: ColourSettings | null): boolean => Boolean(c?.enabled && c.strength > 0);
+
 /** True when a look needs an in-browser colour LUT (enabled, strength > 0, no local contrast). */
 export const needsLutPreview = (c: ColourSettings | null): boolean =>
   Boolean(c?.enabled && c.strength > 0 && !c.clahe);
@@ -239,6 +243,11 @@ export const togglePopoverPin = (s: PopoverState): PopoverState =>
 
 export const closePopover = (s: PopoverState): PopoverState =>
   s.pinned || s.hovered ? {...s, pinned: false, hovered: false} : s;
+
+/** Escape closes an open `+N` popover; it stops there (not reaching the page's own Escape, which
+ * clears a multi-select) only when the popover was opened by a click or holds the focus, never
+ * when a passing mouse opened it. */
+export const popoverOwnsEscape = (s: PopoverState, focusInside: boolean): boolean => s.pinned || focusInside;
 
 export const PREVIEW_CACHE_MAX = 8;
 

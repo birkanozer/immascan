@@ -1,26 +1,91 @@
 'use client';
 import {useQuery} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
-import {useEffect, useState} from 'react';
+import {useEffect, useId, useRef, useState} from 'react';
 import {api} from '@/lib/api';
-import {type Advanced, type AutoPick, keepsTone, NO_ADVANCED, PRESETS, type Preset, pickInEffect, pickReason, pickSettings} from '@/lib/colour';
+import {type Advanced, type AutoPick, keepsTone, NO_ADVANCED, PRESETS, type Preset, pickInEffect, pickReason, pickSettings, withPreset} from '@/lib/colour';
+import {createHold} from '@/lib/hold';
 import {ColourAdvanced} from './colour-advanced';
 
 export type Colour = {enabled: boolean; strength: number; clahe: boolean; advanced: Advanced; preset: Preset; keep_tone: boolean | null; pick: AutoPick | null};
 
+/** The presets as a strip of buttons, like a photo app's filters: a tap applies one, a press held
+ * HOLD_MS shows it on the big photo (`onPeek`) until released, without applying. Keyboard and
+ * screen readers apply with Enter or Space (the peek is a pointer shortcut; Compare covers the rest). */
+function PresetStrip({colour, onApply, onPeek}: {colour: Colour; onApply: (p: Preset) => void; onPeek?: (c: Colour | null) => void}) {
+  const t = useTranslations('restore');
+  const hintId = useId();
+  const peekRef = useRef(onPeek);
+  const target = useRef<Colour | null>(null); // the look the press is on
+  useEffect(() => {
+    peekRef.current = onPeek;
+  });
+  const holdRef = useRef<ReturnType<typeof createHold> | null>(null);
+  // made on first press (handlers only): its callbacks read the refs, never during render
+  const hold = () =>
+    (holdRef.current ??= createHold(
+      () => target.current && peekRef.current?.(target.current),
+      () => peekRef.current?.(null),
+    ));
+  const suppressClick = useRef(false);
+  useEffect(() => () => holdRef.current?.cancel(), []); // a photo switch mid-peek ends the peek
+  return (
+    // while colour is off the buttons are disabled: the strip itself takes focus so it can still be scrolled by keyboard
+    <div className="preset-strip" role="group" aria-label={t('preset')} aria-describedby={hintId} tabIndex={colour.enabled ? undefined : 0}>
+      {PRESETS.map((p) => (
+        <button
+          key={p}
+          type="button"
+          className="btn preset-btn"
+          aria-pressed={colour.preset === p}
+          disabled={!colour.enabled}
+          onPointerDown={(e) => {
+            suppressClick.current = false;
+            if ((e.pointerType === 'mouse' && e.button !== 0) || p === colour.preset) return; // nothing to peek at
+            target.current = withPreset(colour, p);
+            hold().down();
+          }}
+          onPointerUp={() => {
+            if (hold().up() === 'hold') suppressClick.current = true;
+          }}
+          onPointerLeave={() => hold().cancel()}
+          onPointerCancel={() => hold().cancel()}
+          onBlur={() => hold().cancel()}
+          onContextMenu={(e) => e.preventDefault()}
+          onKeyDown={() => (suppressClick.current = false)} // a long press may end without a click: never swallow Enter/Space
+          onClick={() => {
+            if (suppressClick.current) {
+              suppressClick.current = false;
+              return;
+            }
+            if (p !== colour.preset) onApply(p);
+          }}
+        >
+          {t(`preset_${p}`)}
+        </button>
+      ))}
+      <small id={hintId} className="sr-only">
+        {t('presetHint')}
+      </small>
+    </div>
+  );
+}
+
 /** Colour restoration controls for one photo. The strength slider saves after a pause, so a
  * drag queues one render, not one per step; `onLive` gets every unsaved value at once, for the
- * in-browser preview. */
+ * in-browser preview; `onPeek` shows a held preset without saving it. */
 export function ColourControls({
   photoId,
   colour,
   onChange,
   onLive,
+  onPeek,
 }: {
   photoId: string;
   colour: Colour;
   onChange: (c: Colour) => void;
   onLive?: (c: Colour) => void;
+  onPeek?: (c: Colour | null) => void;
 }) {
   const t = useTranslations('restore');
   const [draft, setDraft] = useState<number | null>(null); // mount with key={photo.id}
@@ -49,17 +114,7 @@ export function ColourControls({
         <input type="checkbox" checked={colour.enabled} onChange={(e) => onChange({...colour, enabled: e.target.checked})} />
         {t('colourOn')}
       </label>
-      <label>
-        {t('preset')}
-        {/* a preset is the starting values of the Advanced steps: switching drops the overrides */}
-        <select value={colour.preset} disabled={!colour.enabled} onChange={(e) => switchTo({...colour, preset: e.target.value as Preset, keep_tone: null, advanced: NO_ADVANCED})}>
-          {PRESETS.map((p) => (
-            <option key={p} value={p}>
-              {t(`preset_${p}`)}
-            </option>
-          ))}
-        </select>
-      </label>
+      <PresetStrip colour={colour} onApply={(p) => switchTo(withPreset(colour, p))} onPeek={onPeek} />
       <label className="check">
         <input type="checkbox" checked={keepsTone(colour)} disabled={!colour.enabled} onChange={(e) => switchTo({...colour, keep_tone: e.target.checked})} />
         {t('keepTone')}

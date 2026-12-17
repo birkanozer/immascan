@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.19.0] - 2026-12-17
+
+### Changed
+
+- Review on a phone: the photo and its compare bar stay pinned at the top (about 55 % of the screen) while only the panel scrolls under it, also with Advanced open; the compare bar's buttons scroll sideways in one row instead of wrapping. Landscape phones (height up to 520 px) keep the photo unpinned, as before, and it unpins while you type in a text field of the panel so the phone keyboard never hides the field.
+- Review: the tabs are an icon tool row (Colour, Dust, Details, Faces, Crop / Rotate), and the preset list is a strip of buttons: tap one to apply it, press and hold (0.3 s) to preview it on the photo, release to go back. Holding never saves and never counts as "Before last change". Desktop uses the same parts side by side.
+
+### Fixed
+
+- Review, Compare: turning on local contrast shows the look's colour on the right while the server preview loads, not the older saved render.
+- Review: rotating while the photo list refreshes could leave the preview turned the wrong way; the photo list no longer refreshes on a timer while the rotation saves.
+- Review, Compare: a `+N` popover opened by hovering closes on Escape without swallowing it, so Escape still clears a multi-select.
+
 ## [v1.18.0] - 2026-12-17
 
 ### Added

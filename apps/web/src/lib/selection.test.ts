@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test';
-import {isBatchSelection, nextPhotoAfterReady, nextSelection, resolveFilmstripClick} from './selection';
+import {isBatchSelection, nextPhotoAfterReady, nextSelection, resolveFilmstripClick, reviewPollMs} from './selection';
 
 const IDS = ['a', 'b', 'c', 'd', 'e'];
 
@@ -139,5 +139,20 @@ describe('resolveFilmstripClick', () => {
         selectMode: false,
       }),
     ).toEqual({kind: 'select', ids: [], anchor: 'a'});
+  });
+});
+
+describe('reviewPollMs', () => {
+  const pending = [{rendered: false, dust: {enabled: false, mask: false}}];
+  const done = [{rendered: true, dust: {enabled: true, mask: true}}];
+  test('polls each second while a render or mask is pending, within the window', () => {
+    expect(reviewPollMs(pending, false, 0, 600_000)).toBe(1000);
+    expect(reviewPollMs([{rendered: true, dust: {enabled: true, mask: false}}], false, 0, 600_000)).toBe(1000);
+    expect(reviewPollMs(done, false, 0, 600_000)).toBe(false);
+    expect(reviewPollMs(pending, false, 600_000, 600_000)).toBe(false);
+    expect(reviewPollMs(undefined, false, 0, 600_000)).toBe(false);
+  });
+  test('never while a rotation is saving', () => {
+    expect(reviewPollMs(pending, true, 0, 600_000)).toBe(false);
   });
 });

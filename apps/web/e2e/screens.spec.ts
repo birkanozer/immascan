@@ -14,6 +14,7 @@ const REVIEW_LABELS = {
     select: 'Select',
     done: 'Done',
     pick: (n: number) => `Select photo ${n}`,
+    advanced: 'Advanced',
   },
   tr: {
     colour: 'Renk',
@@ -23,6 +24,7 @@ const REVIEW_LABELS = {
     select: 'Seç',
     done: 'Bitti',
     pick: (n: number) => `${n}. fotoğrafı seç`,
+    advanced: 'Gelişmiş',
   },
 } as const;
 
@@ -245,6 +247,29 @@ test('review editor passes axe and layout checks at 390x844 and 1440x900, light 
         await page.getByRole('tab', {name: L.colour}).click();
         await expect(page.getByRole('tab', {name: L.colour})).toHaveAttribute('aria-selected', 'true');
         await checkOverflow(`${tag} colour`, desktop);
+        await expectAccessible(page);
+
+        // m24: with Advanced open and the panel scrolled to its end, the photo and its compare bar
+        // stay in view (phone: pinned above the Ready bar; desktop: the panel scrolls on its own)
+        await page.getByText(L.advanced, {exact: true}).click();
+        // the sliders come after /colour/auto answers: measure only once they are there
+        await expect(page.locator('.editor-tabpanel:not([hidden]) details[open] input[type=range]')).toHaveCount(10);
+        await expect
+          .poll(() =>
+            page.evaluate(() => {
+              window.scrollTo(0, document.documentElement.scrollHeight);
+              const panel = document.querySelector('.editor-tabpanel:not([hidden])');
+              if (panel) panel.scrollTop = panel.scrollHeight;
+              const rect = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
+              const bar = document.querySelector('.editor-actions')!.getBoundingClientRect();
+              const limit = getComputedStyle(document.querySelector('.editor-actions')!).position === 'fixed' ? bar.top : innerHeight;
+              const controls = document.querySelectorAll('.editor-tabpanel:not([hidden]) :is(input, button)');
+              const last = controls[controls.length - 1].getBoundingClientRect();
+              const inView = (r: DOMRect) => r.top >= 0 && r.bottom <= limit + 0.5;
+              return {photo: inView(rect('.compare')) && rect('.compare').height > 150, compareBar: inView(rect('.compare-bar')), panelEnd: last.bottom <= limit + 0.5};
+            }),
+          )
+          .toEqual({photo: true, compareBar: true, panelEnd: true});
         await expectAccessible(page);
 
         // Details tab with map shown
@@ -653,11 +678,13 @@ test('review compare bar covers sources, diff popover, alternate, local contrast
           const originalBtn = sources.getByRole('button', {name: L.sourceOriginal, exact: true});
           const pinnedBtn = sources.getByRole('button', {name: L.sourcePinned, exact: true});
           const beforeBtn = sources.getByRole('button', {name: L.sourceBefore, exact: true});
-          const presetSelect = page.getByRole('combobox', {name: L.preset});
+          const presets = page.getByRole('group', {name: L.preset});
+          const fadedBtn = presets.getByRole('button', {name: L.presetFaded, exact: true});
+          const sepiaBtn = presets.getByRole('button', {name: L.presetSepia, exact: true});
 
           await expect(compareBar).toBeVisible();
           await expect(page.getByRole('checkbox', {name: L.colourOn})).toBeChecked();
-          await expect(presetSelect).toHaveValue('faded');
+          await expect(fadedBtn).toHaveAttribute('aria-pressed', 'true');
           await expect(originalBtn).toHaveAttribute('aria-pressed', 'true');
           await expect(page.getByTitle(L.sourceOriginal, {exact: true})).toHaveText(L.sourceOriginal);
           await expect(viewer.getByRole('img', {name: L.sourceOriginal})).toBeVisible();
@@ -674,7 +701,19 @@ test('review compare bar covers sources, diff popover, alternate, local contrast
           await expect(pinnedBtn).toHaveAttribute('aria-pressed', 'true');
           await expect(page.getByTitle(pinnedLeftLabel, {exact: true})).toHaveText(pinnedLeftLabel);
 
-          await presetSelect.selectOption('sepia');
+          // a held preset shows on the photo ("Now" label) and is not applied when released
+          const nowFaded = L.side(L.now, L.presetFaded);
+          await sepiaBtn.hover();
+          await page.mouse.down();
+          await expect(page.getByTitle(rightLabel, {exact: true})).toHaveText(rightLabel);
+          await page.mouse.up();
+          await expect(page.getByTitle(nowFaded, {exact: true})).toHaveText(nowFaded);
+          await expect(fadedBtn).toHaveAttribute('aria-pressed', 'true');
+          await page.waitForTimeout(550); // a peek never rests: "Before last change" stays unset
+          await expect(beforeBtn).toBeDisabled();
+
+          await sepiaBtn.click();
+          await expect(sepiaBtn).toHaveAttribute('aria-pressed', 'true');
           await expect(page.getByTitle(rightLabel, {exact: true})).toHaveText(rightLabel);
           await expect(beforeBtn).toBeEnabled();
 

@@ -218,12 +218,12 @@ Open **Split** from the recent scans on the Scan page. Boxes show what was found
 
 ### 3. Review
 
-**Review** is a single-window photo editor. On desktop, the photo fills the left, a tabbed tool panel (**Colour**, **Dust**, **Details**, **Faces**, **Crop / Rotate**) sits on the right with **Ready ✓** pinned below it, and a filmstrip runs underneath; on a phone, the photo stays pinned at the top above the tabs, panel and `‹ Ready ✓ ›` bar. Move between photos with the filmstrip, `‹`/`›` or the arrow keys.
+**Review** is a single-window photo editor. On desktop, the photo fills the left, a tool panel with an icon row of tools (**Colour**, **Dust**, **Details**, **Faces**, **Crop / Rotate**) sits on the right with **Ready ✓** pinned below it, and a filmstrip runs underneath; on a phone, the photo and its compare bar stay pinned at the top (about half the screen) with the tool row stuck below them while the panel scrolls, above the `‹ Ready ✓ ›` bar. Move between photos with the filmstrip, `‹`/`›` or the arrow keys.
 
 - **Orientation and split.** `[` and `]` (or the **Crop / Rotate** tab, which also links to "Edit split") rotate by 90°. An "Orientation unsure" chip overlays the top-left of the photo when neither the faces nor the orientation model gave a clear answer; check those.
 - **Compare.** Drag the handle on the divider to compare any two looks against **Now** on the right: pick **Original**, **Pinned A** (store any look with **Pin as A**; clears when you switch photos or change crop or rotation) or **Before last change** on the compare bar, or hold `\` to see the left side. Toggle **Alternate** to crossfade between the two sides every 2.5 s (hard cut with reduced motion). One-line side labels show a `+N` chip that lists the differing settings, and looks with local contrast get a preview from the server. **Show what changed** (or `D`) circles the one or two regions that changed most between whichever two sides are compared — including local contrast — and says "No visible difference" when nothing stands out.
 - **Zoom and loupe.** Zoom with the mouse wheel, a pinch, the + and − buttons or the `+`/`-` keys. Drag to pan; `0` or Fit shows the whole photo. The loupe (`L`) is a lens that follows the mouse or finger over the photo at full resolution; with the photo focused, the arrow keys move the loupe point.
-- **Colour.** In the **Colour** tab, photos stay as scanned by default. "Restore colour" restores the photo with a **preset**:
+- **Colour.** In the **Colour** tab, photos stay as scanned by default. "Restore colour" restores the photo with a **preset**, picked from the strip of preset buttons: tap one to apply it, or press and hold it to preview it on the photo without applying it:
   - **Faded colour:** evens out fading and the cast it leaves.
   - **Strong colour cast:** for heavy yellow, red or magenta shifts.
   - **Black and white:** neutral grey, full contrast.

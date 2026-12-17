@@ -477,6 +477,7 @@
     "pickedUnused": "Automatic pick: {preset} (not in use).",
     "presetAuto": "Picked per photo (automatic)",
     "preset": "Preset",
+    "presetHint": "Tap a preset or press Enter to apply it; with a mouse or finger, press and hold to preview it on the photo.",
     "preset_faded": "Faded colour",
     "preset_cast": "Strong colour cast",
     "preset_bw": "Black and white",

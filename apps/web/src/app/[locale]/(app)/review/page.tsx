@@ -29,6 +29,7 @@ import {
   leftSide,
   lookKey,
   markGeometryPending,
+  needsColourTable,
   needsLutPreview,
   needsServerPreview,
   type PinnedLook,
@@ -45,7 +46,7 @@ import {
   syncPin,
   syncPreviewTarget,
 } from '@/lib/looks';
-import {isBatchSelection, nextPhotoAfterReady} from '@/lib/selection';
+import {isBatchSelection, nextPhotoAfterReady, reviewPollMs} from '@/lib/selection';
 
 type Photo = PhotoMeta & {
   scan_id: string;
@@ -143,12 +144,13 @@ function Review() {
   const [pendingSince, setPendingSince] = useState(() => Date.now());
   const touched = useCallback(() => setPendingSince(Date.now()), []);
   const [view, setView] = useState<'review' | 'ready'>('review'); // which photos the list shows
+  const [pendingRotations, setPendingRotations] = useState<Record<string, number>>({});
+  const rotating = Object.keys(pendingRotations).length > 0;
   // shortcut: first 200 photos of the view only, add paging when a session holds more
   const photos = useQuery({
     queryKey: ['photos', view],
     queryFn: () => api<{items: Photo[]}>(`/photos?status=${view}&limit=200`),
-    refetchInterval: (q) =>
-      Date.now() - pendingSince < POLL_MS && q.state.data?.items.some((p) => !p.rendered || (p.dust.enabled && !p.dust.mask)) ? 1000 : false,
+    refetchInterval: (q) => reviewPollMs(q.state.data?.items, rotating, Date.now() - pendingSince, POLL_MS),
   });
   const items = useMemo(() => photos.data?.items ?? [], [photos.data?.items]);
 
@@ -210,7 +212,6 @@ function Review() {
     }
   }
 
-  const [pendingRotations, setPendingRotations] = useState<Record<string, number>>({});
   const geometry = photo ? photoGeometry(photo) : '';
   const previewGeometry = confirmedGeometry(photo?.id, geometry, pendingRotations);
 
@@ -221,7 +222,8 @@ function Review() {
   // a dragged Advanced slider asks for one table when it rests 100 ms, not one per step (each
   // is a parameter fit on the server); strength is blended here and needs none
   const [lutColour, setLutColour] = useState<{id: string; geometry: string; colour: Colour} | null>(null);
-  const liveNeedsLut = needsLutPreview(liveColour);
+  // looks with local contrast too: their colour table shows while the server preview loads
+  const liveNeedsLut = needsColourTable(liveColour);
   const syncedLutColour = syncPreviewTarget(lutColour, photo?.id, geometry, liveNeedsLut);
   if (lutColour !== syncedLutColour) {
     setLutColour(syncedLutColour);
@@ -361,6 +363,16 @@ function Review() {
     liveColour ? {data: liveTable, isError: liveLutFailed} : toLut,
   );
 
+  // a held preset button shows that preset on the right side without saving it; kept apart from
+  // `live` so a peek never rests into "Before last change" or the +N list
+  const [peek, setPeek] = useState<{id: string; colour: Colour} | null>(null);
+  const peekLook = peek && photo && peek.id === photo.id ? peek.colour : null;
+  const peekLut = useQuery({...lutQuery(photo?.id, geometry, peekLook), enabled: Boolean(photo && needsColourTable(peekLook))});
+  const peekPreview = useQuery({
+    ...previewQuery(photo?.id, previewGeometry, peekLook),
+    enabled: Boolean(photo && previewGeometry && needsServerPreview(peekLook)),
+  });
+
   const faces = useFaceEditor(photo?.id ?? null, !batchMode && effectiveTab === 'faces' && !editing, photo?.rotation ?? 0);
 
   const renderKey = !batchMode && photo && !photo.rendered && editing !== photo.id ? `${photo.id}:${pendingSince}` : null;
@@ -446,6 +458,7 @@ function Review() {
     setLive(null); // the preview's pixels are of the old orientation
     setPendingRotations((m) => markGeometryPending(m, photo.id));
     void qc.cancelQueries({queryKey: ['colour-preview', photo.id]});
+    await qc.cancelQueries({queryKey: ['photos']}); // a poll in flight would land over the optimistic turn
     // optimistic, so a second quick press builds on the first instead of on stale data
     qc.setQueryData<{items: Photo[]}>(['photos', view], (d) =>
       d && {items: d.items.map((p) => (p.id === photo.id ? {...p, rotation, orientation_unsure: false, rendered: false} : p))},
@@ -609,7 +622,8 @@ function Review() {
   const src = (variant: string) => `/api/photos/${photo.id}/image?variant=${variant}&r=${photo.rotation}`;
   const originalSrc = `${src('original')}&g=${encodeURIComponent(geometry)}`;
   const comparing = comparingDuplicate;
-  const leftDiffs = comparing ? [] : differingSettings(leftLook, shown);
+  const rightLook = peekLook ?? shown;
+  const leftDiffs = comparing ? [] : differingSettings(leftLook, rightLook);
   const leftSideVisual =
     comparing || isOriginalLook(leftLook)
       ? undefined
@@ -618,14 +632,24 @@ function Review() {
         : leftLut.data
           ? {live: {base: originalSrc, lut: leftLut.data, strength: leftLook!.strength / 100}}
           : undefined;
+  const liveLut = liveColour && lut.data ? {base: originalSrc, lut: lut.data, strength: liveColour.strength / 100} : undefined;
+  const peekVisual = peekLook
+    ? {
+        image: needsServerPreview(peekLook) ? peekPreview.data : undefined,
+        live: isOriginalLook(peekLook) ? {base: originalSrc, lut: null, strength: 0} : peekLut.data ? {base: originalSrc, lut: peekLut.data, strength: peekLook.strength / 100} : undefined,
+        pending: needsServerPreview(peekLook) ? !peekPreview.data && !peekPreview.isError : !isOriginalLook(peekLook) && !peekLut.data && !peekLut.isError,
+      }
+    : undefined;
   const rightSideVisual =
-    shown && needsServerPreview(shown) && (liveColour !== null || !photo.rendered)
-      ? {image: rightPreview.data, pending: rightPreviewPending}
+    peekVisual ??
+    (shown && needsServerPreview(shown) && (liveColour !== null || !photo.rendered)
+      ? // until the preview is in, the look's colour table, not the older saved render
+        {image: rightPreview.data, pending: rightPreviewPending, live: rightPreview.data ? undefined : liveLut}
       : liveColour && isOriginalLook(liveColour)
         ? {live: {base: originalSrc, lut: null, strength: 0}}
-        : liveColour && lut.data
-          ? {live: {base: originalSrc, lut: lut.data, strength: liveColour.strength / 100}}
-          : undefined;
+        : liveLut
+          ? {live: liveLut}
+          : undefined);
   const handlePin = () => {
     if (!shown) return;
     setPinned(pinLook(photo.id, geometry, shown));
@@ -739,7 +763,7 @@ function Review() {
                             hasBefore,
                             onPin: handlePin,
                             leftLabel: lookLabel(leftLook, leftDiffs),
-                            rightLabel: lookLabel(shown, leftDiffs),
+                            rightLabel: lookLabel(rightLook, leftDiffs),
                             diffs: leftDiffs,
                           }
                     }
@@ -773,6 +797,7 @@ function Review() {
                     colour={photo.colour}
                     onChange={(colour) => patch({colour})}
                     onLive={(colour) => setLive({id: photo.id, colour})}
+                    onPeek={(colour) => setPeek(colour && {id: photo.id, colour})}
                   />
                 ),
                 dust: batchMode ? null : (

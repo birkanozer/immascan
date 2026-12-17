@@ -13,9 +13,11 @@ import {
   leftSide,
   lookKey,
   markGeometryPending,
+  needsColourTable,
   needsLutPreview,
   needsServerPreview,
   nextAlternateSide,
+  popoverOwnsEscape,
   ORIGINAL_DIFF,
   photoGeometry,
   pinLook,
@@ -204,6 +206,13 @@ describe('look keys, geometry, server preview and alternate helpers', () => {
     expect(needsLutPreview(makeLook({clahe: true, strength: 0}))).toBe(false);
     expect(needsLutPreview(makeLook({clahe: false, strength: 0}))).toBe(false);
     expect(needsLutPreview(makeLook({clahe: false, strength: 50}))).toBe(true);
+
+    // the colour table also stands in for a local-contrast look while its server preview loads
+    expect(needsColourTable(null)).toBe(false);
+    expect(needsColourTable(makeLook({enabled: false}))).toBe(false);
+    expect(needsColourTable(makeLook({clahe: true, strength: 0}))).toBe(false);
+    expect(needsColourTable(makeLook({clahe: true, strength: 100}))).toBe(true);
+    expect(needsColourTable(makeLook({clahe: false, strength: 50}))).toBe(true);
   });
 
   test('photoGeometry changes on rotation, deskew or crop rect changes and handles empty rect', () => {
@@ -320,5 +329,15 @@ describe('look keys, geometry, server preview and alternate helpers', () => {
     expect(nextAlternateSide('after')).toBe('before');
     expect(isTapGesture([100, 100], [104, 105])).toBe(true);
     expect(isTapGesture([100, 100], [120, 100])).toBe(false);
+  });
+});
+
+describe('popover Escape', () => {
+  test('a hover-opened popover closes on Escape but lets it reach the page', () => {
+    expect(popoverOwnsEscape({source: 'pinned', pinned: false, hovered: true}, false)).toBe(false);
+  });
+  test('a clicked or focused popover keeps Escape to itself', () => {
+    expect(popoverOwnsEscape({source: 'pinned', pinned: true, hovered: false}, false)).toBe(true);
+    expect(popoverOwnsEscape({source: 'pinned', pinned: false, hovered: true}, true)).toBe(true);
   });
 });

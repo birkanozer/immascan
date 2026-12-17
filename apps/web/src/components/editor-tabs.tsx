@@ -5,6 +5,10 @@ import {createContext, useContext, useEffect, useId, useRef} from 'react';
 export type TabId = 'colour' | 'dust' | 'details' | 'faces' | 'crop';
 export const TAB_IDS: readonly TabId[] = ['colour', 'dust', 'details', 'faces', 'crop'];
 
+// the tool row's glyphs (decorative: each tab's name is its label)
+// U+FE0E asks for the text form: no colour emoji on phones
+const TAB_ICONS: Record<TabId, string> = {colour: '◐\uFE0E', dust: '✦\uFE0E', details: '✎\uFE0E', faces: '☺\uFE0E', crop: '⟳\uFE0E'};
+
 export const isTabId = (value: string): value is TabId => (TAB_IDS as readonly string[]).includes(value);
 
 export type BeforeLeaveHandler = () => boolean | Promise<boolean>;
@@ -131,7 +135,10 @@ export function EditorTabs({
               onClick={() => activate(id, false)}
               onKeyDown={(e) => onKeyDown(e, id)}
             >
-              {t(`tabs.${id}`)}
+              <span className="editor-tab-icon" aria-hidden="true">
+                {TAB_ICONS[id]}
+              </span>
+              <span className="editor-tab-name">{t(`tabs.${id}`)}</span>
             </button>
           );
         })}

@@ -477,6 +477,7 @@
     "pickedUnused": "Otomatik seçim: {preset} (kullanılmıyor).",
     "presetAuto": "Fotoğraf başına seçilir (otomatik)",
     "preset": "Hazır ayar",
+    "presetHint": "Uygulamak için bir hazır ayara dokunun ya da Enter'a basın; fare ya da parmakla basılı tutarak fotoğrafta önizleyin.",
     "preset_faded": "Solmuş renk",
     "preset_cast": "Güçlü renk kayması",
     "preset_bw": "Siyah beyaz",

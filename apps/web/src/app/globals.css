@@ -173,7 +173,7 @@ p.chip { display: block; margin: 0; padding: 0.5rem 0.75rem; border-radius: 8px;
 .compare-sources { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
 .compare-bar .btn { min-height: 2.75rem; min-width: 2.75rem; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; }
 /* Review editor shell: one component tree; mobile stacked (<900px) and desktop Layout A (>=900px) */
-html:has(.editor) { --phone-photo-h: clamp(10rem, 34dvh, 19rem); --phone-multi-h: 8.5rem; --phone-tabs-h: 3.25rem; --phone-bar-h: 3.75rem; scroll-padding-top: calc(var(--phone-photo-h) + var(--phone-tabs-h) + 0.5rem); scroll-padding-bottom: calc(var(--phone-bar-h) + 0.5rem); }
+html:has(.editor) { --phone-photo-h: clamp(16rem, 55dvh, 34rem); --phone-multi-h: 8.5rem; --phone-tabs-h: 3.75rem; --phone-bar-h: 3.75rem; scroll-padding-top: calc(var(--phone-photo-h) + var(--phone-tabs-h) + 0.5rem); scroll-padding-bottom: calc(var(--phone-bar-h) + 0.5rem); }
 html:has(.editor-workspace.is-multi) { scroll-padding-top: calc(var(--phone-multi-h) + var(--phone-tabs-h) + 0.5rem); }
 .editor { display: flex; flex-direction: column; gap: 0.5rem; padding-bottom: calc(var(--phone-bar-h, 3.75rem) + 0.75rem); }
 .editor-top { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; flex: 0 0 auto; }
@@ -183,10 +183,23 @@ html:has(.editor-workspace.is-multi) { scroll-padding-top: calc(var(--phone-mult
 .editor-pos { font-size: 0.9rem; white-space: nowrap; }
 .editor-hint { display: none; opacity: 0.8; }
 .editor-workspace { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
-/* Phone single-photo: unwrap stage/figure so only .compare-frame sticks at top while toolbars scroll away at full width */
-.editor-workspace:not(.is-multi) .editor-stage,
-.editor-workspace:not(.is-multi) .editor-photo,
-.editor-workspace:not(.is-multi) .compare-wrap { display: contents; }
+/* Phone single-photo (m24): the whole stage (photo + compare bar on its bottom edge) is pinned at the top,
+   about 55 % of the height; only the panel scrolls under it. The compare bar's controls scroll sideways in one row. */
+@media (max-width: 899px) {
+  .editor-workspace:not(.is-multi) .editor-stage { position: sticky; top: 0; z-index: 20; height: var(--phone-photo-h); display: flex; flex-direction: column; min-width: 0; background: var(--bg); border-bottom: 1px solid var(--line); }
+  .editor-workspace:not(.is-multi) .editor-photo,
+  .editor-workspace:not(.is-multi) .compare-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 0.25rem; }
+  .editor-workspace:not(.is-multi) .editor-photo .compare-frame { position: static; flex: 1; min-height: 0; height: auto; border-bottom: 0; }
+  /* only the compare bar scrolls sideways; the dust editor's tools keep wrapping so Save and Cancel stay in sight */
+  .editor-photo .compare-controls { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; padding-bottom: 2px; }
+  .editor-photo .compare-controls > * { flex: 0 0 auto; }
+  .editor-photo .compare-sources, .editor-photo .compare-controls .toolbar { flex-wrap: nowrap; }
+  .editor-photo .compare-bar .btn { white-space: nowrap; }
+  /* a phone keyboard leaves little room above it: while a text field in the panel has focus the stage
+     and tool row unpin, so the field being typed in is never hidden behind the photo */
+  html:has(.editor-panel :is(input:not([type=checkbox], [type=radio], [type=range], [type=button], [type=submit], [type=file], [type=color]), textarea):focus) { scroll-padding-top: 0; }
+  .editor-workspace:has(.editor-panel :is(input:not([type=checkbox], [type=radio], [type=range], [type=button], [type=submit], [type=file], [type=color]), textarea):focus) :is(.editor-stage, .editor-tablist) { position: static; }
+}
 .editor-workspace.is-multi .editor-stage { position: sticky; top: 0; z-index: 20; height: var(--phone-multi-h); background: var(--bg); border-bottom: 1px solid var(--line); overflow: hidden; min-width: 0; }
 .editor-photo .compare-frame { position: sticky; top: 0; z-index: 20; height: var(--phone-photo-h); width: 100%; background: var(--bg); border-bottom: 1px solid var(--line); container-type: size; display: grid; place-items: center; }
 .editor-photo .compare { display: block; width: min(calc(100cqw - 10px), calc((100cqh - 10px) * var(--ar, 0.75))); }
@@ -205,7 +218,13 @@ html:has(.editor-workspace.is-multi) { scroll-padding-top: calc(var(--phone-mult
 .editor-tabs { display: flex; flex-direction: column; min-width: 0; }
 .editor-tablist { position: sticky; top: var(--phone-photo-h); z-index: 15; background: var(--bg); display: flex; gap: 0.25rem; overflow-x: auto; padding: 0.4rem 0.5rem; border-bottom: 1px solid var(--line); min-width: 0; border-radius: 10px 10px 0 0; }
 .editor-workspace.is-multi .editor-tablist { top: var(--phone-multi-h); }
-.editor-tab { flex: 0 0 auto; white-space: nowrap; padding: 0.35rem 0.65rem; border: 1px solid transparent; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 0.9rem; cursor: pointer; scroll-margin: 0.5rem; }
+.editor-tab { flex: 1 0 auto; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; min-height: 2.75rem; min-width: 2.75rem; white-space: nowrap; padding: 0.2rem 0.5rem; border: 1px solid transparent; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 0.8rem; line-height: 1.2; cursor: pointer; scroll-margin: 0.5rem; }
+.editor-tab-icon { font-size: 1.2rem; line-height: 1.2; }
+/* the presets as a strip of buttons (tap applies, hold previews); the long press never selects text or opens a callout */
+.preset-strip { display: flex; gap: 0.4rem; overflow-x: auto; padding: 3px; margin: 0 -3px; }
+.preset-btn { flex: 0 0 6.75rem; min-height: 3.25rem; padding: 0.3rem 0.5rem; white-space: normal; line-height: 1.2; font-size: 0.85rem; text-align: center; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.preset-btn[aria-pressed='true'] { border-color: var(--accent); text-decoration: none; }
+.preset-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .editor-tab:not([aria-disabled='true']):hover { background: color-mix(in srgb, currentColor 10%, transparent); }
 .editor-tab[aria-selected='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); font-weight: 600; }
 .editor-tab[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
@@ -238,7 +257,8 @@ html:has(.editor-workspace.is-multi) { scroll-padding-top: calc(var(--phone-mult
 @media (max-width: 899px) and (max-height: 520px) {
   html:has(.editor), html:has(.editor-workspace.is-multi) { scroll-padding-top: 0; scroll-padding-bottom: 0; }
   .editor { padding-bottom: 0; }
-  .editor-photo .compare-frame { position: static; height: clamp(8rem, 45dvh, 14rem); }
+  .editor-workspace:not(.is-multi) .editor-stage { position: static; height: auto; }
+  .editor-workspace:not(.is-multi) .editor-photo .compare-frame { flex: 0 0 auto; height: clamp(8rem, 45dvh, 14rem); }
   .editor-workspace.is-multi .editor-stage { position: static; height: 7rem; }
   .editor-tablist { position: static; top: auto; }
   .editor-actions { position: static; left: auto; right: auto; bottom: auto; padding: 0.5rem 0; box-shadow: none; min-height: 0; }
@@ -261,7 +281,10 @@ html:has(.editor-workspace.is-multi) { scroll-padding-top: calc(var(--phone-mult
   .editor-selection-grid { grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: 0.75rem; padding: 0.5rem; }
   .editor-panel { grid-area: panel; display: flex; flex-direction: column; min-height: 0; border-bottom: 0; border-radius: 10px 10px 0 0; }
   .editor-tabs { flex: 1; min-height: 0; }
-  .editor-tablist { position: static; top: auto; border-radius: 0; flex-wrap: wrap; overflow-x: visible; }
+  .editor-tablist { position: static; top: auto; border-radius: 0; flex-wrap: nowrap; overflow-x: visible; }
+  .editor-tab { flex: 1 1 0; white-space: normal; text-align: center; padding-inline: 0.25rem; }
+  .preset-strip { flex-wrap: wrap; overflow-x: visible; }
+  .preset-btn { flex: 1 1 7rem; }
   .editor-strip { grid-area: strip; }
   .editor-actions { grid-area: actions; position: static; left: auto; right: auto; bottom: auto; box-shadow: none; min-height: 0; margin-top: -0.5rem; padding: 0.6rem 0.75rem; border: 1px solid var(--line); border-radius: 0 0 10px 10px; }
   .editor-ready-btn { white-space: normal; overflow: visible; text-overflow: clip; }

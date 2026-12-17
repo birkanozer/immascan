@@ -16,6 +16,7 @@ import {
   isTapGesture,
   nextAlternateSide,
   type PopoverState,
+  popoverOwnsEscape,
   togglePopoverPin,
 } from '@/lib/looks';
 import {applyLut, type Lut} from '@/lib/lut';
@@ -323,11 +324,15 @@ export function Compare({
     };
   }, [alternateOn]);
 
+  const popoverRefState = useRef(popoverState);
+  useEffect(() => {
+    popoverRefState.current = popoverState;
+  });
   useEffect(() => {
     if (!popoverOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        e.stopPropagation();
+        if (popoverOwnsEscape(popoverRefState.current, Boolean(popoverRef.current?.contains(document.activeElement)))) e.stopPropagation();
         if (popoverBodyRef.current?.contains(document.activeElement)) {
           const trigger = chipTriggerRef.current?.isConnected
             ? chipTriggerRef.current

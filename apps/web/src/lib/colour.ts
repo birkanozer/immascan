@@ -123,6 +123,10 @@ export function pickInEffect(c: Pick<ColourSettings, 'enabled' | 'preset' | 'kee
   return c.enabled === auto.enabled && (!auto.enabled || (c.preset === auto.preset && keepsTone(c) === keepsTone(auto)));
 }
 
+/** The look with another preset: a preset is the starting values of the Advanced steps, so switching
+ * drops the overrides, and the tone choice goes back to the default (the server resolves null). */
+export const withPreset = <C extends ColourSettings>(c: C, preset: Preset): C => ({...c, preset, keep_tone: null, advanced: NO_ADVANCED});
+
 /** Same colour settings, whatever the key order (the server's answer and a local copy). */
 export const sameColour = (a: ColourSettings, b: ColourSettings) =>
   a.enabled === b.enabled &&
