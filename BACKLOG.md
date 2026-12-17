@@ -9,7 +9,7 @@
 
 <!-- Night run (user 2026-12-17): after the weekly token reset, work this queue top to bottom unattended; each milestone is gated, released to dev and promoted to main on its own. Items that need the user's hardware, data, accounts or a product decision stay in Later. -->
 
-### m31-orientation-auto — both orientation models in the image, a benchmark picks one · status: built on feature/m31-orientation-auto, not released
+### m31-orientation-auto — both orientation models in the image, a benchmark picks one · status: shipped v1.24.0 (lab-immascan picked v2: 9.8 vs 400 ms); open: the user look below
 - [x] both models required in the image; 10 public-domain/CC0 benchmark photos shipped with SOURCES.md
 - [x] benchmark job at first start (v2 under 1 s per photo, else v1), re-run from Settings; choice auto/v1/v2 sticks; `IMMASCAN_ORIENTATION` wins
 - [x] Settings > General "Orientation model" block (EN/TR, help tooltip); photos already cut keep their rotation
