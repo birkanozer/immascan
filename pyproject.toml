@@ -51,9 +51,11 @@ module = "immascan_api.tiles"
 disallow_untyped_calls = false  # the pmtiles package has no annotations
 
 [tool.pytest.ini_options]
+tmp_path_retention_policy = "failed"  # passing tests leave no tmp dirs (/tmp is RAM)
+tmp_path_retention_count = 1
 testpaths = ["apps/api/tests", "apps/model-runner/tests", "scripts/tests"]
 pythonpath = ["scripts"]
-addopts = "-q"
+addopts = "-q --tb=short"
 markers = ["models: needs model weights a user downloaded (IMMASCAN_TEST_MODELS); skipped without them"]
 
 [[tool.mypy.overrides]]
