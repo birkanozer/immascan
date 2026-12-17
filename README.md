@@ -108,6 +108,7 @@ To build the images yourself, use the repository's `compose.yaml` (`image: immas
 | `IMMASCAN_TRUSTED_PROXIES` | empty | Reverse proxy IPs whose `X-Forwarded-Proto` is trusted (Secure cookie). |
 | `IMMASCAN_MAX_UPLOAD_MB` | `500` | Largest upload accepted by the import box, in MB. |
 | `IMMASCAN_WORKERS` | `1` | Jobs run at once by one process; set it on the `worker` service. |
+| `IMMASCAN_TARGET_<ID>` | unset | An export target declared here, with `_SECRET_FILE` / `_KEY_FILE`: see [Targets from the compose file](#targets-from-the-compose-file). |
 
 ```yaml
 services:
@@ -336,13 +337,39 @@ The **Gallery** shows ready and exported photos as they will be sent, by album; 
 
 On the **Export** page, add a target once:
 
-- **Folder:** a folder below the mounted export folder (`./export`).
-- **SMB share**, **FTP / FTPS**, **SFTP**: for SFTP the host key is pinned on first connect and shown.
+- **Folder:** a folder below the mounted export folder (`./export`). If `./export` is not mounted, the page says so.
+- **SMB share**, **FTP / FTPS**, **SFTP**: for SFTP the host key is pinned on first connect and shown. SFTP can log in with a private key instead of a password: paste an RSA, ECDSA or Ed25519 key in OpenSSH, PEM or PKCS#8 form (what `ssh-keygen` makes works). DSA keys and security-key types (`ed25519-sk`, `ecdsa-sk`) are refused. With a key, the password field is the key's passphrase; leave it empty if the key has none.
 - **Immich:** server URL and API key. Enable face import in Immich if you want the names.
 
-Passwords and keys are stored encrypted and are never shown again. "Test connection" checks the target.
+Passwords and keys are stored encrypted and are never shown again. "Test connection" checks the target. **Edit** changes a target's name and settings. A stored password or key shows "Stored" and stays as it is unless you type a new one. If you point the target at another server, user or share, enter the password (or paste the key) again.
 
-Then choose the photos (ready ones are preselected), the JPEG quality, whether to also send the lossless master, and whether to leave out face regions and names, and press Export. Each photo has its own status, and failed ones can be retried.
+Then choose the photos (ready ones are preselected) and the file format: JPEG (with its quality), or TIFF, which is lossless and made from the master with your edits applied (8-bit). Also choose whether to send the master as well and whether to leave out face regions and names, then press Export. Both files carry the date, place, description and keywords. The master copy also carries the names and its rotation, but no face regions, because it is not turned. Each photo has its own status, and failed ones can be retried.
+
+#### Targets from the compose file
+
+A target can also be declared in `compose.override.yaml`, with its password or key as a [Docker secret](https://docs.docker.com/compose/how-tos/use-secrets/) file instead of the UI:
+
+| Variable | Meaning |
+|---|---|
+| `IMMASCAN_TARGET_<ID>` | The target as JSON: `{"kind": "sftp", "name": "NAS", "config": {...}}`, with the same config fields as the UI (`kind` is `folder`, `smb`, `ftp`, `sftp` or `immich`). |
+| `IMMASCAN_TARGET_<ID>_SECRET_FILE` | File with the password, Immich API key or key passphrase (one trailing newline is ignored). |
+| `IMMASCAN_TARGET_<ID>_KEY_FILE` | SFTP only: file with the private key. |
+
+```yaml
+services:
+  immascan:
+    environment:
+      IMMASCAN_TARGET_NAS: '{"kind": "sftp", "name": "NAS", "config": {"host": "nas.lan", "username": "photos", "path": "inbox"}}'
+      IMMASCAN_TARGET_NAS_KEY_FILE: /run/secrets/nas_key
+    secrets: [nas_key]
+secrets:
+  nas_key:
+    file: ./nas_key            # owned by the container user (uid 10001 or your user:), chmod 600
+```
+
+The app reads them at start and stores the secrets encrypted like typed ones, so the worker needs none of this. The Export page marks these targets "Set up in the compose file": they cannot be edited or deleted there, so their secret always goes to the server the file names. Restart the app after a change. A declaration that is wrong is skipped and the log says which `<ID>` and why (never the secret). Remove the variable and the target becomes an ordinary one you can edit or delete.
+
+The SFTP host key of a declared target is pinned on first connect like any other and kept across restarts. If the server's key changes on purpose (new NAS, reinstall), "Test connection" says the host key does not match. Check the new fingerprint on the server (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), put it in the declaration's config as `"host_key": "SHA256:..."` and restart the app.
 
 ### 8. Cleanup
 
@@ -537,13 +564,13 @@ To stop updates: `systemctl --user disable --now immascan-update.timer`. `docker
 - **Prints merged or missed.** Fix the boxes in Split, or rescan with a dark sheet and gaps.
 - **Photo upside down.** Rotate it in Review. The automatic guess comes from the faces found and an orientation model, and both can be wrong.
 - **Export failed.** Jobs and the Export progress list show the reason (target unreachable, wrong password, folder not writable, ...). Fix it and press "Retry failed".
+- **"The export folder is not mounted."** The compose file has no `./export:/export` volume (on `immascan`, and on `worker` if you use it). Add it and restart.
 - **"Cannot write to the target folder."** `./export` must be writable by the container user (uid 10001, or the `user:` in `compose.override.yaml`). If Docker created it as root, run `sudo chown 10001:10001 export`.
 - **"Worker not running".** See [Worker container](#worker-container). Check `docker compose ps` and that `worker` has the same `user:` as `immascan`.
 
 ## Known limits
 
 - SMB, FTPS and Immich export have not been tested against real servers. Folder and SFTP are covered by tests.
-- Lossless master files sent with an export carry no metadata yet.
 - The arm64 image has run under qemu only, never on a Raspberry Pi, so Pi speed and memory are unmeasured.
 - Orientation can be unsure on photos without clear faces; those are marked "orientation unsure".
 - Scanners are added by address; mDNS discovery is planned.

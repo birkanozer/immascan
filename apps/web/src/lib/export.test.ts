@@ -1,5 +1,17 @@
 import {describe, expect, test} from 'bun:test';
-import {buildConfig, clearText, defaultKind, fields, inFlight, initialValues, kinds, secretLabel, summary} from './export';
+import {
+  buildConfig,
+  clearText,
+  defaultKind,
+  fields,
+  inFlight,
+  initialValues,
+  kinds,
+  secretLabel,
+  summary,
+  targetBody,
+  valuesFromConfig,
+} from './export';
 import en from '../../messages/en.json';
 
 describe('buildConfig', () => {
@@ -44,4 +56,27 @@ describe('progress', () => {
     expect(inFlight(rows.slice(0, 2))).toBe(false);
   });
   test('counts', () => expect(summary(rows)).toEqual({done: 1, failed: 1, total: 3}));
+});
+
+describe('editing a target', () => {
+  test('values come from the saved config, the pinned host key is never sent back', () => {
+    const config = {host: 'nas', port: 2222, username: 'me', path: '', host_key: 'SHA256:abc'};
+    const v = valuesFromConfig('sftp', config);
+    expect(v).toEqual({host: 'nas', port: '2222', username: 'me', path: ''});
+    expect(buildConfig('sftp', v)).toEqual({host: 'nas', port: 2222, username: 'me'});
+  });
+  test('missing fields take their defaults, booleans stay booleans', () => {
+    expect(valuesFromConfig('ftp', {host: 'a', tls: true, tls_verify: null})).toEqual({
+      host: 'a',
+      port: '21',
+      username: '',
+      path: '',
+      tls: true,
+      tls_verify: true,
+    });
+  });
+  test('blank secrets are left out so the stored ones stay', () => {
+    expect(targetBody(' NAS ', {}, '', '  ')).toEqual({name: 'NAS', config: {}});
+    expect(targetBody('n', {}, 'pw', 'KEY')).toEqual({name: 'n', config: {}, secret: 'pw', private_key: 'KEY'});
+  });
 });

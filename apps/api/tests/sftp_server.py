@@ -1,4 +1,5 @@
-"""A minimal in-process SFTP server (password auth, one root dir) for transport tests."""
+"""A minimal in-process SFTP server (password or public key auth, one root dir) for transport
+tests."""
 
 import contextlib
 import os
@@ -13,6 +14,9 @@ USER, PASSWORD = "scanner", "pw-123"  # leak-scan: allow (test-only fake)
 
 
 class _Auth(paramiko.ServerInterface):
+    def __init__(self, authorized: bytes | None) -> None:
+        self.authorized = authorized  # the public key blob that may log in, if any
+
     def check_channel_request(self, kind: str, chanid: int) -> int:
         return paramiko.OPEN_SUCCEEDED
 
@@ -20,8 +24,12 @@ class _Auth(paramiko.ServerInterface):
         ok = (username, password) == (USER, PASSWORD)
         return paramiko.AUTH_SUCCESSFUL if ok else paramiko.AUTH_FAILED
 
+    def check_auth_publickey(self, username: str, key: paramiko.PKey) -> int:
+        ok = username == USER and key.asbytes() == self.authorized
+        return paramiko.AUTH_SUCCESSFUL if ok else paramiko.AUTH_FAILED
+
     def get_allowed_auths(self, username: str) -> str:
-        return "password"
+        return "password,publickey"
 
 
 class _Handle(paramiko.SFTPHandle):
@@ -77,8 +85,9 @@ def _files(root: Path) -> type[paramiko.SFTPServerInterface]:
 
 
 class SftpServer:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, authorized: bytes | None = None) -> None:
         self.key = paramiko.ECDSAKey.generate(bits=256)
+        self.authorized = authorized
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(5)
@@ -97,7 +106,7 @@ class SftpServer:
             t.set_subsystem_handler("sftp", paramiko.SFTPServer, self.files)
             # a client that only pins the host key hangs up before authenticating
             with contextlib.suppress(paramiko.SSHException, OSError, EOFError):
-                t.start_server(server=_Auth())
+                t.start_server(server=_Auth(self.authorized))
 
     def close(self) -> None:
         self.sock.close()

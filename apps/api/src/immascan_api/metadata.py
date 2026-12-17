@@ -21,6 +21,13 @@ from immascan_api.models import Photo
 
 IPTC_CAPTION_BYTES = 2000  # IPTC:Caption-Abstract cannot hold more
 IPTC_KEYWORD_BYTES = 64  # and IPTC:Keywords holds 64 bytes per keyword
+# a clockwise turn as the EXIF orientation that shows the unturned pixels upright
+ORIENTATION = {
+    0: "Horizontal (normal)",
+    90: "Rotate 90 CW",
+    180: "Rotate 180",
+    270: "Rotate 270 CW",
+}
 COORDINATES = re.compile(r"^-?\d+(\.\d+)?, ?-?\d+(\.\d+)?$")  # a place named by the map picker
 
 
@@ -51,9 +58,14 @@ def build_tags(
     *,
     version: str = "dev",
     size: tuple[int, int] | None = None,
+    master: bool = False,
 ) -> dict[str, Any]:
-    """exiftool tags for `photo`; `size` (pixels) is needed when `faces` is not empty."""
+    """exiftool tags for `photo`; `size` (pixels) is needed when `faces` is not empty. For the
+    `master` (never rotated in its pixels) the rotation becomes the EXIF orientation and face
+    regions are left out (their boxes are on the oriented, restored image); names stay."""
     tags: dict[str, Any] = {"XMP-xmp:CreatorTool": f"ImmaScan v{version}"}
+    if master:
+        tags["IFD0:Orientation"] = ORIENTATION[photo.rotation or 0]
     keywords = ["ImmaScan"]
 
     kind, a = photo.date_kind, photo.date_from
@@ -103,6 +115,7 @@ def build_tags(
     tags["IPTC:CodedCharacterSet"] = "UTF8"
     if names:
         tags["XMP-iptcExt:PersonInImage"] = names
+    if names and not master:
         if size is None:
             raise ValueError("size is required to write face regions")
         tags["XMP-mwg-rs:RegionInfo"] = {
@@ -166,16 +179,18 @@ def write(
     faces: Sequence[Face] = (),
     *,
     version: str = "dev",
+    master: bool = False,
 ) -> None:
-    """Copy `src` to `dst` (must not exist) with the photo's metadata; `src` is untouched."""
+    """Copy `src` to `dst` (must not exist) with the photo's metadata; `src` is untouched.
+    `master`: see `build_tags`."""
     src, dst = src.resolve(), dst.resolve()
     if dst.exists():
         raise MetadataError("destination exists")
     size = None
-    if faces:
+    if faces and not master:
         out = json.loads(_exiftool("-json", "-ImageWidth", "-ImageHeight", str(src)))[0]
         size = (int(out["ImageWidth"]), int(out["ImageHeight"]))
-    tags = build_tags(photo, faces, version=version, size=size)
+    tags = build_tags(photo, faces, version=version, size=size, master=master)
     with tempfile.TemporaryDirectory() as tmp:
         spec = Path(tmp) / "tags.json"
         spec.write_text(json.dumps([{"SourceFile": "*", **_literal(tags)}]), encoding="utf-8")

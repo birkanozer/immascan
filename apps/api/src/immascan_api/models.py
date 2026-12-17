@@ -319,6 +319,7 @@ class ExportTarget(Base):
         CheckConstraint(
             "kind IN ('folder', 'smb', 'ftp', 'sftp', 'immich')", name="export_targets_kind"
         ),
+        Index("export_targets_provisioned", "provisioned", unique=True),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
@@ -326,6 +327,10 @@ class ExportTarget(Base):
     name: Mapped[str] = mapped_column(String)
     config: Mapped[dict[str, Any]] = mapped_column(JSON)
     secret: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)  # encrypted, write-only
+    # SFTP private key, encrypted and write-only; with one, `secret` is its passphrase
+    private_key: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)
+    # `<ID>` of the IMMASCAN_TARGET_<ID> variable that declares it; the API cannot change it
+    provisioned: Mapped[str | None] = mapped_column(String, default=None)
 
 
 class Export(Base):

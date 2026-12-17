@@ -1,7 +1,9 @@
+import base64
 import contextlib
 import datetime
 import ftplib
 import ipaddress
+import json
 import logging
 import os
 import socket
@@ -12,15 +14,16 @@ from pathlib import Path
 import httpx2 as httpx
 import numpy as np
 import pytest
+import pyvips
 import smbprotocol.exceptions
 from conftest import write_jpeg
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
 from immascan_api import embeddings, jobs, outbound, transports, vault
-from immascan_api.exports import filename, run_export
+from immascan_api.exports import filename, provision, run_export
 from immascan_api.models import Export, ExportHash, ExportTarget, Job, Photo, Scan
 from immascan_api.transports import (
     FolderTransport,
@@ -30,6 +33,7 @@ from immascan_api.transports import (
     SmbTransport,
     TransportError,
     fingerprint,
+    load_key,
 )
 from pyftpdlib.authorizers import DummyAuthorizer
 from pyftpdlib.handlers import FTPHandler, TLS_FTPHandler
@@ -84,7 +88,7 @@ def add_photo(client: TestClient, data: Path, **kw: object) -> str:
         s.flush()
         (data / "r").mkdir(exist_ok=True)
         write_jpeg(data / "r" / "p.jpg")
-        (data / "r" / "m.tif").write_bytes(b"II*\x00master" * 100)
+        pyvips.Image.black(8, 8, bands=3).tiffsave(str(data / "r" / "m.tif"))  # tagged on export
         photo = Photo(
             scan_id=scan.id,
             index=0,
@@ -929,3 +933,366 @@ def test_dual_stack_host_tries_the_next_checked_address(
     t = ImmichTransport({"url": "http://nas.test/", "tls_verify": True}, "k", http)
     assert t.put(src, "a.jpg") == "a1"
     assert hosts == [v6, PUBLIC, PUBLIC]  # the address that connected stays pinned
+
+
+# --- export root ---------------------------------------------------------------------------
+
+
+def test_missing_export_root_has_its_own_code(
+    app_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("IMMASCAN_EXPORT_ROOT", str(tmp_path / "not-mounted"))
+    assert app_client.get("/api/targets/folder-root").json() == {
+        "ok": False,
+        "error": "export_root_missing",
+    }
+    tid = folder_target(app_client)  # saving never fails on it
+    r = app_client.post(f"/api/targets/{tid}/test").json()
+    assert r == {"ok": False, "error": "export_root_missing"}
+    assert not (tmp_path / "not-mounted").exists()  # nothing was created in its place
+
+
+def test_mounted_export_root_is_ok(app_client: TestClient, root: Path) -> None:
+    assert app_client.get("/api/targets/folder-root").json() == {"ok": True, "error": None}
+    root.chmod(0o500)
+    try:
+        r = app_client.get("/api/targets/folder-root").json()
+        assert r["error"] == "folder_not_writable" or os.geteuid() == 0
+    finally:
+        root.chmod(0o700)
+
+
+# --- SFTP keys -----------------------------------------------------------------------------
+
+
+PHRASE = "pass-phrase"  # leak-scan: allow (test-only fake)
+
+
+def ssh_key(passphrase: str | None = None, kind: str = "ed25519") -> tuple[str, bytes]:
+    """A fresh private key as text (OpenSSH format; classic PEM for RSA) and its public blob.
+    Made at run time: no key is ever committed."""
+    priv: ed25519.Ed25519PrivateKey | rsa.RSAPrivateKey = (
+        ed25519.Ed25519PrivateKey.generate()
+        if kind == "ed25519"
+        else rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    )
+    enc: serialization.KeySerializationEncryption = (
+        serialization.BestAvailableEncryption(passphrase.encode())
+        if passphrase
+        else serialization.NoEncryption()
+    )
+    fmt = (
+        serialization.PrivateFormat.OpenSSH
+        if kind == "ed25519"
+        else serialization.PrivateFormat.TraditionalOpenSSL
+    )
+    text = priv.private_bytes(serialization.Encoding.PEM, fmt, enc).decode()
+    public = priv.public_key().public_bytes(
+        serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH
+    )
+    return text, base64.b64decode(public.split()[1])
+
+
+def test_load_key_codes() -> None:
+    plain, _ = ssh_key()
+    locked, _ = ssh_key(PHRASE)
+    pem, _ = ssh_key(kind="rsa")
+    assert load_key(plain, None) and load_key(pem, None)
+    assert load_key(plain.replace("\n", "\r\n"), None)  # pasted from a Windows editor
+    assert load_key(locked, PHRASE)
+    for text in (plain, pem):  # a passphrase for a plain key is a mix-up, not ignored
+        with pytest.raises(TransportError, match="key_not_encrypted"):
+            load_key(text, "not needed")
+    with pytest.raises(TransportError, match="key_passphrase_required"):
+        load_key(locked, None)
+    for text, pw in ((locked, "wrong"), ("not a key", None), (plain[:200], None)):
+        with pytest.raises(TransportError, match="key_invalid"):
+            load_key(text, pw)
+
+
+@pytest.fixture
+def keyed(tmp_path: Path) -> Iterator[tuple[SftpServer, Path, str]]:
+    """An SFTP server that lets in one passphrase-protected key."""
+    text, blob = ssh_key(PHRASE)
+    srv_root = tmp_path / "sftp-root"
+    srv_root.mkdir()
+    srv = SftpServer(srv_root, authorized=blob)
+    yield srv, srv_root, text
+    srv.close()
+
+
+def test_sftp_key_login(keyed: tuple[SftpServer, Path, str], tmp_path: Path) -> None:
+    srv, srv_root, text = keyed
+    src = tmp_path / "a.jpg"
+    src.write_bytes(b"k" * 300)
+    with SftpTransport(sftp_cfg(srv), PHRASE, lambda fp: None, text) as t:
+        t.put(src, "a.jpg")
+    assert (srv_root / "in/box/a.jpg").read_bytes() == b"k" * 300
+    other, _ = ssh_key()
+    with pytest.raises(TransportError, match="auth_failed"):
+        SftpTransport(sftp_cfg(srv), None, lambda fp: None, other)
+    with pytest.raises(TransportError, match="key_invalid"):  # checked before any connect
+        SftpTransport(sftp_cfg(srv, port=1), "wrong", pytest.fail, text)
+
+
+def test_sftp_key_target_is_write_only(
+    app_client: TestClient, keyed: tuple[SftpServer, Path, str]
+) -> None:
+    srv, _, text = keyed
+    body = {"kind": "sftp", "name": "k", "config": sftp_cfg(srv), "private_key": text}
+    r = app_client.post("/api/targets", json=body)
+    assert r.status_code == 422 and r.json()["detail"] == "key_passphrase_required"
+    assert "PRIVATE KEY" not in r.text
+    r = app_client.post("/api/targets", json=body | {"secret": "wrong"})
+    assert r.status_code == 422 and r.json()["detail"] == "key_invalid"
+    r = app_client.post("/api/targets", json=body | {"secret": PHRASE})
+    assert r.status_code == 201, r.text
+    tid = r.json()["id"]
+    assert r.json()["has_key"] is True and r.json()["has_secret"] is True
+    assert "PRIVATE KEY" not in r.text and PHRASE not in r.text
+    listed = app_client.get("/api/targets").text
+    assert "PRIVATE KEY" not in listed and PHRASE not in listed
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        t = s.get(ExportTarget, tid)
+        assert t is not None and t.private_key and b"PRIVATE" not in t.private_key
+    assert app_client.post(f"/api/targets/{tid}/test").json() == {"ok": True, "error": None}
+    # a new passphrase must open the stored key
+    r = app_client.patch(f"/api/targets/{tid}", json={"secret": "nope"})
+    assert r.status_code == 422 and r.json()["detail"] == "key_invalid"
+    # another server needs the key itself again: its passphrase alone is not enough
+    moved = {"config": sftp_cfg(srv, host="nas")}
+    r = app_client.patch(f"/api/targets/{tid}", json=moved | {"secret": PHRASE})
+    assert r.status_code == 422 and r.json()["detail"] == "secret_required"
+    plain, _ = ssh_key()
+    r = app_client.patch(f"/api/targets/{tid}", json={"private_key": plain, "secret": "x"})
+    assert r.status_code == 422 and r.json()["detail"] == "key_not_encrypted"
+    r = app_client.patch(f"/api/targets/{tid}", json={"private_key": plain})
+    assert r.status_code == 200 and r.json()["has_secret"] is False  # the passphrase went with it
+    r = app_client.patch(f"/api/targets/{tid}", json={"config": sftp_cfg(srv, host="nas")})
+    assert r.status_code == 422 and r.json()["detail"] == "secret_required"
+
+
+def test_a_key_is_for_sftp_only(app_client: TestClient) -> None:
+    text, _ = ssh_key()
+    body = {"kind": "ftp", "name": "f", "config": {"host": "a"}, "private_key": text}
+    r = app_client.post("/api/targets", json=body)
+    assert r.status_code == 422 and r.json()["detail"] == "invalid_config"
+
+
+def test_keys_never_reach_the_log(
+    app_client: TestClient,
+    root: Path,
+    data_dir: Path,
+    keyed: tuple[SftpServer, Path, str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    srv, _, text = keyed
+    caplog.set_level(logging.DEBUG)
+    pid = add_photo(app_client, data_dir)
+    body = {"kind": "sftp", "name": "k", "config": sftp_cfg(srv, port=1)}
+    tid = app_client.post(
+        "/api/targets", json=body | {"private_key": text, "secret": PHRASE}
+    ).json()["id"]
+    run(app_client, data_dir, [pid], tid)
+    app_client.post(f"/api/targets/{tid}/test")
+    assert caplog.records and PHRASE not in caplog.text
+    assert "PRIVATE KEY" not in caplog.text and text.splitlines()[1] not in caplog.text
+
+
+# --- targets declared in the environment ---------------------------------------------------
+
+
+def declare(env: dict[str, str], ident: str, kind: str, config: dict[str, object]) -> None:
+    env[f"IMMASCAN_TARGET_{ident}"] = json.dumps(
+        {"kind": kind, "name": ident.lower(), "config": config}
+    )
+
+
+def provisioned(client: TestClient) -> dict[str, dict[str, object]]:
+    return {t["name"]: t for t in client.get("/api/targets").json() if t["provisioned"]}
+
+
+def test_declared_target_is_sealed_and_read_only(app_client: TestClient, tmp_path: Path) -> None:
+    engine, key = app_client.app.state.engine, app_client.app.state.secret_key  # type: ignore[attr-defined]
+    (tmp_path / "pw").write_text("s3cret from file\n")  # leak-scan: allow (test-only fake)
+    env: dict[str, str] = {"IMMASCAN_TARGET_NAS_SECRET_FILE": str(tmp_path / "pw")}
+    declare(env, "NAS", "ftp", {"host": "nas", "username": "u"})
+    provision(engine, key, env)
+    nas = provisioned(app_client)["nas"]
+    assert nas["has_secret"] is True and nas["has_key"] is False
+    assert "s3cret" not in app_client.get("/api/targets").text
+    with Session(engine) as s:
+        row = s.get(ExportTarget, nas["id"])
+        assert row is not None and row.secret is not None and b"s3cret" not in row.secret
+        assert vault.unseal(key, row.secret) == "s3cret from file"  # one trailing newline gone
+    for r in (
+        app_client.patch(f"/api/targets/{nas['id']}", json={"config": {"host": "evil.test"}}),
+        app_client.patch(f"/api/targets/{nas['id']}", json={"name": "x"}),
+        app_client.delete(f"/api/targets/{nas['id']}"),
+    ):
+        assert r.status_code == 409 and r.json()["detail"] == "target_provisioned"
+    # the next start updates the same row; once the variable is gone it is an ordinary target
+    declare(env, "NAS", "ftp", {"host": "nas", "username": "v"})
+    provision(engine, key, env)
+    assert provisioned(app_client)["nas"]["id"] == nas["id"]
+    assert provisioned(app_client)["nas"]["config"]["username"] == "v"
+    provision(engine, key, {})
+    assert provisioned(app_client) == {}
+    assert app_client.patch(f"/api/targets/{nas['id']}", json={"name": "x"}).status_code == 200
+
+
+def test_declared_sftp_key_target_connects_and_keeps_its_pin(
+    app_client: TestClient, keyed: tuple[SftpServer, Path, str], tmp_path: Path
+) -> None:
+    srv, _, text = keyed
+    engine, key = app_client.app.state.engine, app_client.app.state.secret_key  # type: ignore[attr-defined]
+    (tmp_path / "id").write_text(text)
+    (tmp_path / "phrase").write_text(PHRASE)
+    env = {
+        "IMMASCAN_TARGET_BOX_KEY_FILE": str(tmp_path / "id"),
+        "IMMASCAN_TARGET_BOX_SECRET_FILE": str(tmp_path / "phrase"),
+    }
+    declare(env, "BOX", "sftp", sftp_cfg(srv))
+    provision(engine, key, env)
+    box = provisioned(app_client)["box"]
+    assert box["has_key"] is True
+    assert app_client.post(f"/api/targets/{box['id']}/test").json() == {"ok": True, "error": None}
+    provision(engine, key, env)  # a restart keeps the pin of the same server
+    assert provisioned(app_client)["box"]["config"]["host_key"] == fingerprint(srv.key)
+
+
+def test_bad_declarations_are_skipped_by_id_and_code(
+    app_client: TestClient, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine, key = app_client.app.state.engine, app_client.app.state.secret_key  # type: ignore[attr-defined]
+    caplog.set_level(logging.DEBUG)
+    (tmp_path / "pw").write_text("zz-file-s3cret")  # leak-scan: allow (test-only fake)
+    env = {
+        "IMMASCAN_TARGET_JSON": "{not json zz-file-s3cret",
+        "IMMASCAN_TARGET_INLINE": json.dumps(
+            {
+                "kind": "ftp",
+                "name": "i",
+                "config": {"host": "a"},
+                "secret": "zz-inline",  # leak-scan: allow (test-only fake)
+            }
+        ),
+        "IMMASCAN_TARGET_GONE_SECRET_FILE": str(tmp_path / "missing"),
+        "IMMASCAN_TARGET_KEYLESS_KEY_FILE": str(tmp_path / "pw"),
+        "IMMASCAN_TARGET_TYPO_SECRET_FILE": str(tmp_path / "pw"),
+    }
+    declare(env, "GONE", "ftp", {"host": "a"})
+    declare(env, "BAD", "ftp", {"port": 0})
+    declare(env, "KEYLESS", "sftp", {"host": "a", "username": "u"})
+    provision(engine, key, env)
+    assert provisioned(app_client) == {}
+    for ident, code in (
+        ("JSON", "invalid_declaration"),
+        ("INLINE", "invalid_declaration"),
+        ("GONE", "secret_file_unreadable"),
+        ("BAD", "invalid_config"),
+        ("KEYLESS", "key_invalid"),
+    ):
+        assert f"export target {ident} from the environment skipped: {code}" in caplog.text
+    assert "file variable without a target: IMMASCAN_TARGET_TYPO_SECRET_FILE" in caplog.text
+    assert "zz-" not in caplog.text
+
+
+@pytest.fixture
+def env_folder(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "IMMASCAN_TARGET_SHELF",
+        json.dumps({"kind": "folder", "name": "Shelf", "config": {"path": "shelf"}}),
+    )
+
+
+def test_declared_targets_are_synced_at_start(env_folder: None, app_client: TestClient) -> None:
+    [t] = app_client.get("/api/targets").json()
+    assert (t["name"], t["kind"], t["provisioned"]) == ("Shelf", "folder", True)
+
+
+def test_a_password_target_can_move_to_a_key_in_one_edit(
+    app_client: TestClient, keyed: tuple[SftpServer, Path, str]
+) -> None:
+    srv, _, text = keyed
+    body = {
+        "kind": "sftp",
+        "name": "p",
+        "config": sftp_cfg(srv, host="nas"),
+        "secret": "old-pw",  # leak-scan: allow (test-only fake)
+    }
+    tid = app_client.post("/api/targets", json=body).json()["id"]
+    edit = {"config": sftp_cfg(srv), "private_key": text, "secret": PHRASE}
+    r = app_client.patch(f"/api/targets/{tid}", json=edit)
+    assert r.status_code == 200 and r.json()["has_key"] is True
+    assert app_client.post(f"/api/targets/{tid}/test").json() == {"ok": True, "error": None}
+
+
+def test_unsupported_and_pkcs8_keys() -> None:
+    plain, _ = ssh_key()
+    # an OpenSSH key of a type cryptography does not know (like ed25519-sk): key_invalid, no 500
+    lines = plain.strip().splitlines()
+    blob = base64.b64decode("".join(lines[1:-1])).replace(b"ssh-ed25519", b"ssh-xx25519")
+    alien = "\n".join([lines[0], base64.b64encode(blob).decode(), lines[-1]])
+    with pytest.raises(TransportError, match="key_invalid"):
+        load_key(alien, None)
+    for priv in (ed25519.Ed25519PrivateKey.generate(), ec.generate_private_key(ec.SECP256R1())):
+        pkcs8 = priv.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.BestAvailableEncryption(PHRASE.encode()),
+        ).decode()
+        assert load_key(pkcs8, PHRASE)
+
+
+def test_unsupported_key_is_422_not_500(app_client: TestClient) -> None:
+    plain, _ = ssh_key()
+    lines = plain.strip().splitlines()
+    blob = base64.b64decode("".join(lines[1:-1])).replace(b"ssh-ed25519", b"ssh-xx25519")
+    alien = "\n".join([lines[0], base64.b64encode(blob).decode(), lines[-1]])
+    body = {"kind": "sftp", "name": "s", "config": {"host": "nas", "username": "u"}}
+    r = app_client.post("/api/targets", json=body | {"private_key": alien})
+    assert r.status_code == 422 and r.json()["detail"] == "key_invalid"
+
+
+def test_one_failing_declaration_never_stops_the_start(
+    app_client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from immascan_api import exports
+
+    engine, key = app_client.app.state.engine, app_client.app.state.secret_key  # type: ignore[attr-defined]
+    real = exports._declared
+
+    def boom(ident: str, env: object) -> object:
+        if ident == "A":
+            raise RuntimeError("zz-secret-in-message")
+        return real(ident, env)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(exports, "_declared", boom)
+    env: dict[str, str] = {}
+    declare(env, "A", "ftp", {"host": "nas"})
+    declare(env, "B", "ftp", {"host": "nas"})
+    provision(engine, key, env)
+    assert set(provisioned(app_client)) == {"b"}
+    assert "export target A from the environment skipped: RuntimeError" in caplog.text
+    assert "zz-secret" not in caplog.text
+
+
+def test_a_declared_host_key_repins(
+    app_client: TestClient, keyed: tuple[SftpServer, Path, str], tmp_path: Path
+) -> None:
+    srv, _, text = keyed
+    engine, key = app_client.app.state.engine, app_client.app.state.secret_key  # type: ignore[attr-defined]
+    (tmp_path / "id").write_text(text)
+    (tmp_path / "phrase").write_text(PHRASE)
+    env = {
+        "IMMASCAN_TARGET_BOX_KEY_FILE": str(tmp_path / "id"),
+        "IMMASCAN_TARGET_BOX_SECRET_FILE": str(tmp_path / "phrase"),
+    }
+    declare(env, "BOX", "sftp", sftp_cfg(srv, host_key="SHA256:old-server"))
+    provision(engine, key, env)
+    tid = provisioned(app_client)["box"]["id"]
+    assert app_client.post(f"/api/targets/{tid}/test").json()["error"] == "host_key_mismatch"
+    declare(env, "BOX", "sftp", sftp_cfg(srv, host_key=fingerprint(srv.key)))  # the new key
+    provision(engine, key, env)
+    assert app_client.post(f"/api/targets/{tid}/test").json() == {"ok": True, "error": None}

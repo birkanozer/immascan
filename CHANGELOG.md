@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.17.0] - 2026-12-17
+
+### Added
+
+- Export targets can be edited (Export page, **Edit**): name and settings; a stored password or key stays unless a new one is typed. Pointing a target at another server, user or share still needs the password (or key) again.
+- SFTP key login: a target can hold an RSA, ECDSA or Ed25519 private key (OpenSSH, PEM or PKCS#8 form; DSA and security-key types are refused with `key_invalid`), stored encrypted and never returned (`private_key` on `POST`/`PATCH /api/targets`, `has_key` in the list; migration 0012). With a key, the password field is the key's passphrase. A key that cannot be read is refused when saved (422 `key_invalid`, `key_passphrase_required`, `key_not_encrypted`). Changing the endpoint of a key target needs the key itself again, not just its passphrase.
+- Targets declared in the compose file: `IMMASCAN_TARGET_<ID>` (JSON kind, name, config) with `IMMASCAN_TARGET_<ID>_SECRET_FILE` and `_KEY_FILE` (Docker secrets). Read at start and stored encrypted like typed secrets; they cannot be changed or deleted through the API (409 `target_provisioned`), so the secret only goes to the server the file names. A wrong declaration, or one that fails in any other way, is skipped and logged by ID and code (or error type) and never stops the start. A `host_key` in the declaration re-pins a server whose key changed. `provisioned` in the target list.
+- Lossless export: the Export options offer TIFF (`format: "tiff"`), made from the master with the photo's edits applied (8-bit sRGB, never from the JPEG render) and tagged like the JPEG.
+- The master sent with an export now carries metadata: date, place, description, keywords, names and its rotation as EXIF orientation (no face regions: the master is not turned). The stored master is untouched.
+- A hint when the export folder is not mounted: Folder targets fail with `export_root_missing` instead of "not writable", and the Export page says so (`GET /api/targets/folder-root`).
+
 ## [v1.16.0] - 2026-12-17
 
 ### Added

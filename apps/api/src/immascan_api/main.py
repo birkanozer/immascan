@@ -83,6 +83,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.secret_key = auth.load_secret_key(settings.data / "secret.key")
     app.state.engine = engine = make_engine(settings.data / "immascan.db")
     migrate(engine)
+    exports.provision(engine, app.state.secret_key)  # IMMASCAN_TARGET_<ID> declarations
     # skips running renders; the dispatcher re-queues this role's crash leftovers when it starts
     restore.queue_missing_renders(engine)
     # dispatch=worker: a worker container runs the rest (`python -m immascan_api.worker`)

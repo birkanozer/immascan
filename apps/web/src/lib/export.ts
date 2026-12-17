@@ -44,6 +44,24 @@ export type Values = Record<string, string | boolean>;
 export const initialValues = (kind: Kind): Values =>
   Object.fromEntries(fields[kind].map((f) => [f.name, f.type === 'bool' ? Boolean(f.default) : f.default === undefined ? '' : String(f.default)]));
 
+/** Form values of a saved target. Only the form's own fields: a pinned SFTP host key is never
+ * sent back, so an edit that keeps host and port keeps the pin. */
+export const valuesFromConfig = (kind: Kind, config: Record<string, unknown>): Values =>
+  Object.fromEntries(
+    Object.entries(initialValues(kind)).map(([k, d]) => {
+      const v = config[k];
+      return [k, v === undefined || v === null ? d : typeof d === 'boolean' ? Boolean(v) : String(v)];
+    }),
+  );
+
+/** Save body: secrets left blank are not sent, so the stored ones stay. */
+export const targetBody = (name: string, config: object, secret: string, privateKey: string) => ({
+  name: name.trim(),
+  config,
+  ...(secret ? {secret} : {}),
+  ...(privateKey.trim() ? {private_key: privateKey} : {}),
+});
+
 /** Form values to the API's config object; null when a required field is empty. */
 export function buildConfig(kind: Kind, values: Values): Record<string, string | number | boolean> | null {
   const config: Record<string, string | number | boolean> = {};

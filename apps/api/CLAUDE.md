@@ -11,7 +11,7 @@ FastAPI service (package `immascan_api`, Python 3.14, uv workspace member). SQLA
 
 ## Conventions
 
-- Config comes from `config.Settings.from_env()` (`IMMASCAN_*`); add new settings there.
+- Config comes from `config.Settings.from_env()` (`IMMASCAN_*`); add new settings there. The exception: `IMMASCAN_TARGET_<ID>` export-target declarations (and their `_SECRET_FILE` / `_KEY_FILE`) are read by `exports.provision` at start.
 - Routes live in a router module per area (`auth.py`, `jobs.py`) and are included in `main.create_app`. State-changing routes get CSRF from the app-wide `auth.csrf` dependency; protected routers add `auth.require_session`.
 - Errors: raise `starlette.exceptions.HTTPException(status, "snake_case_code")`; handlers in `main.py` turn it into problem+json. Never put sentences or submitted input in a response.
 - Job handlers are top-level functions registered in `jobs.HANDLERS` (they run in worker processes).

@@ -1,4 +1,4 @@
-import {existsSync, mkdtempSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync} from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {defineConfig} from '@playwright/test';
@@ -6,6 +6,7 @@ import {defineConfig} from '@playwright/test';
 // Outside the gate: `bun run build && bun run e2e` (needs uv, the Python deps and Chrome; see apps/web/CLAUDE.md).
 // One throw-away data dir per run, shared with the workers through the environment.
 const work = (process.env.E2E_DIR ??= mkdtempSync(join(tmpdir(), 'immascan-e2e-')));
+mkdirSync(join(work, 'export'), {recursive: true}); // the mounted /export: the app no longer creates its root
 const port = 8479;
 // the exiftool copy scripts/dev_exiftool.sh extracts, for hosts without one (the API and the read-back use it)
 const exiftool = join(homedir(), '.cache', 'immascan', 'exiftool');

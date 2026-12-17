@@ -1,6 +1,7 @@
 """End to end: split a synthetic page, edit a photo's metadata, export to a folder, read the
 file back with exiftool."""
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 import pyvips
 from fastapi.testclient import TestClient
+from immascan_api import restore
 from immascan_api.models import Photo
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
@@ -68,3 +70,41 @@ def test_split_edit_export_writes_the_tags_into_an_upright_file(
     assert tags.get("IFD0:Orientation", 1) == 1  # the rotation is baked into the pixels
     img = pyvips.Image.new_from_file(str(out))
     assert (img.width, img.height) == (round(rect["h"]), round(rect["w"]))  # turned upright
+
+
+@pytest.mark.skipif(shutil.which("exiftool") is None, reason="exiftool not installed here")
+def test_lossless_export_and_a_tagged_master(
+    app_client: TestClient, data_dir: Path, root: Path
+) -> None:
+    scan_id = add_scan(app_client, data_dir, THREE)
+    assert run_job(app_client, "scan_split", scan_id=scan_id)["status"] == "done"
+    pid = photos(app_client, scan_id)[0].id
+    date = {"kind": "exact", "from": "1975-06-12", "to": "1975-06-12"}
+    assert app_client.patch(f"/api/photos/{pid}", json={"rotation": 90, "date": date}).is_success
+    engine: Engine = app_client.app.state.engine  # type: ignore[attr-defined]
+    with Session(engine) as s, s.begin():
+        photo = s.get_one(Photo, pid)
+        photo.status = "ready"
+        master = data_dir / photo.master_path
+    before = hashlib.sha256(master.read_bytes()).hexdigest()
+
+    run(app_client, data_dir, [pid], folder_target(app_client), format="tiff", include_master=True)
+    [out] = (root / "inbox").glob("*_001.tif")
+    [copy] = (root / "inbox").glob("*-master.tif")
+    with Session(engine) as s:
+        photo = s.get_one(Photo, pid)
+        assert photo.status == "exported"
+        want = restore.process(data_dir, photo).numpy()  # from the master, not the JPEG render
+    assert (pyvips.Image.new_from_file(str(out)).numpy() == want).all()
+    assert tags(out)["ExifIFD:DateTimeOriginal"] == "1975:06:12 12:00:00"
+    got = tags(copy)
+    assert got["ExifIFD:DateTimeOriginal"] == "1975:06:12 12:00:00"
+    assert got["IFD0:Orientation"] == 6  # the master is not turned: viewers turn it
+    assert hashlib.sha256(master.read_bytes()).hexdigest() == before  # the stored one untouched
+
+
+def tags(path: Path) -> dict[str, object]:
+    out = subprocess.run(
+        ["exiftool", "-j", "-n", "-G1", str(path)], capture_output=True, text=True, check=True
+    )
+    return json.loads(out.stdout)[0]  # type: ignore[no-any-return]

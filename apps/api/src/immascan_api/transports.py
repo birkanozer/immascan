@@ -6,6 +6,7 @@ import contextlib
 import ftplib
 import hashlib
 import hmac
+import io
 import os
 import posixpath
 import shutil
@@ -20,6 +21,8 @@ import httpx2 as httpx
 import paramiko
 import smbclient
 import smbprotocol.exceptions
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 
 from immascan_api import outbound
 from immascan_api.jobs import JobError
@@ -86,6 +89,8 @@ class FolderTransport(Transport):
     # shortcut: a symlink swapped in after this check is not caught, upgrade to openat/O_NOFOLLOW
     # if the export root is ever writable by anyone but the user.
     def __init__(self, root: Path, sub: str) -> None:
+        if not root.is_dir():  # the image has no /export: the compose file did not mount it
+            raise TransportError("export_root_missing")
         self.dir = safe_dir(root, sub)
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
@@ -122,17 +127,59 @@ def fingerprint(key: paramiko.PKey) -> str:
     return "SHA256:" + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
 
 
+def load_key(text: str, passphrase: str | None) -> paramiko.PKey:
+    """An OpenSSH, PEM or PKCS#8 private key (RSA, ECDSA, Ed25519) from pasted text, in memory
+    only; other types (DSA, security keys such as ed25519-sk) are `key_invalid`.
+    Raises `key_passphrase_required` (encrypted, none given), `key_not_encrypted` (a passphrase
+    for a plain key: it would be stored for nothing and hide a mix-up) or `key_invalid`."""
+    text = text.replace("\r\n", "\n").strip() + "\n"
+    data, pw = text.encode(), passphrase.encode() if passphrase else None
+    loaded: object
+    try:
+        try:
+            loaded = serialization.load_ssh_private_key(data, pw)
+        except ValueError:
+            loaded = serialization.load_pem_private_key(data, pw)
+    except TypeError:  # encrypted without a passphrase, or a passphrase for a plain key
+        raise TransportError(
+            "key_passphrase_required" if pw is None else "key_not_encrypted"
+        ) from None
+    except Exception:  # garbage, wrong passphrase, UnsupportedAlgorithm (ed25519-sk, ...)
+        raise TransportError("key_invalid") from None
+    cls: type[paramiko.PKey]
+    if isinstance(loaded, rsa.RSAPrivateKey):
+        cls = paramiko.RSAKey
+    elif isinstance(loaded, ed25519.Ed25519PrivateKey):
+        cls = paramiko.Ed25519Key
+    elif isinstance(loaded, ec.EllipticCurvePrivateKey):
+        cls = paramiko.ECDSAKey
+    else:
+        raise TransportError("key_invalid")
+    try:  # paramiko reads OpenSSH form only: hand it the decrypted key in that form (PKCS#8)
+        plain = loaded.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.OpenSSH,
+            serialization.NoEncryption(),
+        )
+        return cls.from_private_key(io.StringIO(plain.decode()))
+    except Exception:
+        raise TransportError("key_invalid") from None
+
+
 class SftpTransport(Transport):
     """Host key: trust on first use. `pinned` is the stored fingerprint; when None the one seen is
-    handed to `pin` (which persists it); a different one later is an error, before any login."""
+    handed to `pin` (which persists it); a different one later is an error, before any login.
+    With a `key`, `password` is its passphrase and the login is by key."""
 
     def __init__(
         self,
         cfg: dict[str, Any],
         password: str | None,
         pin: Callable[[str], None],
+        key: str | None = None,
     ) -> None:
         self.t: paramiko.Transport | None = None
+        pkey = load_key(key, password) if key else None  # before any network
         try:
             sock = first(
                 cfg["host"], lambda addr: socket.create_connection((addr, cfg["port"]), TIMEOUT)
@@ -152,7 +199,10 @@ class SftpTransport(Transport):
             elif not hmac.compare_digest(pinned, seen):
                 raise TransportError("host_key_mismatch")
             try:
-                self.t.auth_password(cfg["username"], password or "")
+                if pkey is not None:
+                    self.t.auth_publickey(cfg["username"], pkey)
+                else:
+                    self.t.auth_password(cfg["username"], password or "")
             except paramiko.SSHException:
                 raise TransportError("auth_failed") from None
             if (sftp := paramiko.SFTPClient.from_transport(self.t)) is None:

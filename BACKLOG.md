@@ -23,10 +23,6 @@
 - [ ] each local-contrast preview decodes the whole master on the server (restore.py colour_preview): fetch strength 100 once and blend strength in the browser (m23 final review)
 - [ ] store colour parameters / LUT for speed on a Pi; re-tile masters cut before v0.8.0
 
-### m26-export — export completeness · status: planned
-- [ ] pre-provisioned target secrets via `*_FILE`; SFTP key authentication; target edit form; hint when the Folder target's `/export` is missing
-- [ ] lossless export of the restored photo (TIFF with EXIF/XMP) and metadata on lossless master exports
-
 ### m27-ops-polish — jobs, lists, theme, e2e, proxy · status: planned
 - [ ] Jobs screen paging and filter; Review beyond the first 200 photos; progress reporting from the remaining job handlers
 - [ ] Settings help as tooltips only (user 2026-12-17): an (i) next to each setting shows its explanation on hover/tap/focus, the hint lines go (replaces the m17 hint-line ruling); manual dark mode switch; e2e in Turkish and a failed-export path; reverse-proxy example with TLS

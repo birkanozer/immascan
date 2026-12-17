@@ -32,6 +32,7 @@ export function ExportSend() {
   const candidates = useQuery({queryKey: ['candidates'], queryFn: () => api<Candidate[]>('/exports/candidates')});
   const [picked, setPicked] = useState<Set<string> | null>(null); // null: the ready ones
   const [targetId, setTargetId] = useState('');
+  const [format, setFormat] = useState<'jpeg' | 'tiff'>('jpeg');
   const [quality, setQuality] = useState('');
   const [includeMaster, setIncludeMaster] = useState(false);
   const [stripFaces, setStripFaces] = useState(false);
@@ -49,7 +50,12 @@ export function ExportSend() {
       api<Started>('/exports', 'POST', {
         photo_ids: [...selected],
         target_id: target,
-        options: {jpeg_quality: quality ? Number(quality) : null, include_master: includeMaster, strip_faces: stripFaces},
+        options: {
+          format,
+          jpeg_quality: format === 'jpeg' && quality ? Number(quality) : null,
+          include_master: includeMaster,
+          strip_faces: stripFaces,
+        },
       }),
     onSuccess: (r) => {
       sessionStorage.setItem(JOB_KEY, r.job_id);
@@ -116,9 +122,21 @@ export function ExportSend() {
         </select>
       </label>
       <label>
-        {t('export.quality')}
-        <input type="number" min={1} max={100} value={quality} placeholder="90" onChange={(e) => setQuality(e.target.value)} />
+        {t('export.format')}
+        <select value={format} onChange={(e) => setFormat(e.target.value as 'jpeg' | 'tiff')}>
+          {(['jpeg', 'tiff'] as const).map((f) => (
+            <option key={f} value={f}>
+              {t(`export.formats.${f}`)}
+            </option>
+          ))}
+        </select>
       </label>
+      {format === 'jpeg' && (
+        <label>
+          {t('export.quality')}
+          <input type="number" min={1} max={100} value={quality} placeholder="90" onChange={(e) => setQuality(e.target.value)} />
+        </label>
+      )}
       <label>
         <span>
           <input type="checkbox" checked={includeMaster} onChange={(e) => setIncludeMaster(e.target.checked)} />{' '}

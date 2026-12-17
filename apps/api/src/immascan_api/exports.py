@@ -1,11 +1,14 @@
 """Export targets, export jobs and the worker that sends photos to them."""
 
+import contextlib
+import json
 import logging
+import os
 import re
 import shutil
 import string
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -15,7 +18,7 @@ import pyvips
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
@@ -135,6 +138,7 @@ def open_transport(target: ExportTarget, secret_key: bytes, db: Session) -> Tran
     cfg = target.config
     try:
         password = vault.unseal(secret_key, target.secret) if target.secret else None
+        key = vault.unseal(secret_key, target.private_key) if target.private_key else None
     except InvalidToken:  # secret.key was replaced or lost: the password must be entered again
         raise TransportError("secret_unreadable") from None
     match target.kind:
@@ -152,7 +156,7 @@ def open_transport(target: ExportTarget, secret_key: bytes, db: Session) -> Tran
                 target.config = cfg | {"host_key": fp}  # new dict: JSON columns are not mutable
                 db.commit()
 
-            return SftpTransport(cfg, password, pin)
+            return SftpTransport(cfg, password, pin, key)
     raise TransportError("unsupported_kind")
 
 
@@ -218,17 +222,26 @@ def export_file(
     db_quality: int,
     tmp: Path,
     faces: Sequence[metadata.Face] = (),
+    fmt: str = "jpeg",
 ) -> Path:
-    """The JPEG to upload, with the photo's date, place, description and keywords written in.
-    A render.jpg is copied unless a quality is asked for; otherwise `imaging.render` (master +
-    rotation) is encoded. `faces` are the named faces (normalised boxes on this oriented image)."""
-    plain = tmp / "plain.jpg"
-    if photo.render_path and quality is None:  # a render is already a rotated JPEG
+    """The file to upload, with the photo's date, place, description and keywords written in.
+    JPEG: a render.jpg is copied unless a quality is asked for; otherwise `imaging.render`
+    (master + rotation) is encoded. TIFF (lossless): always built from the master and the
+    settings (`restore.process`, 8-bit sRGB), never from the stored JPEG render. `faces` are the
+    named faces (normalised boxes on this oriented image)."""
+    ext = ".tif" if fmt == "tiff" else ".jpg"
+    plain = tmp / f"plain{ext}"
+    if fmt == "tiff":
+        restore.process(data, photo).tiffsave(
+            str(plain), compression="deflate", predictor="horizontal"
+        )
+    elif photo.render_path and quality is None:  # a render is already a rotated JPEG
         shutil.copyfile(data / photo.render_path, plain)
     else:  # carries the rotation; a master is never rotated itself
         imaging.render(data, photo).write_to_file(str(plain), Q=quality or db_quality)
-    out = tmp / "export.jpg"
+    out = tmp / f"export{ext}"
     metadata.write(plain, out, photo, faces, version=Settings.from_env().version)
+    plain.unlink()  # /tmp is RAM in the compose example: one full-size copy at a time
     return out
 
 
@@ -237,6 +250,86 @@ def unique(t: Transport, base: str, ext: str, photo_id: str) -> str:
     The second form is this photo's own name: sending again overwrites it."""
     name = f"{base}{ext}"
     return name if not t.exists(name) else f"{base}-{photo_id[-6:]}{ext}"
+
+
+# --- targets declared in the environment ----------------------------------------------------
+
+TARGET_ENV = "IMMASCAN_TARGET_"
+
+
+def _declared(ident: str, env: Mapping[str, str]) -> TargetIn:
+    """IMMASCAN_TARGET_<ident> (JSON: kind, name, config) with the contents of its
+    _SECRET_FILE and _KEY_FILE, validated like a target sent to the API. Raises a code."""
+    try:
+        decl = json.loads(env[TARGET_ENV + ident])
+    except ValueError:
+        raise HTTPException(422, "invalid_declaration") from None
+    if not isinstance(decl, dict) or decl.keys() - {"kind", "name", "config"}:
+        raise HTTPException(422, "invalid_declaration")  # secrets come only from files
+    files = {}
+    for part, field in (("SECRET", "secret"), ("KEY", "private_key")):
+        if path := env.get(f"{TARGET_ENV}{ident}_{part}_FILE"):
+            try:
+                text = Path(path).read_text(encoding="utf-8")
+            except OSError, UnicodeDecodeError:
+                raise HTTPException(422, f"{field}_file_unreadable") from None
+            # a secret file ends with the newline an editor or `echo` adds; a key keeps it
+            files[field] = text.removesuffix("\n").removesuffix("\r") if part == "SECRET" else text
+    try:
+        body = TargetIn.model_validate(decl | files)
+    except ValidationError:
+        raise HTTPException(422, "invalid_config") from None
+    body.config = check_config(body.kind, body.config)
+    if body.private_key:
+        check_key(body.kind, body.private_key, body.secret)
+    return body
+
+
+def provision(engine: Engine, secret_key: bytes, env: Mapping[str, str] = os.environ) -> None:
+    """Sync the targets declared by IMMASCAN_TARGET_<ID> into the DB at start; their secrets are
+    sealed like typed ones (so a worker needs no files). A bad declaration is skipped and logged
+    with its ID and a code, never a value; its stored row stays. A row whose variable is gone
+    becomes an ordinary target: nothing is deleted.
+    shortcut: `check_config` resolves each declared host here, which delays the start while DNS
+    is slow; move the check to first use if that ever shows."""
+    ids = {k.removeprefix(TARGET_ENV) for k in env if k.startswith(TARGET_ENV)} - {""}
+    files = {i for i in ids if i.endswith(("_SECRET_FILE", "_KEY_FILE"))}
+    ids -= files
+    for f in files:  # a typo in the ID would otherwise look like a wrong password
+        if f.rsplit("_", 2)[0] not in ids:
+            log.warning("export target file variable without a target: %s", TARGET_ENV + f)
+    with Session(engine) as db:
+        gone = select(ExportTarget).where(
+            ExportTarget.provisioned.is_not(None), ExportTarget.provisioned.not_in(ids)
+        )
+        for old in db.scalars(gone):
+            old.provisioned = None
+        for ident in sorted(ids):
+            try:
+                with db.begin_nested():  # a failed one leaves no half-written row
+                    _provision_one(db, secret_key, ident, env)
+            except HTTPException as e:
+                log.warning("export target %s from the environment skipped: %s", ident, e.detail)
+            except Exception as e:  # never stops the start; the message may hold secret material
+                log.warning(
+                    "export target %s from the environment skipped: %s", ident, type(e).__name__
+                )
+        db.commit()
+
+
+def _provision_one(db: Session, secret_key: bytes, ident: str, env: Mapping[str, str]) -> None:
+    body = _declared(ident, env)
+    mine = select(ExportTarget).where(ExportTarget.provisioned == ident)
+    row = db.scalar(mine) or ExportTarget(provisioned=ident)
+    db.add(row)
+    cfg = body.config
+    same = (row.kind, row.config.get("host"), row.config.get("port")) if row.config else ()
+    if cfg.get("host_key") is None and same == ("sftp", cfg.get("host"), cfg.get("port")):
+        cfg["host_key"] = row.config.get("host_key")  # the pin of the same server stays
+    row.kind, row.name, row.config = body.kind, body.name, cfg
+    row.secret = vault.seal(secret_key, body.secret) if body.secret else None
+    row.private_key = vault.seal(secret_key, body.private_key) if body.private_key else None
+    log.info("export target %s from the environment: %s", ident, body.kind)
 
 
 # --- worker --------------------------------------------------------------------------------
@@ -319,30 +412,43 @@ def _send_one(
     if photo is None:
         raise TransportError("photo_gone")
     base = filename(template, photo)
+    tiff = options.get("format") == "tiff"
+    # shortcut: temp files live in /tmp (tmpfs in the compose example, so RAM); a lossless send
+    # holds at most two full-size TIFFs there at once. Move it under /data if a Pi runs short.
     with tempfile.TemporaryDirectory(prefix="immascan-export-") as tmp:
         faces = [] if options.get("strip_faces") else named_faces(db, photo.id)
-        jpg = export_file(data, photo, options.get("jpeg_quality"), db_quality, Path(tmp), faces)
+        fmt = "tiff" if tiff else "jpeg"
+        out = export_file(
+            data, photo, options.get("jpeg_quality"), db_quality, Path(tmp), faces, fmt
+        )
         if not (photo.phash and photo.dhash) or photo.embedding_model != embeddings.MODEL_ID:
             # render pending or failed (or made without the model): hash what is sent
-            small = pyvips.Image.thumbnail(str(jpg), restore.HASH_SIDE).colourspace("srgb")
+            small = pyvips.Image.thumbnail(str(out), restore.HASH_SIDE).colourspace("srgb")
             rgb = np.ascontiguousarray(small.numpy()[..., :3])
             if not (photo.phash and photo.dhash):
                 photo.phash, photo.dhash = restore.hashes(rgb)
             if (turns := embeddings.embed(rgb)) is not None:
                 photo.embedding, photo.embedding_model = turns[0].tobytes(), embeddings.MODEL_ID
-        # a retry reuses the name its failed attempt chose, so a JPEG that did land is overwritten
-        name = e.remote_ref or unique(t, base, ".jpg", photo.id)
+        # a retry reuses the name its failed attempt chose, so a file that did land is overwritten
+        name = e.remote_ref or unique(t, base, ".tif" if tiff else ".jpg", photo.id)
         e.remote_ref = name
         db.commit()
-        ref = t.put(jpg, name, created=created_at(photo), ident=photo.id)
-    if options.get("include_master"):
-        master = data / photo.master_path
-        t.put(
-            master,
-            f"{Path(name).stem}-master{master.suffix}",
-            created=created_at(photo),
-            ident=f"{photo.id}-master",
+        # Immich drops a second asset with the same ident as a duplicate: the TIFF needs its own
+        ref = t.put(
+            out, name, created=created_at(photo), ident=f"{photo.id}-tiff" if tiff else photo.id
         )
+        out.unlink()
+        if options.get("include_master"):  # a tagged copy; the stored master stays untouched
+            master = data / photo.master_path
+            tagged = Path(tmp) / f"master{master.suffix}"
+            version = Settings.from_env().version
+            metadata.write(master, tagged, photo, faces, version=version, master=True)
+            t.put(
+                tagged,
+                f"{Path(name).stem}-master{master.suffix}",
+                created=created_at(photo),
+                ident=f"{photo.id}-master",
+            )
     # the target has confirmed everything above
     e.status, e.remote_ref, e.error, e.finished_at = "done", ref, None, now()
     photo.status, photo.exported_at = "exported", now()
@@ -377,19 +483,25 @@ jobs.HANDLERS["export"] = (
 router = APIRouter(prefix="/api", tags=["export"], dependencies=[Depends(auth.require_session)])
 
 
+SECRET = Field(default=None, repr=False, max_length=4096)  # password / API key / passphrase
+KEY = Field(default=None, repr=False, max_length=16384)  # SFTP private key (OpenSSH or PEM)
+
+
 class TargetIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal["folder", "smb", "ftp", "sftp", "immich"]
     name: str = Field(min_length=1, max_length=100)
     config: dict[str, Any]
-    secret: str | None = Field(default=None, repr=False)  # password / API key, write-only
+    secret: str | None = SECRET  # write-only, like private_key
+    private_key: str | None = KEY
 
 
 class TargetPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str | None = Field(default=None, min_length=1, max_length=100)
     config: dict[str, Any] | None = None
-    secret: str | None = Field(default=None, repr=False)
+    secret: str | None = SECRET
+    private_key: str | None = KEY
 
 
 class TargetOut(BaseModel):
@@ -398,16 +510,38 @@ class TargetOut(BaseModel):
     name: str
     config: dict[str, Any]
     has_secret: bool  # the secret itself is never returned
+    has_key: bool  # nor the key
+    provisioned: bool  # declared by IMMASCAN_TARGET_<ID>: read-only here
 
 
 def out(t: ExportTarget) -> TargetOut:
-    return TargetOut(id=t.id, kind=t.kind, name=t.name, config=t.config, has_secret=bool(t.secret))
+    return TargetOut(
+        id=t.id,
+        kind=t.kind,
+        name=t.name,
+        config=t.config,
+        has_secret=bool(t.secret),
+        has_key=bool(t.private_key),
+        provisioned=t.provisioned is not None,
+    )
 
 
-def get_target(db: Session, target_id: str) -> ExportTarget:
+def get_target(db: Session, target_id: str, *, change: bool = False) -> ExportTarget:
     if (t := db.get(ExportTarget, target_id)) is None:
         raise HTTPException(404, "target_not_found")
+    if change and t.provisioned is not None:  # its secret stays bound to the declared endpoint
+        raise HTTPException(409, "target_provisioned")
     return t
+
+
+def check_key(kind: str, key: str, passphrase: str | None) -> None:
+    """A private key is for SFTP only and must open with the passphrase sent alongside."""
+    if kind != "sftp":
+        raise HTTPException(422, "invalid_config")
+    try:
+        transports.load_key(key, passphrase)
+    except TransportError as e:
+        raise HTTPException(422, str(e)) from None
 
 
 @router.get("/targets")
@@ -418,6 +552,9 @@ def list_targets(db: Db) -> list[TargetOut]:
 @router.post("/targets", status_code=201)
 def create_target(body: TargetIn, db: Db, request: Request) -> TargetOut:
     t = ExportTarget(kind=body.kind, name=body.name, config=check_config(body.kind, body.config))
+    if body.private_key:
+        check_key(body.kind, body.private_key, body.secret)
+        t.private_key = vault.seal(request.app.state.secret_key, body.private_key)
     if body.secret:
         t.secret = vault.seal(request.app.state.secret_key, body.secret)
     db.add(t)
@@ -427,7 +564,8 @@ def create_target(body: TargetIn, db: Db, request: Request) -> TargetOut:
 
 @router.patch("/targets/{target_id}")
 def patch_target(target_id: str, body: TargetPatch, db: Db, request: Request) -> TargetOut:
-    t = get_target(db, target_id)
+    t = get_target(db, target_id, change=True)
+    key = request.app.state.secret_key
     if body.name:
         t.name = body.name
     if body.config is not None:
@@ -438,25 +576,46 @@ def patch_target(target_id: str, body: TargetPatch, db: Db, request: Request) ->
             cfg["host_key"] = None if moved else t.config.get("host_key")
         # the stored secret must not be sendable to a server the caller picks: whatever decides
         # where or as whom it is presented needs the secret to be supplied again
+        # (for a stored key that is the key itself: a passphrase alone proves nothing)
         keys = (*ENDPOINT, "path") if t.kind == "smb" else ENDPOINT
-        if t.secret and not body.secret and any(t.config.get(k) != cfg.get(k) for k in keys):
+        # a new key on a password target also passes: the stored password is dropped with it
+        sent = body.private_key if t.private_key else body.secret or body.private_key
+        stored = t.private_key or t.secret
+        if stored and not sent and any(t.config.get(k) != cfg.get(k) for k in keys):
             raise HTTPException(422, "secret_required")
         t.config = cfg
+    if body.private_key:  # a new key replaces the password: `secret` becomes its passphrase
+        check_key(t.kind, body.private_key, body.secret)
+        t.private_key, t.secret = vault.seal(key, body.private_key), None
+    elif body.secret and t.private_key:  # a new passphrase must open the stored key
+        with contextlib.suppress(InvalidToken):  # unreadable: the next connect says so
+            check_key(t.kind, vault.unseal(key, t.private_key), body.secret)
     if body.secret:
-        t.secret = vault.seal(request.app.state.secret_key, body.secret)
+        t.secret = vault.seal(key, body.secret)
     db.commit()
     return out(t)
 
 
 @router.delete("/targets/{target_id}", status_code=204)
 def delete_target(target_id: str, db: Db) -> None:
-    db.delete(get_target(db, target_id))
+    db.delete(get_target(db, target_id, change=True))
     db.commit()
 
 
 class TargetTest(BaseModel):
     ok: bool
     error: str | None = None
+
+
+@router.get("/targets/folder-root")
+def folder_root() -> TargetTest:
+    """Whether Folder targets can write: the export root is mounted and writable."""
+    root = Settings.from_env().export_root
+    if not root.is_dir():
+        return TargetTest(ok=False, error="export_root_missing")
+    if not os.access(root, os.W_OK | os.X_OK):
+        return TargetTest(ok=False, error="folder_not_writable")
+    return TargetTest(ok=True)
 
 
 @router.post("/targets/{target_id}/test")
@@ -473,6 +632,7 @@ def test_target(target_id: str, db: Db, request: Request) -> TargetTest:
 class Options(BaseModel):
     model_config = ConfigDict(extra="forbid")
     jpeg_quality: int | None = Field(default=None, ge=1, le=100)
+    format: Literal["jpeg", "tiff"] = "jpeg"  # tiff: lossless, made from the master
     include_master: bool = False
     strip_faces: bool = False  # no face regions, person names or People keywords in the file
 

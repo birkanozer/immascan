@@ -317,3 +317,12 @@ def test_fuzzy_date_keyword_and_imma_scan_reach_the_tag_list_with_people(
     got = read_back(dst)
     assert got["XMP-digiKam:TagsList"] == ["ImmaScan", "winter 1975", "People/Ayşe"]
     assert got["XMP-lr:HierarchicalSubject"] == ["ImmaScan", "winter 1975", "People|Ayşe"]
+
+
+def test_the_master_gets_names_and_orientation_but_no_regions() -> None:
+    faces = [Face("Ayşe", (0.1, 0.1, 0.2, 0.2))]
+    tags = build_tags(photo(rotation=270), faces, master=True)  # no size needed
+    assert tags["XMP-iptcExt:PersonInImage"] == ["Ayşe"]
+    assert "XMP-mwg-rs:RegionInfo" not in tags
+    assert tags["IFD0:Orientation"] == "Rotate 270 CW"
+    assert "IFD0:Orientation" not in build_tags(photo(), faces, size=(10, 10))
