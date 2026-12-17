@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.21.0] - 2026-12-17
+
+### Changed
+
+- Restore: **Strong colour cast** now balances the red, green and blue midtones over the whole picture, so it undoes a dye that faded more than the others (the orange or red cast of an old colour print), which Faded colour leaves: on synthetic dye-faded prints ΔE 4.6–5.2 against Faded colour's 7.3–10.9. It also takes a scene's own overall tint, so on a cast that Faded colour already removes it is a little further from the original (ΔE 1.3–2.3 against 0.6–1.4).
+- Restore: **Dark or underexposed** lifts the midtones less (to a median lightness of 0.40, was 0.45): on a print that is only underexposed it now matches Faded colour instead of overshooting, and on a print printed too dark (midtones sunk, whites kept) it brings back what Faded colour cannot (ΔE 3.1–3.4 against 11.2–20.7).
+- Review: a preset that looks the same as an earlier one on the photo says so under its name ("Same as Faded colour on this photo").
+- Restore: a kept tone (Sepia, or "Keep the print's tone") no longer clips a colour channel at the darkest and lightest tones; the tone thins there just enough to stay in range, and the in-browser preview now matches the render there too (it missed by up to 34 levels on a few pixels).
+- Automatic restoration: a yellowed colour print with little colour of its own is no longer taken for a sepia print (its colours leave the tone's hue line, a toned print's do not); it gets Strong colour cast.
+- Review: the local-contrast preview no longer decodes the whole master for every change (about 1.2 s → 0.4 s for a 12-megapixel photo on x86), and the colour fit of a look is kept, so switching back to a look, the colour table, the preview and Advanced reuse it.
+- Photos cut before v0.8.0 have their master rewritten once as a tiled TIFF (same pixels) by a background job after the first start, so rendering them rotated needs about a third of the memory; their processed version moves along, so nothing is processed again for it.
+- Photos not yet exported that use Strong colour cast, Dark or a kept tone are processed again once, in the background after start, so they show the new look; their settings are unchanged. Faded colour, Black and white and neutral looks are left as they are.
+
 ## [v1.20.0] - 2026-12-17
 
 ### Added

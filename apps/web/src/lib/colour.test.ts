@@ -1,5 +1,5 @@
 import {expect, test} from 'bun:test';
-import {type AutoPick, autoValue, liveDraft, type ColourAuto, clampStep, keepsTone, lutKey, NO_ADVANCED, pickInEffect, pickReason, pickSettings, sameColour} from './colour';
+import {type AutoPick, autoValue, liveDraft, type ColourAuto, clampStep, keepsTone, lutKey, NO_ADVANCED, pickInEffect, pickReason, pickSettings, sameAs, sameColour} from './colour';
 
 const auto: ColourAuto = {black_pct: 0.5, white_pct: 99.5, balance: 100, paper: true, gamma: [1.1, 0.9, 1.2], l_black: 4.2, l_white: 96, clahe_clip: 1.5, lift: 0.62, fade: 0.2};
 
@@ -77,4 +77,14 @@ test('an unsaved Advanced draft is dropped by a preset or tone switch, never car
   const draft = {gen: 2, values: {lift: 0.7}};
   expect(liveDraft(draft, 2)).toEqual({lift: 0.7});
   expect(liveDraft(draft, 3)).toEqual({}); // switched meanwhile: nothing left to save
+});
+
+test('a preset is "same as" the first earlier preset in the strip that looks alike', () => {
+  const alike = {faded: ['cast', 'dark'], cast: ['faded', 'dark'], dark: ['faded', 'cast'], bw: []} as const;
+  const a = {faded: [...alike.faded], cast: [...alike.cast], dark: [...alike.dark], bw: []};
+  expect(sameAs('faded', a)).toBeNull(); // first in the strip: the others name it
+  expect(sameAs('cast', a)).toBe('faded');
+  expect(sameAs('dark', a)).toBe('faded');
+  expect(sameAs('bw', a)).toBeNull();
+  expect(sameAs('cast', undefined)).toBeNull(); // not loaded yet
 });

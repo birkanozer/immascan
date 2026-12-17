@@ -68,6 +68,11 @@ export function clampStep(key: AdvancedKey, v: number): number {
 /** Restoration presets (API `Preset`), in the order the picker lists them. */
 export const PRESETS = ['faded', 'cast', 'bw', 'sepia', 'dark'] as const;
 export type Preset = (typeof PRESETS)[number];
+/** For each preset, the others that look the same on one photo (API `GET /photos/{id}/colour/presets`). */
+export type Alike = Partial<Record<Preset, Preset[]>>;
+/** The earlier preset in the strip that looks the same as `preset` on this photo ("same as …"), or null. */
+export const sameAs = (preset: Preset, alike: Alike | undefined): Preset | null =>
+  PRESETS.slice(0, PRESETS.indexOf(preset)).find((q) => alike?.[preset]?.includes(q)) ?? null;
 /** The preset new photos start from (Settings, an album): a fixed one, or picked per photo. */
 export type DefaultPreset = Preset | 'auto';
 /** Whether new photos keep their print's tone (API `KeepTone`): the preset's own, always, never. */

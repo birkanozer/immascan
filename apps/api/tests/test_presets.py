@@ -37,6 +37,7 @@ PRINTS: dict[str, Rgb] = {
     "dark": (scene() * 0.3).astype(np.float32),
     "magenta": (scene() * [1.0, 0.5, 0.8] + [0.12, 0.0, 0.08]).clip(0, 1).astype(np.float32),
 }
+PRINTED_DARK = (scene() ** 1.8).astype(np.float32)  # sunk midtones, whites kept: no stretch helps
 
 
 @pytest.mark.parametrize(
@@ -96,24 +97,28 @@ def test_sepia_to_neutral_and_black_and_white_are_grey() -> None:
 @pytest.mark.parametrize("preset", list(restore.PRESETS))
 def test_keep_tone_is_an_option_of_every_preset(preset: str) -> None:
     yellowed = PRINTS["yellowed"]  # b* well above 0
-    if preset in ("faded", "cast", "bw"):  # these neutralise the tone by default
-        assert tone(run(yellowed, preset))[1] < 4
+    if preset in ("faded", "cast", "bw"):  # these neutralise the tone by default (the scene: 3.7)
+        assert tone(run(yellowed, preset))[1] < 5
     kept = run(yellowed, preset, keep_tone=True)
     assert tone(kept)[1] > 0.6 * tone(yellowed)[1]
     assert abs(tone(kept)[0] - tone(yellowed)[0]) < 8  # the same hue
 
 
 def test_dark_lifts_the_midtones() -> None:
-    dark = PRINTS["dark"]
+    dark = PRINTED_DARK
     out = run(dark, "dark")
     assert lab(out)[..., 0].mean() > lab(dark)[..., 0].mean() + 15
-    assert lab(run(dark, "faded"))[..., 0].mean() < lab(out)[..., 0].mean()  # the stretch alone
+    assert lab(run(dark, "faded"))[..., 0].mean() < lab(out)[..., 0].mean() - 10  # no stretch
+    under = PRINTS["dark"]  # underexposed: the stretch alone gives its median back, no lift
+    assert restore.colour_params(under, None, "dark")["lift"] == 1
 
 
 @pytest.mark.parametrize("kind", ["magenta", "yellowed"])
 def test_strong_cast_is_removed(kind: str) -> None:
+    # a cast the stretch already undoes: Strong colour cast stays close (it also takes the
+    # scene's own tint, m25); where it beats Faded colour: test_aged (dye fade)
     cast, faded = run(PRINTS[kind], "cast"), run(PRINTS[kind], "faded")
-    assert delta_e(scene(), cast) < min(6, delta_e(scene(), faded) + 0.5)
+    assert delta_e(scene(), cast) < min(5, delta_e(scene(), faded) + 2)
 
 
 def test_gentler_end_points_clip_less() -> None:
@@ -188,7 +193,7 @@ def test_unfaded_prints_keep_their_look(data_dir: Path) -> None:
 
 
 def test_the_lift_is_an_advanced_step_of_every_preset() -> None:
-    dark = PRINTS["dark"]
+    dark = PRINTED_DARK
     auto = restore.colour_params(dark, None, "dark")["lift"]
     assert 0.5 <= auto < 1
     assert restore.colour_params(dark, restore.AdvancedIn(lift=0.9), "dark")["lift"] == 0.9
@@ -358,3 +363,66 @@ def test_an_album_from_before_m20_follows_the_setting(
 ) -> None:
     colour = scan_with(app_client, data_dir, {"enabled": True, "preset": "bw"}, {"dpi": 600})
     assert (colour["enabled"], colour["preset"]) == (True, "bw")  # no colour_preset stored
+
+
+def test_presets_that_look_alike_on_a_photo_are_named(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    [photo] = faded_scan(app_client, data_dir, None)
+    res = app_client.get(f"/api/photos/{photo.id}/colour/presets")
+    alike = res.json()["alike"]
+    assert set(alike) == set(restore.PRESETS)
+    assert all(p in alike[q] for p in alike for q in alike[p])  # both ways
+    assert "bw" not in alike["faded"]  # a colour print: Black and white takes its colour
+    assert app_client.get("/api/photos/nope/colour/presets").status_code == 404
+
+
+def test_dark_is_the_same_as_faded_on_a_print_that_is_not_dark(data_dir: Path) -> None:
+    folder = data_dir / "photos" / "p"
+    folder.mkdir(parents=True)
+    cv2.imwrite(str(folder / "master.tif"), (PRINTS["faded"] * 255).astype(np.uint8)[..., ::-1])
+    photo = Photo(id="p", master_path="photos/p/master.tif", rotation=0)
+
+    class NoSettings:  # the default tone: no album, no setting
+        def get(self, *_: object) -> None:
+            return None
+
+    alike = restore.alike_presets(NoSettings(), data_dir, photo)  # type: ignore[arg-type]
+    assert "dark" in alike["faded"] and "faded" in alike["dark"]  # nothing dark to lift
+    assert "sepia" not in alike["faded"]  # its tone kept: still yellow-brown
+    dark = PRINTED_DARK
+    cv2.imwrite(str(folder / "master.tif"), (dark * 255).astype(np.uint8)[..., ::-1])
+    assert "dark" not in restore.alike_presets(NoSettings(), data_dir, photo)["faded"]  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("colour", "moved"),
+    [
+        ({"preset": "faded"}, False),
+        ({"preset": "bw"}, False),
+        ({"preset": "cast"}, True),
+        ({"preset": "dark"}, True),
+        ({"preset": "sepia"}, True),  # keeps its tone
+        ({"preset": "sepia", "keep_tone": False}, False),
+        ({"preset": "faded", "keep_tone": True}, True),
+    ],
+)
+def test_looks_m25_changed_never_reuse_older_renders(
+    data_dir: Path, colour: dict[str, Any], moved: bool
+) -> None:
+    folder = data_dir / "photos" / "p"
+    folder.mkdir(parents=True)
+    cv2.imwrite(str(folder / "master.tif"), (scene() * 255).astype(np.uint8))
+    photo = Photo(id="p", master_path="photos/p/master.tif", rotation=0)
+    photo.colour = restore.ColourOut.model_validate(colour).model_dump()
+    key = restore.version_key(data_dir, photo)
+    dumped = restore.ColourOut.model_validate(colour).model_dump(exclude={"pick"})
+    dumped["advanced"]["clahe_clip"] = None
+    del dumped["advanced"]["lift"]
+    for drop, default in (("preset", "faded"), ("keep_tone", None)):
+        if dumped[drop] == default:
+            del dumped[drop]
+    st = (folder / "master.tif").stat()
+    raw = [restore.PIPELINE, photo.master_path, st.st_size, st.st_mtime_ns, 0, dumped, None]
+    before = hashlib.sha256(json.dumps(raw, sort_keys=True).encode()).hexdigest()[:32]
+    assert (key != before) is moved

@@ -16,7 +16,8 @@ def test_the_preset_restores_the_aged_print(source: str, kind: str) -> None:
         assert m["hue_shift"] is not None and m["hue_shift"] <= 3, m
         assert m["tone_after"] >= 0.6 * m["tone_want"], m
     if AGINGS[kind].want is not AGINGS["sepia"].want:  # restored neutral or to the scene's own
-        assert abs(m["tone_after"] - m["tone_want"]) < 1.5, m
+        # Strong colour cast balances the whole picture: the scene's own tint (~3) may go too
+        assert abs(m["tone_after"] - m["tone_want"]) < (2 if m["preset"] == "cast" else 1.5), m
 
 
 @pytest.mark.parametrize(("source", "kind"), CASES)
@@ -25,10 +26,20 @@ def test_the_automatic_pick_names_the_preset(source: str, kind: str) -> None:
     assert m["pick"] == KNOWN_MISSES.get((source, kind), m["auto"]), m
 
 
-# What each preset does that Faded colour (the baseline, `de_faded`) cannot. Strong colour cast and
-# Dark have no such test: on these agings Faded is as good as Strong colour cast (equal ΔE on the
-# scene, within 0.3 on the photo) and better than Dark (0.9-1.7 against 3.7-4.2), as synthetic.csv
-# and the README say; Dark is manual only (user 2026-12-14).
+# What each preset does that Faded colour (the baseline, `de_faded`) cannot (m25: before, Strong
+# colour cast was Faded within 1 level and Dark worse than it, reports/20261217_0727_presets).
+
+
+@pytest.mark.parametrize("source", list(SOURCES))
+def test_only_strong_cast_undoes_a_dye_fade(source: str) -> None:
+    m = measure(source, "dye fade")
+    assert m["de_after"] < m["de_faded"] - 2, m
+
+
+@pytest.mark.parametrize("source", list(SOURCES))
+def test_only_dark_lifts_a_print_printed_too_dark(source: str) -> None:
+    m = measure(source, "printed dark")
+    assert m["de_after"] < m["de_faded"] - 5, m
 
 
 @pytest.mark.parametrize("source", list(SOURCES))

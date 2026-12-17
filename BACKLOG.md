@@ -9,12 +9,10 @@
 
 <!-- Night run (user 2026-12-17): after the weekly token reset, work this queue top to bottom unattended; each milestone is gated, released to dev and promoted to main on its own. Items that need the user's hardware, data, accounts or a product decision stay in Later. -->
 
-### m25-restore-presets — distinct presets and Pi speed · status: planned
-- [ ] Strong colour cast and Dark made measurably distinct from Faded on the synthetic + licensed set ; if not clearly distinct, hide them from the preset lists but keep the names valid (user 2026-12-17: photos already on them keep working, nothing deleted); "same as X" when two presets look alike on a photo; yellowed colour portrait not taken for Sepia; kept-tone clipping and preview edge misses (Later "Restoration presets")
-- [ ] each local-contrast preview decodes the whole master on the server (restore.py colour_preview): fetch strength 100 once and blend strength in the browser (m23 final review)
-- [ ] store colour parameters / LUT for speed on a Pi; re-tile masters cut before v0.8.0
+### m25-restore-presets — distinct presets and Pi speed · status: built on feature/m25-restore-presets, exit review pending
 - [ ] Review tools (needs the user's sign-off at milestone exit): m24 replaced the m23 design's Instagram-like Tone / Local contrast / Strength / Advanced tool row (one tool open at a time) with the existing Review tabs plus icons (DECISIONS, m24); build that row if the user still wants it
-- [ ] preset strip thumbnails (the photo drawn in each preset, from m23's design): m24 ships name buttons, since each thumbnail costs a colour-table fit per preset per photo on the server; add once LUTs are stored (item above); a keyboard way to preview a preset without applying it (m24 peek is pointer-only)
+- [ ] preset strip thumbnails (the photo drawn in each preset, from m23's design): still name buttons after m25, waiting for the tool-row sign-off above (their look belongs to it); cost is no longer the obstacle: `GET /colour/presets` already renders the five looks on a ~150 kpx copy (~0.6 s on x86), so thumbnails could be served from it; a keyboard way to preview a preset without applying it (m24 peek is pointer-only)
+- [ ] user look at milestone exit: Strong colour cast now also takes a scene's own tint, and Dark's milder lift on the real dark scans (numbers in reports/20261217_0727_presets; no contact sheets were made unattended); whether automatic restoration should pick Dark for dark prints again (still Faded colour, user 2026-12-14)
 
 ### m27-ops-polish — jobs, lists, theme, e2e, proxy · status: planned
 - [ ] Jobs screen paging and filter; Review beyond the first 200 photos; progress reporting from the remaining job handlers

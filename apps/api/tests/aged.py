@@ -54,6 +54,11 @@ AGINGS: dict[str, Aging] = {
     # strong casts: the whole print pulled to yellow, or to magenta
     "yellowed": Aging(lambda c: c * [0.85, 0.8, 0.55] + [0.1, 0.09, 0.04], "cast", lambda c: c),
     "magenta": Aging(lambda c: c * [0.92, 0.62, 0.8] + [0.06, 0.0, 0.05], "cast", lambda c: c),
+    # a dye faded more than the others (here cyan, so red rises): a power on its channel that the
+    # stretch cannot undo, with that channel's black lifted (m25)
+    "dye fade": Aging(
+        lambda c: (c * 0.9 + 0.1) ** [0.55, 0.8, 1.0], "cast", lambda c: c, target=6.0
+    ),
     # black and white: grey, flat and tinted by the paper
     "bw": Aging(lambda c: grey(c) * [0.66, 0.65, 0.6] + [0.18, 0.18, 0.17], "bw", grey),
     # sepia: toned and flat; restored with its tone kept, or to neutral grey
@@ -61,10 +66,14 @@ AGINGS: dict[str, Aging] = {
     "sepia to neutral": Aging(lambda c: toned(c) * 0.62 + 0.22, "sepia", grey, keep_tone=False),
     # underexposed: everything dark (the deepest shadows are lost, so a looser target)
     "dark": Aging(lambda c: c * 0.35, "dark", lambda c: c, target=6.0, pick="faded"),
+    # printed too dark: shadows and midtones sunk, the highlights still white, so no stretch helps
+    "printed dark": Aging(lambda c: c**1.8, "dark", lambda c: c, pick="faded"),
 }
-# the automatic pick goes elsewhere (README trade-off: a yellowed colour print with little colour
+# the automatic pick goes elsewhere (README trade-off: a dye-faded colour print with little colour
 # of its own looks like a sepia print, and keeps its tone)
-KNOWN_MISSES = {("photo", "yellowed"): "sepia"}
+# a print printed too dark that still has its whites is not dark by the pick's measure, and Dark
+# is never picked (user 2026-12-14): nothing is applied
+KNOWN_MISSES = {("photo", "dye fade"): "sepia", ("photo", "printed dark"): None}
 SOURCES: dict[str, Callable[[], Rgb]] = {"scene": scene, "photo": photo}
 
 

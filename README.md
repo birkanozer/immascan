@@ -226,10 +226,12 @@ Open **Split** from the recent scans on the Scan page. Boxes show what was found
 - **Zoom and loupe.** Zoom with the mouse wheel, a pinch, the + and − buttons or the `+`/`-` keys. Drag to pan; `0` or Fit shows the whole photo. The loupe (`L`) is a lens that follows the mouse or finger over the photo at full resolution; with the photo focused, the arrow keys move the loupe point.
 - **Colour.** In the **Colour** tab, photos stay as scanned by default. "Restore colour" restores the photo with a **preset**, picked from the strip of preset buttons: tap one to apply it, or press and hold it to preview it on the photo without applying it:
   - **Faded colour:** evens out fading and the cast it leaves.
-  - **Strong colour cast:** for heavy yellow, red or magenta shifts.
+  - **Strong colour cast:** for heavy yellow, orange, red or magenta shifts, including a dye that faded more than the others. It balances the colours over the whole picture, so it also takes a scene's own warm or cool tint.
   - **Black and white:** neutral grey, full contrast.
   - **Sepia:** restores contrast and keeps the tone.
-  - **Dark or underexposed:** also lifts the midtones. You pick this one yourself; automatic restoration never does.
+  - **Dark or underexposed:** also lifts the midtones of a print that stays dark after its levels are fixed (printed too dark, whites still white). On a print that is not dark it gives the same picture as Faded colour. You pick this one yourself; automatic restoration never does.
+
+  When two presets give the same picture on a photo, the later button says so ("Same as Faded colour on this photo").
 
   "Keep the print's tone" works with every preset: it fixes only the levels and leaves the colour balance alone. Sepia keeps the tone by default; untick it to turn a sepia print neutral grey. **Keep print tone** in Settings > General (and per album) sets the starting point for new photos: "Per preset" (the default), "Always" or "Never" (which also turns Sepia grey). The photo's own switch in Review wins, and photos cut earlier keep their settings. There is a strength slider, and "Local contrast" adds punch.
 - **Automatic restoration.** To let ImmaScan decide for new photos, turn on "Restore photos automatically" in Settings. Each newly cut photo then gets the preset that suits it, applied at once, or nothing when it looks fine. Review says which preset was chosen and why, and the Compare slider shows it against the original; switch the preset or turn it off if you prefer. The Scan page can override the setting for one scan or import. See [How automatic restoration chooses a preset](#how-automatic-restoration-chooses-a-preset).
@@ -253,11 +255,12 @@ When automatic restoration is on, ImmaScan measures each new photo once, on a co
 | Tone, tone hue | The chroma and hue angle of the mean a\*/b\*: how strongly the whole print leans to one hue, and to which. |
 | Hue spread | How far apart the hues of the coloured pixels are: 0 for one hue, about 0.5 for a normal colour scene. |
 | Colour variety | The mean a\*/b\* distance from the overall tone: the print's own colours under that tone. |
+| Colour across the tone | The mean a\*/b\* distance across the tone's hue: a toned print's colours lie on its hue (only their strength varies), a yellowed colour print's do not. |
 
 | # | Rule | Preset | Reason shown |
 |---|---|---|---|
 | 1 | Lightness below 32 | Faded colour (never Dark: nothing is lifted) | "A dark print: faded-colour correction" |
-| 2 | One hue (spread below 0.1 and variety below 13), and either colour from 40 or a tone from 12 outside the sepia hues (40°–100°) | Strong colour cast | "The whole picture leans to one hue" |
+| 2 | One hue (spread below 0.1, variety below 13 and colour across the tone below 4.5), and either colour from 40 or a tone from 12 outside the sepia hues (40°–100°) | Strong colour cast | "The whole picture leans to one hue" |
 | 3 | One hue, a tone from 6.5, hue between 40° and 100° | Sepia, tone kept | "One brown tone … a sepia or toned print" |
 | 4 | One hue, any other case (almost no colour, or a faint tone) | Black and white | "Almost no colour, or only a faint tone" |
 | 5 | A colour picture with a tone from 12 | Strong colour cast | "The whole picture leans to one hue" |
@@ -275,29 +278,31 @@ Dark prints get Faded colour because it looked better than the Dark preset on th
 - Black-and-white prints: 10 of 12 are found. 2 warm-toned ones count as sepia and keep their warmth.
 - Dark prints: 8 of 9 are recognised as dark and given Faded colour.
 
-**Synthetic aged prints.** These have a ground truth, unlike the real scans. The tests age a test scene and a public-domain photo the way each print type ages, then restore them with the matching preset (`apps/api/tests/aged.py`; numbers in `reports/20261214_0357_restore-presets/synthetic.csv`).
+**Synthetic aged prints.** These have a ground truth, unlike the real scans. The tests age a test scene and a public-domain photo the way each print type ages, then restore them with the matching preset (`apps/api/tests/aged.py`; numbers in `reports/20261217_0727_presets/synthetic.csv`).
 
 | Print type | Aged | Its preset | Faded colour | What automatic restoration applies |
 |---|---|---|---|---|
 | Faded colour | 9.4, 12.5 | 0.7, 1.5 | 0.7, 1.5 (the same preset) | 0.7, 1.5 |
-| Yellowed (Strong colour cast) | 22.0, 21.5 | 0.6, 1.1 | 0.6, 1.4 | 0.6; the portrait 20.0 (picked as Sepia, tone kept) |
-| Magenta (Strong colour cast) | 27.0, 24.7 | 0.6, 1.2 | 0.6, 1.4 | 0.6, 1.2 |
+| Yellowed (Strong colour cast) | 22.0, 21.5 | 1.3, 2.2 | 0.6, 1.4 | 1.3, 2.2 |
+| Magenta (Strong colour cast) | 27.0, 24.7 | 2.3, 2.3 | 0.6, 1.4 | 2.3, 2.3 |
+| Dye fade (Strong colour cast) | 22.2, 21.3 | 5.2, 4.6 | 10.9, 7.3 | 5.2; the portrait 12.0 (picked as Sepia, tone kept) |
 | Black and white | 7.8, 12.9 | 4.2, 0.2 (colour left 0.03) | 4.4, 1.2 (colour left 0.5) | 4.2, 0.2 |
-| Sepia, tone kept | 11.5, 15.7 | 5.1, 3.9 | 17.3, 14.6 | 5.1, 3.9 |
-| Sepia to neutral | 12.6, 19.3 | 3.7, 0.2 (colour left 0.04) | 4.5, 1.4 (colour left 2.1, 0.6) | 18.2, 13.4 (automatic keeps the tone) |
-| Dark | 31.1, 26.0 | 4.2, 3.7 | 0.9, 1.7 | 0.9, 1.7 (dark prints get Faded colour) |
+| Sepia, tone kept | 11.5, 15.7 | 5.2, 4.3 | 17.3, 14.6 | 5.2, 4.3 |
+| Sepia to neutral | 12.6, 19.3 | 3.7, 0.2 (colour left 0.04) | 4.5, 1.4 (colour left 2.1, 0.6) | 18.0, 12.4 (automatic keeps the tone) |
+| Underexposed (Dark) | 31.1, 26.0 | 0.9, 1.2 | 0.9, 1.7 | 0.9, 1.7 (dark prints get Faded colour) |
+| Printed too dark (Dark) | 20.7, 12.3 | 3.4, 3.1 | 20.7, 11.2 | 20.7 (Faded colour); the portrait 12.3 (nothing applied) |
 
 Mean CIE76 ΔE to the clean picture, scene and photo, from `synthetic.csv`. Read it honestly:
 
-- **Where a preset beats Faded colour:** only where it does something Faded colour cannot. Black and white and Sepia to neutral take all colour out, Sepia keeps the tone, and the tests check exactly that.
-- **Strong colour cast:** on these casts it is no better than Faded colour (equal on the scene, 0.2–0.3 better on the photo).
-- **Dark:** on its own synthetic print the Dark preset is worse than Faded colour. Its midtone lift overshoots a simple underexposure. That matches the user's choice: automatic restoration never picks Dark.
-- **The automatic miss:** the yellowed portrait is taken for Sepia and stays almost uncorrected (ΔE 20.0). That is the README trade-off for orange or yellow colour prints.
+- **Where a preset beats Faded colour:** only where it does something Faded colour cannot, and the tests check exactly that. Black and white and Sepia to neutral take all colour out, Sepia keeps the tone, Strong colour cast undoes a dye fade (5.2 and 4.6 against 10.9 and 7.3), and Dark lifts a print printed too dark (3.4 and 3.1 against 20.7 and 11.2).
+- **What Strong colour cast costs:** on a cast that Faded colour already removes (linear yellowed or magenta), it lands 0.7–1.8 further away, because it also takes the scene's own overall tint.
+- **Dark on a plain underexposure:** the same as Faded colour on the scene, slightly better on the photo. Automatic restoration still never picks Dark (user choice, 2026-12-14).
+- **The automatic misses:** the dye-faded portrait is taken for Sepia and keeps its tone (ΔE 12.0), and the portrait printed too dark is not dark enough by mean lightness, so nothing is applied. Before and after numbers for both presets, on these prints and on the real scans: `reports/20261217_0727_presets/`.
 
 Expect misses on prints unlike these. The known trade-offs:
 
 - **Warm black and white.** A black-and-white print with a warm paper tone may be treated as sepia; its warmth is kept.
-- **Orange or yellow colour prints.** A colour print gone uniformly orange or yellow with little colour left looks like a sepia print, and its tone is kept. Pick Strong colour cast for it.
+- **Orange or yellow colour prints.** A colour print gone uniformly orange or yellow is told from a sepia print by its colours leaving the tone's hue. One with almost no colour of its own left still looks like a sepia print, and its tone is kept. Pick Strong colour cast for it.
 - **Cyanotypes and other blue- or green-toned prints.** Strongly toned ones (tone strength from 12) count as a colour cast, faint ones as black and white; either way the tone is neutralised. Tick "Keep the print's tone" to keep the blue.
 
 On 129 more archive scans, mostly 19th-century albumen prints and cards, the rules chose Sepia 103 times, Black and white 13, Faded colour 8 (6 of them as dark prints) and nothing 5. These scans are not labelled; the picks were checked only roughly by eye. One threshold, the colour from which a one-hue print counts as a cast (40), was raised after looking at these scans, so they are not clean evidence either.

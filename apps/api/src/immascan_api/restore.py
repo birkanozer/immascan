@@ -101,6 +101,7 @@ class Pick(BaseModel):
     variety: float  # mean a*/b* distance from the overall tint: the print's own colours
     tone: float  # chroma of the mean a*/b*: how strongly the print leans to one hue
     tone_hue: float  # that hue, degrees (sepia browns are 40-100)
+    cross: float | None = None  # mean a*/b* distance across that hue (None: picked before m25)
     fade: float  # the fade score of `colour_params`
     limits: dict[str, float] = Field(default_factory=lambda: dict(LIMITS))  # thresholds it met
 
@@ -132,7 +133,8 @@ MONO_CHROMA = 6.0  # mean Lab chroma after the stretch below which a print is mo
 CAST_DEAD_ZONE = 12.0  # chroma of the near-neutral midtones that is the scene, not a cast
 MAX_PAPER_GAIN = 1.5  # a yellowed border lifts blue at most this much
 GENTLE = (0.1, 99.9)  # end points of the newer presets: a faded print's stretch clips 1-3 % an end
-LIFT_TO = 0.45  # Dark: the median lightness is lifted to this (0..1) ...
+LIFT_TO = 0.40  # Dark: the median lightness is lifted to this (0..1) (0.45 overshot a plain
+# underexposure, whose stretch alone restores a median near 0.4: m25) ...
 MAX_LIFT = 0.5  # ... by an L gamma no stronger than this
 LIFT_TOE = 0.08  # below this lightness (0..1) the lift is a straight line (noise, table)
 
@@ -145,14 +147,17 @@ class PresetSpec(BaseModel):
     grey: bool = False  # neutralised means no colour at all (black and white, sepia to neutral)
     keep_tone: bool = False
     lift: bool = False  # midtone lift on L (Dark)
+    grey_world: bool = False  # channel gamma from the whole picture, not its near-neutral fifth
 
 
 PRESETS = {
     "faded": PresetSpec(),  # the original algorithm, unchanged
     "bw": PresetSpec(pct=GENTLE, l_pct=GENTLE, dead_zone=0, grey=True),
     "sepia": PresetSpec(pct=GENTLE, l_pct=GENTLE, dead_zone=0, grey=True, keep_tone=True),
-    # gentler channel end points or a smaller dead zone leave more cast (measured on the set)
-    "cast": PresetSpec(l_pct=GENTLE, max_ab=20),
+    # a dye fade is a per-channel power the stretch cannot undo; the near-neutral fifth of a
+    # strongly cast print is often a scene colour (a sky gone grey), the whole picture is not
+    # (m25: reports/20261217_0727_presets)
+    "cast": PresetSpec(l_pct=GENTLE, max_ab=20, grey_world=True),
     "dark": PresetSpec(pct=GENTLE, l_pct=GENTLE, lift=True),
 }
 
@@ -234,6 +239,8 @@ def colour_params(
     mono = float(np.hypot(*_lab(x[:: max(1, len(x) // 20000)])[:, 1:].T).mean()) < MONO_CHROMA
     fade = 0.0 if mono else max(yellowed, drift if lifted else 0.0)
     gamma, share = (np.ones(3), 0.0) if keep else _cast(x, spec.dead_zone)
+    if spec.grey_world and not keep:
+        gamma = _grey_world(x)
     for c, g in enumerate((adv.gamma_r, adv.gamma_g, adv.gamma_b)):
         if g is not None:
             gamma[c] = g
@@ -288,11 +295,20 @@ def _cast(x: NDArray[Any], dead_zone: float = CAST_DEAD_ZONE) -> tuple[NDArray[n
     return gamma**share, share
 
 
+def _grey_world(x: NDArray[Any]) -> NDArray[np.float64]:
+    """Per-channel gamma that gives every channel the same geometric mean (their common one):
+    a dye that faded more than the others is a power on its channel, so this undoes it."""
+    logs = np.log(np.clip(x, 0.02, 1)).mean(0)
+    return np.asarray(np.clip(logs.mean() / logs, *GAMMA), np.float64)
+
+
 DARK_L = 32.0  # mean lightness below which a print is dark (underexposed or a dark scene)
 # (user 2026-12-14: on dark prints Faded colour looked better than Dark, which stays manual)
 MONO_SPREAD = 0.1  # hue spread below which the colourful pixels share one hue ...
 MONO_VARIETY = 13.0  # ... and colour variety (mean a*/b* distance from the tint) below which
 # the print has no colours of its own under that hue (a yellowed colour print has)
+MONO_CROSS = 4.5  # ... nor across it: a toned print's colours lie on its hue's line (only the
+# chroma varies; real sepia 1.2-3.8), a yellowed colour portrait's leave it (5.4) (m25)
 SEPIA_TONE = 6.5  # tone (chroma of the mean a*/b*) from which a one-hue print is toned
 SEPIA_HUES = (40.0, 100.0)  # the hue angles of sepia, brown and yellowed prints
 CAST_TONE = 12.0  # a one-hue print this tinted, outside the sepia hues, is a colour cast
@@ -306,14 +322,15 @@ LIMITS: dict[str, float] = {  # sent with each pick, so the UI quotes the number
     "dark": DARK_L, "sepia_tone": SEPIA_TONE, "sepia_hue_from": SEPIA_HUES[0],
     "sepia_hue_to": SEPIA_HUES[1], "cast_tone": CAST_TONE, "cast_chroma": CAST_CHROMA,
     "faded_white": FADED_WHITE, "faded_chroma": FADED_CHROMA, "fade": FADE_MIN,
+    "mono_cross": MONO_CROSS,
 }  # fmt: skip
 
 
 def pick_preset(rgb: NDArray[np.float32]) -> Pick:
     """The preset for a print (float 0..1 RGB, the measuring copy), decided on the picture
     inside its paper border, first rule that holds: dark (mean lightness below DARK_L) gets
-    Faded colour, never Dark (that preset is the user's to pick); one
-    hue (hue spread below MONO_SPREAD, little colour variety): mostly colour (CAST_CHROMA)
+    Faded colour, never Dark (that preset is the user's to pick); one hue (hue spread below
+    MONO_SPREAD, little colour variety along or across it, MONO_CROSS): mostly colour (CAST_CHROMA)
     or a strong tint outside the sepia hues (CAST_TONE) is a cast, a sepia hue at least
     SEPIA_TONE strong is toned, else grey; a colour print leaning to one hue as a whole
     (CAST_TONE) is a cast; one whose whites went grey while its colours faded (FADED_WHITE,
@@ -330,7 +347,8 @@ def pick_preset(rgb: NDArray[np.float32]) -> Pick:
     hue = np.arctan2(b[chroma > 10], a[chroma > 10])
     # too few colourful pixels for a hue: grey, as monochrome as it gets
     spread = 1 - np.hypot(np.cos(hue).mean(), np.sin(hue).mean()) if hue.size >= 100 else 0.0
-    tone_hue = float(np.degrees(np.arctan2(b.mean(), a.mean())) % 360)
+    theta = np.arctan2(b.mean(), a.mean())
+    tone_hue = float(np.degrees(theta) % 360)
     variety = float(np.hypot(a - a.mean(), b - b.mean()).mean())
     m = {
         "lightness": float(lab[:, 0].mean()),
@@ -340,9 +358,10 @@ def pick_preset(rgb: NDArray[np.float32]) -> Pick:
         "variety": variety,
         "tone": float(np.hypot(a.mean(), b.mean())),
         "tone_hue": tone_hue,
+        "cross": float(np.abs(b * np.cos(theta) - a * np.sin(theta)).mean()),
         "fade": float(colour_params(rgb)["fade"]),
     }
-    mono = spread < MONO_SPREAD and variety < MONO_VARIETY
+    mono = spread < MONO_SPREAD and variety < MONO_VARIETY and m["cross"] < MONO_CROSS
     sepia_hue = SEPIA_HUES[0] <= tone_hue <= SEPIA_HUES[1]
     keep = mono and m["chroma"] < CAST_CHROMA and sepia_hue and m["tone"] >= SEPIA_TONE
     preset: Preset | None
@@ -380,20 +399,34 @@ def apply_colour(
         x, g = light / 100, p["lift"]
         light = (x < LIFT_TOE).ifthenelse(x * LIFT_TOE ** (g - 1), x**g) * 100
     sat: Any = p["sat"]
-    if p["keep"]:
-        # the tone keeps its full chroma, fading out only in the last lightness unit at black
-        # and white (the look the user chose over a smooth paper envelope, 2026-12-14)
-        # shortcut: strongly toned prints clip a channel at the ends (sepia-07: 16 / 20 % of
-        # pixels) and the preview table misses the edge by up to ~33 levels on a few pixels;
-        # upgrade with a gamut map that keeps this tone strength, if clipped ends show
-        sat = (light < 100 - light).ifthenelse(light, 100 - light).clamp(min=0, max=1) * p["sat"]
     if clahe:  # on L only (per RGB channel it shifts colours); uint8 L of one photo, not a page
         l8 = (light * 2.55).cast("uchar").numpy()
         tiles = cv2.createCLAHE(clipLimit=clip, tileGridSize=(8, 8)).apply(l8)
         light = pyvips.Image.new_from_array(tiles).cast("float") / 2.55
     lab = light.bandjoin([lab[1] * sat + p["ab"][0], lab[2] * sat + p["ab"][1]])
     lab = lab.copy(interpretation="lab")
+    if p["keep"]:
+        return _into_gamut(lab)
     return lab.colourspace("srgb")
+
+
+def _into_gamut(lab: pyvips.Image) -> pyvips.Image:
+    """Lab to 8-bit sRGB keeping the full chroma of a kept tone wherever sRGB holds it (the look
+    the user chose, 2026-12-14); a colour outside is moved toward the grey of its luminance just
+    far enough, so near black and white the tone thins instead of a channel clipping (m25:
+    clipped ends on strongly toned prints, and a preview table that missed them). The move is
+    in gamma-encoded sRGB: in linear light it is too steep near black for the preview table."""
+
+    def encode(v: pyvips.Image) -> pyvips.Image:  # the sRGB curve, extended past 0 and 1
+        return (v <= 0.0031308).ifthenelse(v * 12.92, 1.055 * v ** (1 / 2.4) - 0.055)
+
+    rgb = lab.colourspace("scrgb")  # linear float, not clipped
+    y = encode(rgb.recomb([[0.2126, 0.7152, 0.0722]]))  # the grey of the same luminance
+    d = encode(rgb) - y
+    room = (y + d > 1).ifthenelse((1 - y) / d, (y + d < 0).ifthenelse(-y / d, 1))
+    t = room[0].bandrank([room[1], room[2]], index=0).clamp(min=0, max=1)  # the least room
+    out = ((y + d * t) * 255 + 0.5).clamp(min=0, max=255)
+    return out.cast("uchar").copy(interpretation="srgb")
 
 
 MASK_LONG_SIDE = 3000  # dust is found and edited at most at this size (~500 dpi on 6x4")
@@ -650,10 +683,23 @@ def stats_copy(data: Path, photo: Photo) -> NDArray[np.float32]:
         return _stats_copy(path, st.st_size, st.st_mtime_ns)
 
 
+@lru_cache(maxsize=64)  # a few hundred bytes each: every look tried on the last photos
+def _params(path: Path, size: int, mtime_ns: int, look: str) -> dict[str, Any]:
+    adv, preset, keep_tone = json.loads(look)
+    rgb = _stats_copy(path, size, mtime_ns)
+    return colour_params(rgb, AdvancedIn.model_validate(adv), preset, keep_tone)
+
+
 def stats(data: Path, photo: Photo, colour: ColourIn | None = None) -> dict[str, Any]:
-    """`colour_params` of the master for these settings (preset, tone, Advanced overrides)."""
+    """`colour_params` of the master for these settings (preset, tone, Advanced overrides), kept
+    per master file and look: the fit takes ~0.6 s on x86 (more on a Pi) and the table, the
+    preview, Advanced and the render all ask for the same look in turn (m25). Read only."""
     c = colour or ColourIn()
-    return colour_params(stats_copy(data, photo), c.advanced, c.preset, c.keep_tone)
+    stats_copy(data, photo)  # single flight for the measuring copy
+    path = data / photo.master_path
+    st = path.stat()
+    look = json.dumps([c.advanced.model_dump(), c.preset, c.keep_tone])
+    return _params(path, st.st_size, st.st_mtime_ns, look)
 
 
 def global_colour(x: pyvips.Image, colour: ColourIn, params: dict[str, Any]) -> pyvips.Image:
@@ -669,11 +715,16 @@ def global_colour(x: pyvips.Image, colour: ColourIn, params: dict[str, Any]) -> 
 
 
 LUT_SIZE = 49  # entries a channel (353 KB): 33 misses the clamp knees by up to 5 levels, 49 by 3
-LUT_FINE = 65  # (824 KB) for a midtone lift, steep near black: 49 misses it by 3 levels, 65 by 1
+LUT_FINE = 65  # (824 KB) where the steps bend hard (`lut_size`): a lift 49 misses by 3, 65 by 1
 
 
 def lut_size(params: dict[str, Any]) -> int:
-    return LUT_FINE if params.get("lift", 1) != 1 else LUT_SIZE
+    """The finer table where the colour steps bend hardest: a midtone lift, a kept tone's gamut
+    edge, a stretch of 2.5x or more (an underexposed print: 49 missed its clamp knee by 5, m25)."""
+    if not params:
+        return LUT_SIZE
+    steep = max(1 / (np.array(params["hi"]) - np.array(params["lo"]))) >= 2.5
+    return LUT_FINE if params["lift"] != 1 or params["keep"] or steep else LUT_SIZE
 
 
 def colour_lut(colour: ColourIn, params: dict[str, Any], n: int = LUT_SIZE) -> NDArray[np.uint8]:
@@ -687,14 +738,21 @@ def colour_lut(colour: ColourIn, params: dict[str, Any], n: int = LUT_SIZE) -> N
     return np.asarray(img.numpy(), np.uint8).reshape(n, n, n, 3)
 
 
-def colour_preview(data: Path, photo: Photo, colour: ColourIn) -> pyvips.Image:
-    """Preview-size copy of the master with `colour` (including CLAHE and strength) and the
-    photo's rotation applied, 8-bit sRGB. Dust is not applied."""
+@lru_cache(maxsize=2)  # 6-12 MB each: the photo being edited, and the one before it
+def _preview_master(path: Path, size: int, mtime_ns: int) -> pyvips.Image:
     from immascan_api import split  # split imports restore
 
-    master = imaging.open_image(data / photo.master_path)
+    master = imaging.open_image(path)
     scale = min(1.0, split.PHOTO_PREVIEW_LONG_SIDE / max(master.width, master.height))
-    small = (master.resize(scale) if scale < 1 else master).copy_memory()
+    return (master.resize(scale) if scale < 1 else master).copy_memory()
+
+
+def colour_preview(data: Path, photo: Photo, colour: ColourIn) -> pyvips.Image:
+    """Preview-size copy of the master with `colour` (including CLAHE and strength) and the
+    photo's rotation applied, 8-bit sRGB. Dust is not applied. The preview-size master is kept
+    per master file: decoding the whole master for every look cost ~0.3 s (m25)."""
+    st = (data / photo.master_path).stat()
+    small = _preview_master(data / photo.master_path, st.st_size, st.st_mtime_ns)
     params = stats(data, photo, colour) if colour.enabled and colour.strength else {}
     img = global_colour(to_unit(small), colour, params)
     return img.rot(f"d{photo.rotation}") if photo.rotation else img
@@ -827,6 +885,9 @@ def version_key(data: Path, photo: Photo) -> str:
                     del colour[drop]
             if colour["advanced"]["lift"] is None:
                 del colour["advanced"]["lift"]
+            keep = PRESETS[c.preset].keep_tone if c.keep_tone is None else c.keep_tone
+            if c.preset in ("cast", "dark") or keep:  # m25 changed their pixels: not the old files
+                colour["m25"] = True
     dust = DustOut.model_validate(photo.dust or {})
     mask = mask_path(data, photo)
     applied = None
@@ -926,10 +987,11 @@ def prune_versions(data: Path, days: int, now: datetime | None = None) -> None:
 
 def queue_missing_renders(engine: Engine) -> None:
     """At start (after crashed jobs are re-queued): photos still in review or ready without a
-    render (cut before renders existed), or without a vector of the current embedding model
-    (rendered before it, or by another one) while it is available, get one queued. Not those
-    with a render waiting or running, nor those whose last render failed (the Jobs view
-    retries it), nor exported ones."""
+    render (cut before renders existed), with a render of other pixels than their settings now
+    give (a release changed a look, m25: Strong colour cast, Dark, kept tones; or the master was
+    re-tiled), or without a vector of the current embedding model (rendered before it, or by
+    another one) while it is available, get one queued. Not those with a render waiting or
+    running, nor those whose last render failed (the Jobs view retries it), nor exported ones."""
     with Session(engine) as s, s.begin():
         last: dict[str, str] = {}  # photo id -> status of its newest render job
         for pid, status in s.execute(
@@ -941,11 +1003,114 @@ def queue_missing_renders(engine: Engine) -> None:
         stale: list[Any] = [Photo.render_path.is_(None)]
         if embeddings.available():
             stale.append(Photo.embedding_model.is_distinct_from(embeddings.MODEL_ID))
-        todo = s.scalars(select(Photo.id).where(or_(*stale), Photo.status.in_(("review", "ready"))))
-        for pid in todo:
+        live = Photo.status.in_(("review", "ready"))
+        todo = set(s.scalars(select(Photo.id).where(or_(*stale), live)))
+        data = Settings.from_env().data
+        for photo in s.scalars(select(Photo).where(live, Photo.render_path.is_not(None))):
+            try:
+                if Path(photo.render_path or "").stem != version_key(data, photo):
+                    todo.add(photo.id)
+            except OSError:  # no master (cleaned up): nothing to render from
+                pass
+            except ValueError as e:  # a stored setting that fails to validate: start anyway
+                log.warning("render key of photo %s: %s", photo.id, type(e).__name__)
+        for pid in sorted(todo):
             # running: a worker container may hold it while the API restarts
             if last.get(pid) not in (JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.FAILED):
                 s.add(Job(kind="photo_render", payload={"photo_id": pid}))
+
+
+def queue_retile(engine: Engine) -> None:
+    """At start, until it has run once: one job that re-tiles the masters cut before v0.8.0 (a
+    data dir without photos has none, so it is marked done at once)."""
+    with Session(engine) as s, s.begin():
+        if s.get(Setting, "masters_tiled") is not None:
+            return
+        if s.scalar(select(Photo.id).limit(1)) is None:
+            s.add(Setting(key="masters_tiled", value=True))
+            return
+        waiting = select(Job.id).where(
+            Job.kind == "masters_retile", Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING))
+        )
+        if s.scalar(waiting) is None:
+            s.add(Job(kind="masters_retile", payload={}))
+
+
+def retile_master(s: Session, data: Path, photo_id: str) -> bool:
+    """Rewrite one photo's master as a tiled TIFF, same pixels, if it is a strip TIFF (cut
+    before v0.8.0: rendering it rotated decodes the whole photo into memory, ~3x a tiled one's).
+    Under the write lock, only if the file is unchanged and no split or crop of its scan is
+    waiting or running (a re-cut replaces masters after its commit). A render that is current
+    moves to the new master's key (its size and mtime are in it): the pixels are the same, so
+    nothing is rendered again. True if rewritten."""
+    photo = s.get(Photo, photo_id)
+    if photo is None or not photo.master_path:
+        return False
+    path = data / photo.master_path
+    try:
+        st = path.stat()
+        img = pyvips.Image.new_from_file(str(path), access="sequential")
+        if img.get("vips-loader") != "tiffload" or "tile-width" in img.get_fields():
+            return False
+    except OSError, pyvips.Error:
+        return False
+    tmp = path.with_name(f"master.{new_id()}.part")
+    try:
+        img.tiffsave(str(tmp), compression="deflate", predictor="horizontal", tile=True)
+        held = s.execute(update(Photo).where(Photo.id == photo_id).values(id=photo_id))  # lock
+        if not held.rowcount:  # type: ignore[attr-defined]
+            s.rollback()  # deleted meanwhile
+            return False
+        s.refresh(photo)
+        busy = select(Job.id).where(
+            Job.kind.in_(("scan_split", "scan_crop")),
+            Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
+            Job.payload["scan_id"].as_string() == photo.scan_id,
+        )
+        now = path.stat()
+        if s.scalar(busy) is not None or (now.st_size, now.st_mtime_ns) != (
+            st.st_size,
+            st.st_mtime_ns,
+        ):
+            s.rollback()
+            return False
+        render = data / photo.render_path if photo.render_path else None
+        current = render is not None and render.stem == version_key(data, photo)
+        os.replace(tmp, path)
+        if render is not None and current:
+            moved = versions_dir(data, photo.id) / f"{version_key(data, photo)}.jpg"
+            os.replace(render, moved)
+            photo.render_path = str(moved.relative_to(data))
+        s.commit()
+        return True
+    # unreadable pixels or a bad stored setting: left as they are, the job goes on
+    except OSError, pyvips.Error, ValueError:
+        s.rollback()
+        return False
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def masters_retile(payload: dict[str, Any]) -> None:
+    """Job: `retile_master` for every photo that can still be rendered (review, ready), then mark
+    it done so it never runs again (every master cut since v0.8.0 is tiled). The current render
+    moves to the new key; older versions are rendered again when asked for."""
+    data = Settings.from_env().data
+    engine = make_engine(data / "immascan.db")
+    try:
+        for part in (data / "photos").glob("*/master.*.part"):  # a crashed run's leftovers
+            part.unlink(missing_ok=True)
+        with Session(engine) as s:
+            todo = select(Photo.id).where(Photo.status.in_(("review", "ready")))
+            done = sum(retile_master(s, data, pid) for pid in list(s.scalars(todo)))
+            log.info("re-tiled %d masters cut before v0.8.0", done)
+            s.merge(Setting(key="masters_tiled", value=True))
+            s.commit()
+    finally:
+        engine.dispose()
+
+
+jobs.HANDLERS["masters_retile"] = masters_retile
 
 
 def photo_render(payload: dict[str, Any]) -> None:
@@ -1191,6 +1356,51 @@ def colour_auto(
         raise HTTPException(404, "photo_not_found")
     colour = with_tone(db, photo, ColourIn(preset=preset, keep_tone=keep_tone))
     return describe_auto(stats(Settings.from_env().data, photo, colour), colour)
+
+
+ALIKE_LEVELS = 3  # two presets look alike when 99 % of the pixels differ by at most this (8-bit)
+ALIKE_PIXELS = 150_000  # ... on a copy this size, fitted on its own (a seventh of the cost)
+
+
+def alike_presets(db: Session, data: Path, photo: Photo) -> dict[str, list[str]]:
+    """For each preset, the others that look the same on this photo: each fitted and applied as
+    a tap in Review applies it (no overrides, the default tone) on a ~150 kpx copy of the
+    measuring copy, compared per pixel. Five fits on the full measuring copy would take ~3 s
+    (x86) before the first answer; the small copy moves the end points by under a level."""
+    rgb = stats_copy(data, photo)
+    k = max(1, round((rgb.shape[0] * rgb.shape[1] / ALIKE_PIXELS) ** 0.5))
+    small = np.ascontiguousarray(rgb[::k, ::k])
+    img = pyvips.Image.new_from_array(small)
+    looks = {}
+    for preset in PRESETS:
+        c = with_tone(db, photo, ColourIn(preset=preset))  # type: ignore[arg-type]
+        params = colour_params(small, c.advanced, c.preset, c.keep_tone)
+        looks[preset] = global_colour(img, c, params).numpy().astype(np.int16)
+
+    same: dict[str, list[str]] = {p: [] for p in looks}
+    for i, p in enumerate(looks):
+        for q in list(looks)[i + 1 :]:
+            if (np.abs(looks[p] - looks[q]).max(2) > ALIKE_LEVELS).mean() <= 0.01:
+                same[p].append(q)
+                same[q].append(p)
+    return same
+
+
+class PresetsOut(BaseModel):
+    alike: dict[str, list[str]]  # preset -> the presets that look the same on this photo
+
+
+@router.get("/{photo_id}/colour/presets")
+def colour_presets(photo_id: str, db: Db) -> PresetsOut:
+    """Which presets look alike on this photo (the strip says "same as ...")."""
+    data = Settings.from_env().data
+    if (
+        (photo := db.get(Photo, photo_id)) is None
+        or not photo.master_path
+        or not (data / photo.master_path).is_file()
+    ):
+        raise HTTPException(404, "photo_not_found")
+    return PresetsOut(alike=alike_presets(db, data, photo))
 
 
 @router.post("/{photo_id}/colour/lut")

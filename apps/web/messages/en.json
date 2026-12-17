@@ -12,7 +12,7 @@
     "settings": "Settings"
   },
   "header": {"language": "Language", "logout": "Log out", "scanning": "Scanning…", "running": "{count, plural, one {# job running} other {# jobs running}}", "workerDown": "worker not running"},
-  "jobs": {"empty": "No jobs yet.", "kind": "Job", "status": "Status", "created": "Started", "actions": "Actions", "retry": "Retry", "kinds": {"scan": "Scan", "import": "Import", "scan_split": "Split", "scan_crop": "Crop", "photo_render": "Photo processing", "photo_dust": "Dust detection", "photo_faces": "Face detection", "auto_tag_person": "Automatic face tags", "re_embed": "Re-embedding faces", "export": "Export", "cleanup": "Cleanup", "geo_pack": "Place pack", "tile_region": "Map region"}},
+  "jobs": {"empty": "No jobs yet.", "kind": "Job", "status": "Status", "created": "Started", "actions": "Actions", "retry": "Retry", "kinds": {"scan": "Scan", "import": "Import", "scan_split": "Split", "scan_crop": "Crop", "photo_render": "Photo processing", "photo_dust": "Dust detection", "photo_faces": "Face detection", "auto_tag_person": "Automatic face tags", "re_embed": "Re-embedding faces", "export": "Export", "cleanup": "Cleanup", "geo_pack": "Place pack", "tile_region": "Map region", "masters_retile": "Tiling old masters"}},
   "job": {
     "queued": "Waiting…",
     "running": "Working…",
@@ -478,6 +478,7 @@
     "presetAuto": "Picked per photo (automatic)",
     "preset": "Preset",
     "presetHint": "Tap a preset or press Enter to apply it; with a mouse or finger, press and hold to preview it on the photo.",
+    "sameAs": "Same as {preset} on this photo",
     "preset_faded": "Faded colour",
     "preset_cast": "Strong colour cast",
     "preset_bw": "Black and white",

@@ -3,7 +3,7 @@ import {useQuery} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useEffect, useId, useRef, useState} from 'react';
 import {api} from '@/lib/api';
-import {type Advanced, type AutoPick, keepsTone, NO_ADVANCED, PRESETS, type Preset, pickInEffect, pickReason, pickSettings, withPreset} from '@/lib/colour';
+import {type Advanced, type Alike, type AutoPick, keepsTone, NO_ADVANCED, PRESETS, type Preset, pickInEffect, pickReason, pickSettings, sameAs, withPreset} from '@/lib/colour';
 import {createHold} from '@/lib/hold';
 import {ColourAdvanced} from './colour-advanced';
 
@@ -11,8 +11,9 @@ export type Colour = {enabled: boolean; strength: number; clahe: boolean; advanc
 
 /** The presets as a strip of buttons, like a photo app's filters: a tap applies one, a press held
  * HOLD_MS shows it on the big photo (`onPeek`) until released, without applying. Keyboard and
- * screen readers apply with Enter or Space (the peek is a pointer shortcut; Compare covers the rest). */
-function PresetStrip({colour, onApply, onPeek}: {colour: Colour; onApply: (p: Preset) => void; onPeek?: (c: Colour | null) => void}) {
+ * screen readers apply with Enter or Space (the peek is a pointer shortcut; Compare covers the rest).
+ * A preset that looks like an earlier one on this photo says so (`alike`). */
+function PresetStrip({colour, alike, onApply, onPeek}: {colour: Colour; alike?: Alike; onApply: (p: Preset) => void; onPeek?: (c: Colour | null) => void}) {
   const t = useTranslations('restore');
   const hintId = useId();
   const peekRef = useRef(onPeek);
@@ -32,38 +33,48 @@ function PresetStrip({colour, onApply, onPeek}: {colour: Colour; onApply: (p: Pr
   return (
     // while colour is off the buttons are disabled: the strip itself takes focus so it can still be scrolled by keyboard
     <div className="preset-strip" role="group" aria-label={t('preset')} aria-describedby={hintId} tabIndex={colour.enabled ? undefined : 0}>
-      {PRESETS.map((p) => (
-        <button
-          key={p}
-          type="button"
-          className="btn preset-btn"
-          aria-pressed={colour.preset === p}
-          disabled={!colour.enabled}
-          onPointerDown={(e) => {
-            suppressClick.current = false;
-            if ((e.pointerType === 'mouse' && e.button !== 0) || p === colour.preset) return; // nothing to peek at
-            target.current = withPreset(colour, p);
-            hold().down();
-          }}
-          onPointerUp={() => {
-            if (hold().up() === 'hold') suppressClick.current = true;
-          }}
-          onPointerLeave={() => hold().cancel()}
-          onPointerCancel={() => hold().cancel()}
-          onBlur={() => hold().cancel()}
-          onContextMenu={(e) => e.preventDefault()}
-          onKeyDown={() => (suppressClick.current = false)} // a long press may end without a click: never swallow Enter/Space
-          onClick={() => {
-            if (suppressClick.current) {
+      {PRESETS.map((p) => {
+        const same = sameAs(p, alike);
+        return (
+          <button
+            key={p}
+            type="button"
+            className="btn preset-btn"
+            aria-pressed={colour.preset === p}
+            aria-label={same ? t(`preset_${p}`) : undefined} // the name stays the preset's, the "same as" line describes it
+            aria-describedby={same ? `${hintId}-${p}` : undefined}
+            disabled={!colour.enabled}
+            onPointerDown={(e) => {
               suppressClick.current = false;
-              return;
-            }
-            if (p !== colour.preset) onApply(p);
-          }}
-        >
-          {t(`preset_${p}`)}
-        </button>
-      ))}
+              if ((e.pointerType === 'mouse' && e.button !== 0) || p === colour.preset) return; // nothing to peek at
+              target.current = withPreset(colour, p);
+              hold().down();
+            }}
+            onPointerUp={() => {
+              if (hold().up() === 'hold') suppressClick.current = true;
+            }}
+            onPointerLeave={() => hold().cancel()}
+            onPointerCancel={() => hold().cancel()}
+            onBlur={() => hold().cancel()}
+            onContextMenu={(e) => e.preventDefault()}
+            onKeyDown={() => (suppressClick.current = false)} // a long press may end without a click: never swallow Enter/Space
+            onClick={() => {
+              if (suppressClick.current) {
+                suppressClick.current = false;
+                return;
+              }
+              if (p !== colour.preset) onApply(p);
+            }}
+          >
+            {t(`preset_${p}`)}
+            {same && (
+              <small id={`${hintId}-${p}`} className="preset-same">
+                {t('sameAs', {preset: t(`preset_${same}`)})}
+              </small>
+            )}
+          </button>
+        );
+      })}
       <small id={hintId} className="sr-only">
         {t('presetHint')}
       </small>
@@ -76,12 +87,14 @@ function PresetStrip({colour, onApply, onPeek}: {colour: Colour; onApply: (p: Pr
  * in-browser preview; `onPeek` shows a held preset without saving it. */
 export function ColourControls({
   photoId,
+  master,
   colour,
   onChange,
   onLive,
   onPeek,
 }: {
   photoId: string;
+  master: string; // changes when the photo is cut again (its presets are compared on the master)
   colour: Colour;
   onChange: (c: Colour) => void;
   onLive?: (c: Colour) => void;
@@ -103,6 +116,12 @@ export function ColourControls({
     }, 400);
     return () => clearTimeout(timer);
   }, [draft, colour, onChange]);
+  const alike = useQuery({
+    queryKey: ['colour-presets', photoId, master],
+    queryFn: () => api<{alike: Alike}>(`/photos/${photoId}/colour/presets`),
+    enabled: colour.enabled, // the buttons are off otherwise: spare the server the five fits
+    staleTime: Infinity,
+  });
   const {pick} = colour;
   const why = pick && pickReason(pick);
   const inEffect = pick && pickInEffect(colour, pick);
@@ -114,7 +133,7 @@ export function ColourControls({
         <input type="checkbox" checked={colour.enabled} onChange={(e) => onChange({...colour, enabled: e.target.checked})} />
         {t('colourOn')}
       </label>
-      <PresetStrip colour={colour} onApply={(p) => switchTo(withPreset(colour, p))} onPeek={onPeek} />
+      <PresetStrip colour={colour} alike={alike.data?.alike} onApply={(p) => switchTo(withPreset(colour, p))} onPeek={onPeek} />
       <label className="check">
         <input type="checkbox" checked={keepsTone(colour)} disabled={!colour.enabled} onChange={(e) => switchTo({...colour, keep_tone: e.target.checked})} />
         {t('keepTone')}

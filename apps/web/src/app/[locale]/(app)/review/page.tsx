@@ -798,6 +798,7 @@ function Review() {
                   <ColourControls
                     key={photo.id}
                     photoId={photo.id}
+                    master={JSON.stringify(photo.rect ?? null)}
                     colour={photo.colour}
                     onChange={(colour) => patch({colour})}
                     onLive={(colour) => setLive({id: photo.id, colour})}

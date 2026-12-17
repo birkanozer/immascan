@@ -86,6 +86,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     exports.provision(engine, app.state.secret_key)  # IMMASCAN_TARGET_<ID> declarations
     # skips running renders; the dispatcher re-queues this role's crash leftovers when it starts
     restore.queue_missing_renders(engine)
+    restore.queue_retile(engine)  # masters cut before v0.8.0 (strip TIFFs), once
     # dispatch=worker: a worker container runs the rest (`python -m immascan_api.worker`)
     only = Job.kind.in_(jobs.PINNED) if settings.dispatch == "worker" else None
     dispatcher = asyncio.create_task(jobs.run_dispatcher(engine, settings.workers, only))

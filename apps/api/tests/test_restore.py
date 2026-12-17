@@ -320,7 +320,7 @@ def test_colour_settings_in_the_render(data_dir: Path) -> None:
     photo = Photo(master_path="photos/p/master.tif", rotation=0)
 
     def out(**colour: object) -> NDArray[np.float32]:
-        photo.colour = colour
+        photo.colour = {"enabled": True} | colour  # never {}: that renders the automatic pick
         img = restore.process(data_dir, photo)
         assert (img.format, img.bands) == ("uchar", 3)
         return np.asarray(img.numpy() / 255, np.float32)
@@ -666,6 +666,29 @@ def test_photos_without_a_render_get_one_at_start(data_dir: Path) -> None:
         with Session(engine) as s:
             new = s.scalars(select(Job).where(Job.kind == "photo_render", Job.id.not_in(before)))
             assert not list(new)  # the crashed render was re-run, nothing else was queued
+
+
+def test_photos_whose_look_changed_are_rendered_again_at_start(data_dir: Path) -> None:
+    from immascan_api.main import create_app
+
+    with TestClient(create_app()) as c:
+        c.headers["X-ImmaScan"] = "1"
+        c.post("/api/setup", json={"password": "correct horse"})
+        c.post("/api/login", json={"password": "correct horse"})
+        cast, same, *_ = split_page(c, data_dir)
+        url = f"/api/photos/{cast.id}"
+        c.patch(url, json={"colour": {"enabled": True, "preset": "cast"}})
+        idle(c)
+        engine: Engine = c.app.state.engine  # type: ignore[attr-defined]
+        old = data_dir / "photos" / cast.id / "versions" / "0123456789abcdef0123456789abcdef.jpg"
+        (data_dir / str(row(c, cast.id).render_path)).rename(old)  # as a v1.19 key named it
+        kept = row(c, same.id).render_path
+        with Session(engine) as s, s.begin():
+            s.get_one(Photo, cast.id).render_path = str(old.relative_to(data_dir))
+    with TestClient(create_app()) as c:
+        idle(c)
+        assert row(c, cast.id).render_path != str(old.relative_to(data_dir))
+        assert row(c, same.id).render_path == kept  # its key still matches: left alone
 
 
 @needs_embedding_model
@@ -1088,6 +1111,9 @@ def trilinear(table: NDArray[np.uint8], img: NDArray[np.uint8]) -> NDArray[np.fl
     return out
 
 
+ON = {"enabled": True}
+
+
 @pytest.mark.parametrize(
     ("colour", "paper"),
     [
@@ -1096,7 +1122,7 @@ def trilinear(table: NDArray[np.uint8], img: NDArray[np.uint8]) -> NDArray[np.fl
         ({"advanced": {"black_pct": 3, "gamma_r": 1.3, "l_white": 80}}, False),
         ({}, True),  # a yellowed border: the neutral balance gain is in the table too
         ({"advanced": {"balance": 50}}, True),
-        ({"preset": "dark"}, False),  # the L gamma is steepest near black
+        ({"preset": "dark"}, False),  # an underexposed print: its stretch alone (lift 1, m25)
         ({"preset": "sepia"}, False),  # tone kept: chroma shrinks per pixel at the ends
         ({"preset": "bw"}, False),
         ({"preset": "cast", "keep_tone": True}, False),
@@ -1123,7 +1149,8 @@ def test_preview_table_matches_the_render(
         rgb[20:-20, 20:-20] = scene()
     master = (rgb * 255).astype(np.uint8)
     cv2.imwrite(str(folder / "master.tif"), master[..., ::-1])
-    photo = Photo(id="p", master_path="photos/p/master.tif", rotation=0, colour=colour)
+    # never {}: an empty colour is "not decided yet", which renders the automatic pick
+    photo = Photo(id="p", master_path="photos/p/master.tif", rotation=0, colour=colour | ON)
     render = restore.process(data_dir, photo).numpy().astype(np.float32)
     c = restore.ColourIn.model_validate(colour)
     params = restore.stats(data_dir, photo, c)
@@ -1135,11 +1162,7 @@ def test_preview_table_matches_the_render(
     s = c.strength / 100
     preview = np.clip(np.round(master * (1 - s) + trilinear(table, master) * s), 0, 255)
     diff = np.abs(render - preview)
-    # a kept tone keeps its full chroma up to black and white: its colours leave sRGB at the
-    # ends and the table's nodes straddle that edge (see the shortcut in apply_colour)
-    kept = c.keep_tone or (c.preset == "sepia" and c.keep_tone is None)
-    mean, p99, worst = (0.6, 4, 34) if kept else (0.5, 2, 4)
-    assert diff.mean() < mean and np.percentile(diff, 99) <= p99 and diff.max() <= worst
+    assert diff.mean() < 0.5 and np.percentile(diff, 99) <= 2 and diff.max() <= 4
 
 
 @pytest.mark.parametrize(("setting", "sent", "saved"), [
@@ -1163,12 +1186,9 @@ def test_preset_switch_keeps_the_tone_default(
         params={"preset": "bw"} | ({} if sent is None else {"keep_tone": sent}),
     )
     assert (auto.json()["balance"] == 0) is bool(saved)
-    lut = restore.colour_lut(
-        restore.ColourIn(**{**colour, "keep_tone": saved}),
-        restore.stats(
-            data_dir, row(app_client, photo.id), restore.ColourIn(**{**colour, "keep_tone": saved})
-        ),
-    )
+    resolved = restore.ColourIn(**{**colour, "keep_tone": saved})
+    params = restore.stats(data_dir, row(app_client, photo.id), resolved)
+    lut = restore.colour_lut(resolved, params, restore.lut_size(params))
     res = app_client.post(f"{url}/colour/lut", json=colour)
     assert np.frombuffer(res.content, np.uint8).tobytes() == lut.tobytes()
 

@@ -225,6 +225,7 @@ html:has(.editor-workspace.is-multi) { scroll-padding-top: calc(var(--phone-mult
 .preset-btn { flex: 0 0 6.75rem; min-height: 3.25rem; padding: 0.3rem 0.5rem; white-space: normal; line-height: 1.2; font-size: 0.85rem; text-align: center; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .preset-btn[aria-pressed='true'] { border-color: var(--accent); text-decoration: none; }
 .preset-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.preset-same { display: block; margin-top: 0.15rem; font-size: 0.75rem; opacity: 0.8; }
 .editor-tab:not([aria-disabled='true']):hover { background: color-mix(in srgb, currentColor 10%, transparent); }
 .editor-tab[aria-selected='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); font-weight: 600; }
 .editor-tab[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
