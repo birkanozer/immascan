@@ -96,6 +96,72 @@ def test_orientation_model_finds_each_turn(k: int, monkeypatch: pytest.MonkeyPat
     assert imaging.orient(turned, lambda _: []) == (90 * k, False)
 
 
+ORIENT_HEAD = imaging.weights_file(imaging.ORIENT_HEAD)  # before the conftest hides it
+
+
+@pytest.mark.skipif(
+    ORIENT_HEAD is None, reason="orientation-v2 head missing: run scripts/dev_models.sh"
+)
+@pytest.mark.parametrize("k", range(4))
+def test_orientation_v2_model_finds_each_turn(k: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert ORIENT_HEAD is not None
+    monkeypatch.setenv("IMMASCAN_WEIGHTS_DIR", str(ORIENT_HEAD.parent))
+    monkeypatch.setenv("IMMASCAN_ORIENTATION", "v2")
+    monkeypatch.setattr(imaging, "ORIENT_MODEL", "absent")  # v2 or nothing
+    turned = np.ascontiguousarray(np.rot90(cv2.imread(str(FIXTURE)), k))
+    probs = imaging.orientation_probs(turned)
+    assert probs is not None, "v2 head or DINOv2 weights do not match their pinned sha256"
+    assert int(probs.argmax()) * 90 == 90 * k
+
+
+def fake_tokens(x: NDArray[np.float32]) -> NDArray[np.float32]:
+    """Stand-in DINOv2: CLS dimension 0 = how red the top-left corner is (upright marker)."""
+    t = np.zeros((len(x), 261, 8), np.float32)
+    t[:, 0, 0] = x[:, :40, :40, 0].mean((1, 2))  # RGB: channel 0 is red
+    return t
+
+
+def head_file(folder: Path) -> Path:
+    """A v2 head that reads CLS dimension 0 only (w0: 17 x 8 rows, one score)."""
+    w0 = np.zeros((17 * 8, 1), np.float32)
+    w0[0] = 5
+    np.savez(path := folder / imaging.ORIENT_HEAD, w0=w0, b0=np.zeros(1, np.float32))
+    return path
+
+
+@pytest.fixture
+def v2_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A pinned v2 head in the weights dir, the stand-in backbone, IMMASCAN_ORIENTATION=v2."""
+    from immascan_api import embeddings
+
+    head = head_file(tmp_path)
+    monkeypatch.setenv("IMMASCAN_WEIGHTS_DIR", str(tmp_path))
+    monkeypatch.setenv("IMMASCAN_ORIENTATION", "v2")
+    monkeypatch.setattr(
+        imaging, "ORIENT_HEAD_SHA256", hashlib.sha256(head.read_bytes()).hexdigest()
+    )
+    monkeypatch.setattr(embeddings, "tokens", fake_tokens)
+    return head
+
+
+@pytest.mark.parametrize("k", range(4))
+def test_orientation_v2_scores_the_turns(k: int, v2_head: Path) -> None:
+    probs = imaging.orientation_probs(marked(k))  # turned k * 90° clockwise
+    assert probs is not None and probs.shape == (4,) and abs(float(probs.sum()) - 1) < 1e-5
+    assert int(probs.argmax()) == (4 - k) % 4 and probs.max() > 0.9  # turn it back
+    assert imaging.orient(marked(k), lambda _: []) == ((360 - 90 * k) % 360, False)
+
+
+def test_orientation_v2_only_when_asked(v2_head: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("IMMASCAN_ORIENTATION")
+    assert imaging.orientation_probs(marked(1)) is None  # v1, absent here: faces only
+
+
+def test_orientation_v2_off_pin_falls_back(v2_head: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(imaging, "ORIENT_HEAD_SHA256", "0" * 64)
+    assert imaging.orientation_probs(marked(1)) is None  # v1, absent here: faces only
+
+
 def test_tilted_upside_down_print_ends_upright_and_straight(
     app_client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

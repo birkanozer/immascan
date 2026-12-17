@@ -108,6 +108,7 @@ To build the images yourself, use the repository's `compose.yaml` (`image: immas
 | `IMMASCAN_TRUSTED_PROXIES` | empty | Reverse proxy IPs whose `X-Forwarded-Proto` is trusted (Secure cookie). |
 | `IMMASCAN_MAX_UPLOAD_MB` | `500` | Largest upload accepted by the import box, in MB. |
 | `IMMASCAN_WORKERS` | `1` | Jobs run at once by one process; set it on the `worker` service. |
+| `IMMASCAN_ORIENTATION` | `v1` | `v2` turns photos without clear faces with orientation model v2: more often right, fewer "orientation unsure", about half a second per photo instead of 20 ms (set it on the `worker` service too). |
 | `IMMASCAN_TARGET_<ID>` | unset | An export target declared here, with `_SECRET_FILE` / `_KEY_FILE`: see [Targets from the compose file](#targets-from-the-compose-file). |
 
 ```yaml
@@ -607,6 +608,7 @@ ImmaScan is source-available under the [PolyForm Noncommercial License 1.0.0](LI
 | MI-GAN | filling larger dust and scratch defects | MIT (weights); trained on Places2, whose terms are research-oriented | in the image (fetched at build, sha256-pinned) |
 | DINOv2 ViT-S/14 with registers (8-bit ONNX) | near-duplicate detection | Apache-2.0 | in the image (fetched at build, sha256-pinned) |
 | orientation-v1 (our own) | orientation of photos without clear faces | PolyForm Noncommercial 1.0.0; start weights BSD-3-Clause (torchvision); trained on CC BY 2.0 Open Images photos, each author credited in the `images.csv.gz` asset of the [`orientation-v1` release](https://github.com/birkanozer/immascan/releases/tag/orientation-v1) | fetched at build from that release ([model card](models/orientation/MODEL_CARD.md)) |
+| orientation-v2 (our own, opt-in) | orientation with `IMMASCAN_ORIENTATION=v2` | PolyForm Noncommercial 1.0.0; a head on the DINOv2 model above (Apache-2.0); trained on the same CC BY 2.0 photos as v1, each author credited in the `images.csv.gz` asset of the [`orientation-v1` release](https://github.com/birkanozer/immascan/releases/tag/orientation-v1) | fetched at build from the [`orientation-v2` release](https://github.com/birkanozer/immascan/releases/tag/orientation-v2) ([model card](models/orientation/MODEL_CARD.md)) |
 | InsightFace buffalo_l, buffalo_s | more accurate recognition | non-commercial | never in an image: the face recognition runner downloads them into its volume after you accept the licence in Settings |
 
 Licence texts ship next to the weights in the image. No model weights are downloaded at run time unless you accept InsightFace's licence for the face recognition runner. Exiftool and SANE (`scanimage`) are used as separate programs, never linked.

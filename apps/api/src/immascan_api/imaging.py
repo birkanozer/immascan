@@ -13,6 +13,7 @@ import numpy as np
 import pyvips
 from numpy.typing import NDArray
 
+from immascan_api.config import Settings
 from immascan_api.jobs import JobError
 from immascan_api.models import Photo
 
@@ -361,10 +362,43 @@ def _orient_session(path: Path) -> Any:
     return ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
 
 
-def orientation_probs(bgr: NDArray[np.uint8]) -> NDArray[np.float32] | None:
-    """The classifier's probability for each rotation (index k = turn 90k° clockwise to show it
-    upright), None without its weights. Input as trained: squashed to 224 px, RGB. Averaged over
-    the photo's 4 quarter turns (+1.5 points held-out, confident errors more than halved)."""
+ORIENT_HEAD = "orientation-v2.npz"  # ours: a head on DINOv2-S tokens; models/orientation/
+ORIENT_HEAD_SHA256 = "175ecb6c792cec63cac45b767a8420619916bed477730d66fdb5b1137880f788"
+
+
+@cache
+def _orient_head(path: Path) -> list[NDArray[np.float32]] | None:
+    """The head's layers (w0, b0, w1, b1, ...); None when the file does not match its pin."""
+    if hashlib.sha256(path.read_bytes()).hexdigest() != ORIENT_HEAD_SHA256:
+        return None
+    with np.load(path, allow_pickle=False) as z:
+        return [z[f"{k}{i}"] for i in range(len(z.files) // 2) for k in "wb"]
+
+
+def _probs_v2(bgr: NDArray[np.uint8]) -> NDArray[np.float32] | None:
+    """orientation-v2: the head scores how upright each of the photo's 4 quarter turns looks, a
+    softmax over them picks one. None without its head or the DINOv2 weights."""
+    from immascan_api import embeddings  # here: embeddings imports this module
+
+    path = weights_file(ORIENT_HEAD)
+    if path is None or (layers := _orient_head(path)) is None:
+        return None
+    x = embeddings.prep(np.ascontiguousarray(bgr[..., ::-1]))
+    # one batch of the 4 turns, as trained: the 8-bit backbone quantizes per batch
+    if (tokens := embeddings.tokens(np.stack([np.rot90(x, j) for j in range(4)]))) is None:
+        return None
+    h = pool_tokens(tokens).reshape(4, -1)
+    for i in range(0, len(layers), 2):
+        h = h @ layers[i] + layers[i + 1]
+        h = np.maximum(h, 0) if i + 2 < len(layers) else h
+    e = np.exp(h[:, 0] - h[:, 0].max())
+    # turn j (counter-clockwise) upright = turn the photo (4 - j) % 4 times clockwise
+    return np.asarray(np.roll((e / e.sum())[::-1], 1), np.float32)
+
+
+def _probs_v1(bgr: NDArray[np.uint8]) -> NDArray[np.float32] | None:
+    """orientation-v1, averaged over the photo's 4 quarter turns (+1.5 points held-out, confident
+    errors more than halved). None without its weights."""
     path = weights_file(ORIENT_MODEL)
     if path is None or (session := _orient_session(path)) is None:
         return None
@@ -372,6 +406,25 @@ def orientation_probs(bgr: NDArray[np.uint8]) -> NDArray[np.float32] | None:
     turns = np.stack([np.rot90(rgb, j) for j in range(4)])  # j more turns: class k reads k + j
     p = np.asarray(session.run(None, {"image": turns})[0], np.float32)
     return np.mean([np.roll(p[j], -j) for j in range(4)], axis=0, dtype=np.float32)
+
+
+def orientation_probs(bgr: NDArray[np.uint8]) -> NDArray[np.float32] | None:
+    """The classifier's probability for each rotation (index k = turn 90k° clockwise to show it
+    upright), None without weights. orientation-v1 unless IMMASCAN_ORIENTATION=v2 asks for v2
+    and its head and the DINOv2 weights are there: v2 is 3-4 points better but ~30x slower on
+    the CPU and short of its 95 % target (reports/*_orientation-v2). Input: BGR, any size."""
+    if Settings.from_env().orientation == "v2" and (p := _probs_v2(bgr)) is not None:
+        return p
+    return _probs_v1(bgr)
+
+
+def pool_tokens(tokens: NDArray[np.float32]) -> NDArray[np.float32]:
+    """orientation-v2's input from DINOv2 tokens (N x 261 x C): CLS and the 16 x 16 patches
+    averaged to a 4 x 4 grid, N x 17 x C. The grid keeps where things are (sky above, ground
+    below), which a pooled vector loses."""
+    n, c = tokens.shape[0], tokens.shape[2]
+    grid = tokens[:, 5:].reshape(n, 4, 4, 4, 4, c).mean((2, 4)).reshape(n, 16, c)
+    return np.concatenate([tokens[:, :1], grid], axis=1)
 
 
 def orient(

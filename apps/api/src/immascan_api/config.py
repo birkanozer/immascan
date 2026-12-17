@@ -16,6 +16,7 @@ class Settings:
     dispatch: str  # api: this process runs every job; worker: only scans, a worker the rest
     model_runner: str  # the compose runner, registered when it answers; empty: none
     model_runner_token: Path  # its token (its volume, read-only); sent to that URL only
+    orientation: str  # v1 (default) or v2: the classifier for photos without clear faces
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -31,6 +32,9 @@ class Settings:
         dispatch = env("IMMASCAN_DISPATCH", "api")
         if dispatch not in ("api", "worker"):
             raise ValueError(f"IMMASCAN_DISPATCH must be api or worker, got {dispatch!r}")
+        orientation = env("IMMASCAN_ORIENTATION", "v1")
+        if orientation not in ("v1", "v2"):
+            raise ValueError(f"IMMASCAN_ORIENTATION must be v1 or v2, got {orientation!r}")
         return cls(
             data=Path(env("IMMASCAN_DATA", "/data")),
             workers=num("IMMASCAN_WORKERS", 1),
@@ -45,4 +49,5 @@ class Settings:
                 env("IMMASCAN_MODEL_RUNNER_TOKEN", "/model-runner/runner-token")
             ),
             geonames_url=env("IMMASCAN_GEONAMES_URL", "https://download.geonames.org/export/dump"),
+            orientation=orientation,
         )

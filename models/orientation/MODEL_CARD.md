@@ -48,3 +48,46 @@ face-vote combination: `reports/20261210_1405_orientation-model/report.md`.
 - Photos with no natural "up" (top-down shots, textures, close-ups of flat objects) are guesses;
   the API marks them "orientation unsure" when the top probability is below 0.9.
 - Trained on modern colour photos with simulated ageing, not on scanned prints.
+
+# orientation-v2: uprightness head on DINOv2 ViT-S/14 (opt-in)
+
+Picks which of a photo's four quarter turns is upright. Off by default: ImmaScan uses it only
+with `IMMASCAN_ORIENTATION=v2`, since it is about 30x slower than v1 on the CPU and short of
+its 95 % target (`orientation_probs` in `apps/api/src/immascan_api/imaging.py`).
+
+| | |
+|---|---|
+| File | `orientation-v2.npz`, GitHub release asset `orientation-v2` of this repo, not in git |
+| sha256 | `175ecb6c792cec63cac45b767a8420619916bed477730d66fdb5b1137880f788` |
+| Size | 26,610 bytes |
+| Architecture | One linear layer (`w0` 6528 x 1, `b0`), applied in numpy, on the frozen tokens of `dinov2_with_registers_small_quantized.onnx` (DINOv2 ViT-S/14 with registers, onnx-community 8-bit export, Apache-2.0; the near-duplicate model, so no second backbone) |
+| Licence | PolyForm Noncommercial 1.0.0, like the repo |
+| Input | The photo squashed to 224 x 224 (`embeddings.prep`), its 4 quarter turns run as one batch (the 8-bit export quantizes per batch); per turn CLS plus the 16 x 16 patch tokens averaged to a 4 x 4 grid (`imaging.pool_tokens`), 17 x 384 flattened |
+| Output | One score per turn; a softmax over the 4 turns (temperature folded into the weights) gives P(turn j is upright), mapped to the API's "turn 90k° clockwise" |
+
+## Training data
+
+The same 50,985-photo list as v1 (`images.csv`, the `orientation-v1` release asset; same seed,
+same author split), of which v2 used the first 6,144 training photos (by image id), the first
+512 validation photos (temperature) and the full test split. Each training photo was seen once:
+one random crop (75-100 % per side), mirror and, on 60 %, the old-print look, at its 4 turns.
+Code: `tools/orientation/` (`features.py`, `train_head.py`).
+
+## Accuracy
+
+Test split (the same 2,721 author-disjoint photos as v1, 512 of which chose the head design),
+each photo clean and with the
+old-print look; its 4 turns are one batch, so all four get the same answer. Top-1: 93.2 % clean,
+92.3 % with the old-print look (v1: 90.2 % / 88.4 %; target 95 % / 90 %, clean missed). At the
+API's unsure cut (p 0.9) 20 % (clean) to 23 % (old-print look) of photos are flagged unsure and
+0.40 % (clean) / 0.55 % (old-print look) get a confident wrong turn (v1: 32-40 % unsure,
+0.48 % / 0.37 % wrong and sure). On the 512 untouched test photos (512-1023): 94.0 % / 93.0 %.
+Details:
+`reports/20261217_0541_orientation-v2/report.md`.
+
+## Limits
+
+- Same as v1: photos with no natural "up" are guesses; trained on modern photos with simulated
+  ageing, not on scanned prints.
+- On the CPU it costs one DINOv2-S pass per turn: about 0.5 s per photo on an x86 laptop
+  (v1: ~20 ms); a Raspberry Pi is untested.

@@ -44,7 +44,7 @@ def no_learned_models(
     """Results on synthetic prints must not depend on whether this host has the orientation or
     the embedding model (synthetic prints look alike to DINOv2: cosine up to ~0.94): tests see
     the other weights only (a test that wants one points the dir back)."""
-    hidden = {imaging.ORIENT_MODEL, embeddings.MODEL_FILE}
+    hidden = {imaging.ORIENT_MODEL, imaging.ORIENT_HEAD, embeddings.MODEL_FILE}
     real = next(filter(None, map(imaging.weights_file, hidden)), None)
     if real is None:
         return

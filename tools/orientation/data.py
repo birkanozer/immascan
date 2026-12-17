@@ -114,6 +114,9 @@ def main() -> None:
     meta.mkdir(parents=True, exist_ok=True)
     images.mkdir(exist_ok=True)
     rows = select(meta, a.count, a.seed)
+    # test and validation first, so evaluation can start while the training photos still load
+    order = {"test": 0, "val": 1, "train": 2}
+    rows.sort(key=lambda r: (order[split_of(r["AuthorProfileURL"])], r["ImageID"]))
     with ThreadPoolExecutor(32) as pool:
         ok = list(pool.map(lambda r: download(r, images), rows))
     rows = [r for r, good in zip(rows, ok, strict=True) if good]
@@ -122,7 +125,7 @@ def main() -> None:
     with ATTRIBUTION.open("w", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow(["image_id", "split", "source", "author", "author_profile", "licence"])
-        for r in rows:
+        for r in sorted(rows, key=lambda r: r["ImageID"]):
             row = [r["OriginalLandingURL"], r["Author"], r["AuthorProfileURL"], r["License"]]
             w.writerow([r["ImageID"], split_of(r["AuthorProfileURL"]), *row])
 

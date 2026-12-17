@@ -44,13 +44,27 @@ def _session(path: Path) -> Any:
     return ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
 
 
-def embed(rgb: NDArray[np.uint8]) -> NDArray[np.float32] | None:
-    """Unit CLS vectors of the photo (RGB, any size) and its three other quarter turns, shape
-    (4, 384), row k turned 90k° clockwise; row 0 is the one stored. None without the weights."""
+def prep(rgb: NDArray[np.uint8]) -> NDArray[np.float32]:
+    """The photo (RGB, any size) as the model reads it: squashed to SIDE x SIDE, normalised, HWC."""
+    small = cv2.resize(rgb, (SIDE, SIDE), interpolation=cv2.INTER_AREA)
+    return np.asarray((small / np.float32(255) - MEAN) / STD, np.float32)
+
+
+def tokens(x: NDArray[np.float32]) -> NDArray[np.float32] | None:
+    """Last-layer tokens of N prepped inputs (N x SIDE x SIDE x 3): N x 261 x 384, i.e. CLS, 4
+    registers, then the 16 x 16 patches row by row. None without the weights."""
     if not available():
         return None
     session = _session(imaging.weights_file(MODEL_FILE))
-    x = (cv2.resize(rgb, (SIDE, SIDE), interpolation=cv2.INTER_AREA) / np.float32(255) - MEAN) / STD
-    turns = np.stack([np.rot90(x, -k) for k in range(4)]).transpose(0, 3, 1, 2)
-    cls = np.asarray(session.run(None, {"pixel_values": np.ascontiguousarray(turns)})[0][:, 0])
+    x = np.ascontiguousarray(x.transpose(0, 3, 1, 2))
+    return np.asarray(session.run(None, {"pixel_values": x})[0], np.float32)
+
+
+def embed(rgb: NDArray[np.uint8]) -> NDArray[np.float32] | None:
+    """Unit CLS vectors of the photo (RGB, any size) and its three other quarter turns, shape
+    (4, 384), row k turned 90k° clockwise; row 0 is the one stored. None without the weights."""
+    x = prep(rgb)
+    if (t := tokens(np.stack([np.rot90(x, -k) for k in range(4)]))) is None:
+        return None
+    cls = t[:, 0]
     return np.asarray(cls / np.linalg.norm(cls, axis=1, keepdims=True), np.float32)

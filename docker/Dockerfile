@@ -22,12 +22,12 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable --package immascan-api
 
 # SFace (Apache-2.0, OpenCV Zoo), MI-GAN (MIT), DINOv2 ViT-S/14 with registers (Apache-2.0, the
-# onnx-community 8-bit export) and our orientation classifier (a release asset of this repo,
-# models/orientation/MODEL_CARD.md) are fetched here and not kept in the repo. The sha256 values
-# below are plain on purpose: they pin the files (also in weights/SOURCES.md and
-# scripts/dev_models.sh), and the API checks the weights' hash again at run time. The SFace,
-# MI-GAN and DINOv2 licences ask for their text to travel with the weights: fetched from a pinned
-# commit.
+# onnx-community 8-bit export) and our orientation classifiers (release assets of this repo,
+# models/orientation/MODEL_CARD.md; v2 is a head on that DINOv2 file) are fetched here and not
+# kept in the repo. The sha256 values below are plain on purpose: they pin the files (also in
+# weights/SOURCES.md and scripts/dev_models.sh), and the API checks the weights' hash again at
+# run time. The SFace, MI-GAN and DINOv2 licences ask for their text to travel with the weights:
+# fetched from a pinned commit.
 FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58 AS weights
 RUN mkdir /weights && python - <<'EOF'
 import hashlib, urllib.error, urllib.request
@@ -36,7 +36,7 @@ migan = "https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da
 migan_repo = "https://github.com/Picsart-AI-Research/MI-GAN/raw/2b793c5ece43f4253e32d4afc257120a5deed6f5/"
 dino = "https://huggingface.co/onnx-community/dinov2-with-registers-small/resolve/ec7abea1a8757ec4f9f7b26399d31234ffaa6e6a/onnx/"
 dino_repo = "https://raw.githubusercontent.com/facebookresearch/dinov2/7764ea0f912e53c92e82eb78a2a1631e92725fc8/"
-ours = "https://github.com/birkanozer/immascan/releases/download/orientation-v1/"
+ours = "https://github.com/birkanozer/immascan/releases/download/"
 files = [  # (url, name here, sha256)
     (sface + "face_recognition_sface_2021dec.onnx", "face_recognition_sface_2021dec.onnx",
      "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"),
@@ -50,15 +50,17 @@ files = [  # (url, name here, sha256)
      "d7d5064eb17fd64cc6d1823198939180dd0ee7d274f78a12b9d6463037afacf9"),
     (dino_repo + "LICENSE", "dinov2_with_registers_small_quantized.LICENSE",
      "600cc67cc4cb2f5ea317dcfc687ad1c74dc4bec8782bbe9db0afd83513b935b7"),
-    (ours + "orientation-v1.onnx", "orientation-v1.onnx",
+    (ours + "orientation-v1/orientation-v1.onnx", "orientation-v1.onnx",
      "89991849c486286ae058c116bd169419bbca7acca78d997e7f71d1ba2bffc5af"),
+    (ours + "orientation-v2/orientation-v2.npz", "orientation-v2.npz",
+     "175ecb6c792cec63cac45b767a8420619916bed477730d66fdb5b1137880f788"),
 ]
 for url, name, sha in files:
     try:
         data = urllib.request.urlopen(url, timeout=300).read()
     except urllib.error.HTTPError as e:
-        # shortcut: the orientation model is skipped until its release asset is published (the
-        # API then orients by faces only), drop this once it is
+        # shortcut: our orientation models are skipped until their release assets are published
+        # (the API then falls back to v1, or to faces only), drop this once they are
         if e.code == 404 and url.startswith(ours):
             print("not published yet, skipped:", name)
             continue

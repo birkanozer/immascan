@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.20.0] - 2026-12-17
+
+### Added
+
+- Orientation model v2 (m15), opt-in with `IMMASCAN_ORIENTATION=v2`: a small head of our own on the DINOv2 ViT-S/14 model the app already ships for near-duplicates, which scores how upright each of a photo's four quarter turns looks. On the test split (2,721 photos, 512 of which chose the head design) it is right on 93.2 % (clean) and 92.3 % (old-print look), against v1's 90.2 % and 88.4 % (94.0 % / 93.0 % on the 512 untouched test photos), and flags fewer photos "orientation unsure" (20-23 % instead of 32-40 %); confident mistakes are 0.40 % clean and 0.55 % with the old-print look, against v1's 0.48 % and 0.37 %. It stays off by default: it misses its 95 % target on clean photos and takes about half a second per photo on the CPU, where v1 takes about 20 ms. A larger DINOv2 ViT-B/14 reached about 96 % on both (512 untouched test photos, 1,024 training photos), at 3.3 times the cost of ViT-S; it is not shipped (`reports/20261217_0541_orientation-v2/`). The head (26 KB, `orientation-v2.npz`, sha256-pinned) comes from the `orientation-v2` release asset, fetched at image build and by `scripts/dev_models.sh` and skipped while unpublished; v1 is used when it is absent or does not match its pin.
 ## [v1.19.1] - 2026-12-17
 
 ### Fixed
