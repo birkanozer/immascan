@@ -49,11 +49,13 @@ face-vote combination: `reports/20261210_1405_orientation-model/report.md`.
   the API marks them "orientation unsure" when the top probability is below 0.9.
 - Trained on modern colour photos with simulated ageing, not on scanned prints.
 
-# orientation-v2: uprightness head on DINOv2 ViT-S/14 (opt-in)
+# orientation-v2: uprightness head on DINOv2 ViT-S/14
 
-Picks which of a photo's four quarter turns is upright. Off by default: ImmaScan uses it only
-with `IMMASCAN_ORIENTATION=v2`, since it is about 30x slower than v1 on the CPU and short of
-its 95 % target (`orientation_probs` in `apps/api/src/immascan_api/imaging.py`).
+Picks which of a photo's four quarter turns is upright. Ships in the image next to v1 (m31); a
+benchmark at the first start (`apps/api/src/immascan_api/orientation.py`, 10 public-domain photos)
+makes it the model for new photos when it averages under 1 s per photo on that machine, else v1
+stays. It is about 30x slower than v1 on the CPU and short of its 95 % target. Settings > Orientation
+model and `IMMASCAN_ORIENTATION` override the pick.
 
 | | |
 |---|---|

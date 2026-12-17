@@ -168,7 +168,7 @@ def test_tilted_upside_down_print_ends_upright_and_straight(
     """Deskew first (the fine angle, from the cut), then the quarter turn: a print lying 4°
     off and upside down comes out with its dark sky on top and its horizon level."""
 
-    def dark_top(bgr: NDArray[np.uint8]) -> NDArray[np.float32]:  # stand-in for the model
+    def dark_top(bgr: NDArray[np.uint8], model: str | None = None) -> NDArray[np.float32]:
         tops = [np.rot90(bgr, -k)[: bgr.shape[0] // 5].mean() for k in range(4)]
         probs = np.zeros(4, np.float32)
         probs[int(np.argmin(tops))] = 1

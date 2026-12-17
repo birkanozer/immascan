@@ -31,7 +31,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # fetched from a pinned commit.
 FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58 AS weights
 RUN mkdir /weights && python - <<'EOF'
-import hashlib, urllib.error, urllib.request
+import hashlib, urllib.request
 sface = "https://github.com/opencv/opencv_zoo/raw/26cc381e/models/face_recognition_sface/"
 migan = "https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/"
 migan_repo = "https://github.com/Picsart-AI-Research/MI-GAN/raw/2b793c5ece43f4253e32d4afc257120a5deed6f5/"
@@ -65,15 +65,7 @@ files = [  # (url, name here, sha256)
      "175ecb6c792cec63cac45b767a8420619916bed477730d66fdb5b1137880f788"),
 ]
 for url, name, sha in files:
-    try:
-        data = urllib.request.urlopen(url, timeout=300).read()
-    except urllib.error.HTTPError as e:
-        # shortcut: our orientation models are skipped until their release assets are published
-        # (the API then falls back to v1, or to faces only), drop this once they are
-        if e.code == 404 and url.startswith(ours):
-            print("not published yet, skipped:", name)
-            continue
-        raise
+    data = urllib.request.urlopen(url, timeout=300).read()
     assert hashlib.sha256(data).hexdigest() == sha, f"sha256 mismatch: {name}"
     open("/weights/" + name, "wb").write(data)
 EOF

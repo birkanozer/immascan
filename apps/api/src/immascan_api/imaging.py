@@ -408,12 +408,23 @@ def _probs_v1(bgr: NDArray[np.uint8]) -> NDArray[np.float32] | None:
     return np.mean([np.roll(p[j], -j) for j in range(4)], axis=0, dtype=np.float32)
 
 
-def orientation_probs(bgr: NDArray[np.uint8]) -> NDArray[np.float32] | None:
+def v2_ready() -> bool:
+    """orientation-v2 can run: its head and the DINOv2 weights are there and match their pins.
+    Hashes each file once per process; loads no model."""
+    from immascan_api import embeddings  # here: embeddings imports this module
+
+    path = weights_file(ORIENT_HEAD)
+    return path is not None and _orient_head(path) is not None and embeddings.available()
+
+
+def orientation_probs(
+    bgr: NDArray[np.uint8], model: str | None = None
+) -> NDArray[np.float32] | None:
     """The classifier's probability for each rotation (index k = turn 90k° clockwise to show it
-    upright), None without weights. orientation-v1 unless IMMASCAN_ORIENTATION=v2 asks for v2
-    and its head and the DINOv2 weights are there: v2 is 3-4 points better but ~30x slower on
-    the CPU and short of its 95 % target (reports/*_orientation-v2). Input: BGR, any size."""
-    if Settings.from_env().orientation == "v2" and (p := _probs_v2(bgr)) is not None:
+    upright), None without weights. orientation-v1 unless `model` (default: IMMASCAN_ORIENTATION)
+    is v2 and its head and the DINOv2 weights are there: v2 is 3-4 points better but ~30x slower
+    on the CPU (reports/*_orientation-v2; `orientation.py` picks one). Input: BGR, any size."""
+    if (model or Settings.from_env().orientation) == "v2" and (p := _probs_v2(bgr)) is not None:
         return p
     return _probs_v1(bgr)
 
@@ -428,22 +439,28 @@ def pool_tokens(tokens: NDArray[np.float32]) -> NDArray[np.float32]:
 
 
 def orient(
-    bgr: NDArray[np.uint8], faces: Faces = yunet_faces, classify: Classify | None = None
+    bgr: NDArray[np.uint8],
+    faces: Faces = yunet_faces,
+    classify: Classify | None = None,
+    model: str | None = None,
 ) -> tuple[int, bool]:
     """(rotation clockwise to show the photo upright, unsure). Run on the cut, which is already
     deskewed. Clear faces decide: vote over the 4 rotations by the summed face confidence (the
     face count matters more than size, since YuNet still fires on one large upside-down face).
     Otherwise the classifier decides; unsure when it is below ORIENT_SURE, or confident and at
-    odds with the faces. Without faces or the classifier: rotation 0, unsure."""
+    odds with the faces. Without faces or the classifier: rotation 0, unsure. `model`: v1 or v2
+    (`orientation.active`)."""
     scale = ORIENT_LONG_SIDE / max(bgr.shape[:2])
-    small = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    small = np.ascontiguousarray(
+        cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA), np.uint8
+    )
     scores = {
         (360 - 90 * k) % 360: sum(faces(np.ascontiguousarray(np.rot90(small, k)))) for k in range(4)
     }
     best, second = sorted(scores.values(), reverse=True)[:2]
     rotation = max(scores, key=scores.__getitem__) if best else 0
     faces_unsure = best < 1.5 * second or best == 0
-    probs = (classify or orientation_probs)(np.ascontiguousarray(small))
+    probs = classify(small) if classify else orientation_probs(small, model)
     if probs is None:
         return rotation, faces_unsure
     guess, sure = 90 * int(probs.argmax()), float(probs.max()) >= ORIENT_SURE

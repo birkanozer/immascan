@@ -16,7 +16,7 @@ class Settings:
     dispatch: str  # api: this process runs every job; worker: only scans, a worker the rest
     model_runner: str  # the compose runner, registered when it answers; empty: none
     model_runner_token: Path  # its token (its volume, read-only); sent to that URL only
-    orientation: str  # v1 (default) or v2: the classifier for photos without clear faces
+    orientation: str | None  # v1 or v2 forces the classifier; None: Settings decides (m31)
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -32,8 +32,8 @@ class Settings:
         dispatch = env("IMMASCAN_DISPATCH", "api")
         if dispatch not in ("api", "worker"):
             raise ValueError(f"IMMASCAN_DISPATCH must be api or worker, got {dispatch!r}")
-        orientation = env("IMMASCAN_ORIENTATION", "v1")
-        if orientation not in ("v1", "v2"):
+        orientation = env("IMMASCAN_ORIENTATION") or None
+        if orientation not in (None, "v1", "v2"):
             raise ValueError(f"IMMASCAN_ORIENTATION must be v1 or v2, got {orientation!r}")
         return cls(
             data=Path(env("IMMASCAN_DATA", "/data")),

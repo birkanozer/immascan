@@ -10,14 +10,13 @@ set -euo pipefail
 dest="$HOME/.cache/immascan/models"
 mkdir -p "$dest"
 
-fetch() {  # name url sha256 [optional]
+fetch() {  # name url sha256
     if [ -f "$dest/$1" ] && echo "$3  $dest/$1" | sha256sum -c --status; then
         echo "ok      $1"
         return
     fi
     if ! curl -fsSL -o "$dest/$1.part" "$2"; then
         rm -f "$dest/$1.part"
-        [ "${4:-}" = optional ] && echo "skipped $1 (not published yet)" && return
         return 1
     fi
     echo "$3  $dest/$1.part" | sha256sum -c -
@@ -40,7 +39,7 @@ fetch en_PP-OCRv3_rec_infer.onnx "$rapidocr/PP-OCRv3/en_PP-OCRv3_rec_infer.onnx"
     ef7abd8bd3629ae57ea2c28b425c1bd258a871b93fd2fe7c433946ade9b5d9ea
 fetch orientation-v1.onnx \
     https://github.com/birkanozer/immascan/releases/download/orientation-v1/orientation-v1.onnx \
-    89991849c486286ae058c116bd169419bbca7acca78d997e7f71d1ba2bffc5af optional
+    89991849c486286ae058c116bd169419bbca7acca78d997e7f71d1ba2bffc5af
 fetch orientation-v2.npz \
     https://github.com/birkanozer/immascan/releases/download/orientation-v2/orientation-v2.npz \
-    175ecb6c792cec63cac45b767a8420619916bed477730d66fdb5b1137880f788 optional
+    175ecb6c792cec63cac45b767a8420619916bed477730d66fdb5b1137880f788

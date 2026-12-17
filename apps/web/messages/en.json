@@ -14,7 +14,7 @@
   "theme": {"title": "Appearance", "label": "Colour theme", "system": "Same as this device", "light": "Light", "dark": "Dark"},
   "help": {"label": "About this setting"},
   "header": {"language": "Language", "logout": "Log out", "scanning": "Scanning…", "running": "{count, plural, one {# job running} other {# jobs running}}", "workerDown": "worker not running"},
-  "jobs": {"all": "All", "more": "Load more", "statuses": {"queued": "Waiting", "running": "Working", "done": "Done", "failed": "Failed"}, "empty": "No jobs yet.", "kind": "Job", "status": "Status", "created": "Started", "actions": "Actions", "retry": "Retry", "kinds": {"scan": "Scan", "import": "Import", "scan_split": "Split", "scan_crop": "Crop", "photo_render": "Photo processing", "photo_dust": "Dust detection", "photo_faces": "Face detection", "auto_tag_person": "Automatic face tags", "re_embed": "Re-embedding faces", "export": "Export", "cleanup": "Cleanup", "geo_pack": "Place pack", "tile_region": "Map region", "masters_retile": "Tiling old masters", "photo_ocr": "Printed text"}},
+  "jobs": {"all": "All", "more": "Load more", "statuses": {"queued": "Waiting", "running": "Working", "done": "Done", "failed": "Failed"}, "empty": "No jobs yet.", "kind": "Job", "status": "Status", "created": "Started", "actions": "Actions", "retry": "Retry", "kinds": {"scan": "Scan", "import": "Import", "scan_split": "Split", "scan_crop": "Crop", "photo_render": "Photo processing", "photo_dust": "Dust detection", "photo_faces": "Face detection", "auto_tag_person": "Automatic face tags", "re_embed": "Re-embedding faces", "export": "Export", "cleanup": "Cleanup", "geo_pack": "Place pack", "tile_region": "Map region", "masters_retile": "Tiling old masters", "orientation_benchmark": "Orientation benchmark", "photo_ocr": "Printed text"}},
   "job": {
     "queued": "Waiting…",
     "running": "Working…",
@@ -847,6 +847,33 @@
     "preset": "Per preset",
     "always": "Always",
     "never": "Never"
+  },
+  "orientation": {
+    "title": "Orientation model",
+    "label": "Model for new photos",
+    "help": "Turns photos without clear faces the right way up. v1 is fast (a few hundredths of a second per photo); v2 is right more often and unsure less often, but slower. Automatic uses the benchmark's pick: v2 when it takes under a second per photo on this machine, else v1. The benchmark runs once at the first start on 10 old photos that come with the app; run it again after moving to other hardware. Your own choice sticks: a new benchmark only updates the numbers. Only photos cut after a change use the new model; photos already cut keep their rotation.",
+    "choices": {
+      "auto": "Automatic (by benchmark)",
+      "v1": "v1 — fast",
+      "v2": "v2 — more accurate"
+    },
+    "v2Unavailable": "v2 — not available",
+    "inUse": "In use for new photos: {model}",
+    "decided": {
+      "env": "Set on the server with IMMASCAN_ORIENTATION, which wins over this choice.",
+      "choice": "Your choice; a new benchmark does not change it.",
+      "benchmark": "Picked by the benchmark: v2 under 1 s per photo, else v1.",
+      "default": "Not measured yet: v1 until the benchmark has run.",
+      "missing": "v2 was asked for but its model files are missing, so v1 is used."
+    },
+    "v2Missing": "v2 is not available: its model files are missing or do not match their checksum.",
+    "measured": "Benchmark of {when}:",
+    "run": "{model}: {time} per photo, {correct} of {total} right",
+    "notRun": "{model}: not measured (model files missing)",
+    "none": "Not measured yet.",
+    "again": "Run benchmark again",
+    "first": "Run benchmark",
+    "job": "Orientation benchmark"
   },
   "autoDust": {
     "title": "Dust and scratches",

@@ -24,6 +24,7 @@ from immascan_api import (
     imports,
     jobs,
     models_api,
+    orientation,
     people,
     photos,
     places,
@@ -87,6 +88,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # skips running renders; the dispatcher re-queues this role's crash leftovers when it starts
     restore.queue_missing_renders(engine)
     restore.queue_retile(engine)  # masters cut before v0.8.0 (strip TIFFs), once
+    orientation.queue_first_benchmark(engine)  # which orientation model, once
     # dispatch=worker: a worker container runs the rest (`python -m immascan_api.worker`)
     only = Job.kind.in_(jobs.PINNED) if settings.dispatch == "worker" else None
     dispatcher = asyncio.create_task(jobs.run_dispatcher(engine, settings.workers, only))
@@ -130,6 +132,7 @@ def create_app() -> FastAPI:
     app.include_router(faces.router)
     app.include_router(people.router)
     app.include_router(models_api.router)
+    app.include_router(orientation.router)
     app.include_router(places.router)
     app.include_router(geo.router)
     app.include_router(tiles.router)

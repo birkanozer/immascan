@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.24.0] - 2026-12-17
+
+### Added
+
+- Settings > General: **Orientation model**. Both orientation models now come in the image. At the first start a short benchmark times them on 10 public-domain photos that ship with the app and uses v2 (more often right, fewer "orientation unsure") when it takes under a second per photo on your machine, else v1 (fast). The block shows the model in use, each model's time per photo and how many of the 10 it got right, a **Run benchmark again** button with progress, and a choice of Automatic, v1 or v2 that sticks over later benchmarks. Photos already cut keep their rotation.
+
+### Changed
+
+- `IMMASCAN_ORIENTATION` is unset by default; when set (`v1` or `v2`) it still forces the model, over the Settings choice.
+- The image build fails when an orientation model cannot be fetched or does not match its checksum (it used to skip them while unpublished).
+
 ## [v1.23.0] - 2026-12-17
 
 ### Added

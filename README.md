@@ -109,7 +109,7 @@ To build the images yourself, use the repository's `compose.yaml` (`image: immas
 | `IMMASCAN_TRUSTED_PROXIES` | empty | Reverse proxy IPs whose `X-Forwarded-Proto` is trusted (Secure cookie). |
 | `IMMASCAN_MAX_UPLOAD_MB` | `500` | Largest upload accepted by the import box, in MB. |
 | `IMMASCAN_WORKERS` | `1` | Jobs run at once by one process; set it on the `worker` service. |
-| `IMMASCAN_ORIENTATION` | `v1` | `v2` turns photos without clear faces with orientation model v2: more often right, fewer "orientation unsure", about half a second per photo instead of 20 ms (set it on the `worker` service too). |
+| `IMMASCAN_ORIENTATION` | unset | Forces the orientation model for photos without clear faces, `v1` or `v2`, over the choice in Settings > Orientation model (set it on the `worker` service too). Unset, Settings decides: by default a benchmark at the first start picks v2 when it takes under a second per photo on your machine, else v1. |
 | `IMMASCAN_TARGET_<ID>` | unset | An export target declared here, with `_SECRET_FILE` / `_KEY_FILE`: see [Targets from the compose file](#targets-from-the-compose-file). |
 
 ```yaml
@@ -404,7 +404,7 @@ People, named face samples and duplicate hashes always stay. Unnamed faces go wi
 
 - **Jobs** lists background work (splitting, rendering, faces, exports) with its status, newest first; filter it by status or kind and load older ones with **Load more**. Long jobs (exports, cleanup, re-embedding faces) show how far they are. A failed job shows what went wrong, with a Retry button.
 - **Settings** has these tabs:
-  - **General:** workflow, appearance (light, dark or as the device), automatic restoration and its default preset, cleanup after export, life-stage ages, automatic face tags, models, face data.
+  - **General:** workflow, appearance (light, dark or as the device), automatic restoration and its default preset, automatic dust removal, orientation model (with its benchmark), cleanup after export, life-stage ages, automatic face tags, models, face data.
   - **Scanners**
   - **Drivers & platform:** what this install detects, scanner drivers and the support matrix.
   - **Places & maps:** place packs, offline map regions, online map and search settings, and favourites.
@@ -582,7 +582,7 @@ To stop updates: `systemctl --user disable --now immascan-update.timer`. `docker
   - Settings > Drivers & platform shows whether the driver is prepared and, if preparation failed, the end of its log and "Retry preparation".
   - A Wi-Fi scanner also needs its IP address on that page.
 - **Prints merged or missed.** Fix the boxes in Split, or rescan with a dark sheet and gaps.
-- **Photo upside down.** Rotate it in Review. The automatic guess comes from the faces found and an orientation model, and both can be wrong.
+- **Photo upside down.** Rotate it in Review. The automatic guess comes from the faces found and an orientation model, and both can be wrong. Settings > Orientation model shows which model turns new photos (v1 fast, v2 more often right), what the benchmark measured on your machine, and lets you choose; a change applies to photos cut afterwards, not to those already cut.
 - **Export failed.** Jobs and the Export progress list show the reason (target unreachable, wrong password, folder not writable, ...). Fix it and press "Retry failed".
 - **"The export folder is not mounted."** The compose file has no `./export:/export` volume (on `immascan`, and on `worker` if you use it). Add it and restart.
 - **"Cannot write to the target folder."** `./export` must be writable by the container user (uid 10001, or the `user:` in `compose.override.yaml`). If Docker created it as root, run `sudo chown 10001:10001 export`.
@@ -627,8 +627,8 @@ ImmaScan is source-available under the [PolyForm Noncommercial License 1.0.0](LI
 | MI-GAN | filling larger dust and scratch defects | MIT (weights); trained on Places2, whose terms are research-oriented | in the image (fetched at build, sha256-pinned) |
 | DINOv2 ViT-S/14 with registers (8-bit ONNX) | near-duplicate detection | Apache-2.0 | in the image (fetched at build, sha256-pinned) |
 | PP-OCRv3 English detection + recognition (PaddleOCR, RapidOCR's ONNX export) | dates printed on the print's border | Apache-2.0 | in the image (fetched at build, sha256-pinned) |
-| orientation-v1 (our own) | orientation of photos without clear faces | PolyForm Noncommercial 1.0.0; start weights BSD-3-Clause (torchvision); trained on CC BY 2.0 Open Images photos, each author credited in the `images.csv.gz` asset of the [`orientation-v1` release](https://github.com/birkanozer/immascan/releases/tag/orientation-v1) | fetched at build from that release ([model card](models/orientation/MODEL_CARD.md)) |
-| orientation-v2 (our own, opt-in) | orientation with `IMMASCAN_ORIENTATION=v2` | PolyForm Noncommercial 1.0.0; a head on the DINOv2 model above (Apache-2.0); trained on the same CC BY 2.0 photos as v1, each author credited in the `images.csv.gz` asset of the [`orientation-v1` release](https://github.com/birkanozer/immascan/releases/tag/orientation-v1) | fetched at build from the [`orientation-v2` release](https://github.com/birkanozer/immascan/releases/tag/orientation-v2) ([model card](models/orientation/MODEL_CARD.md)) |
+| orientation-v1 (our own) | orientation of photos without clear faces (the fast one; Settings > Orientation model) | PolyForm Noncommercial 1.0.0; start weights BSD-3-Clause (torchvision); trained on CC BY 2.0 Open Images photos, each author credited in the `images.csv.gz` asset of the [`orientation-v1` release](https://github.com/birkanozer/immascan/releases/tag/orientation-v1) | fetched at build from that release ([model card](models/orientation/MODEL_CARD.md)) |
+| orientation-v2 (our own) | orientation of photos without clear faces (more often right, ~0.4-1.3 s per photo on a PC; used when the benchmark measures it under 1 s, or when chosen in Settings) | PolyForm Noncommercial 1.0.0; a head on the DINOv2 model above (Apache-2.0); trained on the same CC BY 2.0 photos as v1, each author credited in the `images.csv.gz` asset of the [`orientation-v1` release](https://github.com/birkanozer/immascan/releases/tag/orientation-v1) | fetched at build from the [`orientation-v2` release](https://github.com/birkanozer/immascan/releases/tag/orientation-v2) ([model card](models/orientation/MODEL_CARD.md)) |
 | InsightFace buffalo_l, buffalo_s | more accurate recognition | non-commercial | never in an image: the face recognition runner downloads them into its volume after you accept the licence in Settings |
 
 Licence texts ship next to the weights in the image. No model weights are downloaded at run time unless you accept InsightFace's licence for the face recognition runner. Exiftool and SANE (`scanimage`) are used as separate programs, never linked.
