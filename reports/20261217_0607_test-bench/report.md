@@ -92,3 +92,18 @@ Measured with a model-training job (4 threads) running on the box, so absolute t
   (previous serial gate 14m42s with an idle box).
 - Next lever if wall time matters: split test_restore.py or use `--dist loadscope`/`load` after
   moving its module-scoped fixtures, so its tests spread over workers.
+
+## Follow-up (m32 track C, 2026-12-18): `--dist load`
+
+Tests grew to 1097 passed, 4 skipped. One full run each, `-n 6`, on a busy box (other agents ran
+tests and builds; load average 7 to 16, so wall times are noisy):
+
+| dist | wall | result |
+|---|---|---|
+| `loadfile` (previous gate) | 11m19s | 1097 passed, 4 skipped |
+| `load` | 8m39s | 1097 passed, 4 skipped |
+
+- Same counts, no failures. test_tiles.py's only module-scoped fixture (`archive`) returns immutable
+  `bytes` (tests copy it into a `bytearray` before changing it), so running it once per worker is safe.
+- test_restore.py's slow tests now spread over workers; the slowest single test is 45-54 s, which
+  is the new floor. CLAUDE.md gate line: `--dist loadfile` replaced by `--dist load`. No file split needed.

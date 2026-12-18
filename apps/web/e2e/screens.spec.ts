@@ -339,6 +339,78 @@ test('review compare handle at 390px responds only to drags on the handle', asyn
     .toBeGreaterThan(55);
 });
 
+// m32: on phones the settings under the pinned photo get the larger share. With A pinned (so both
+// side labels carry a +N chip) and the panel scrolled, the room between the tool row and the Ready
+// bar is at least `floor` of the height (m31 left 32 / 29 / 31 / 27 %; 430x740 is a Pro Max with
+// the browser's bars), the photo stays pinned in view, and the side labels sit on the photo.
+test('review on phones leaves the settings most of the room under the pinned photo', async ({page}) => {
+  await login(page);
+  const list = (await (await page.request.get('/api/photos?status=review&limit=10')).json()) as {items: {id: string}[]};
+  const reset = await page.request.patch(`/api/photos/${list.items[0].id}`, {
+    headers: {'X-ImmaScan': '1'},
+    data: {colour: {enabled: true, strength: 100, clahe: false, preset: 'faded', keep_tone: null, advanced: {}}},
+  });
+  expect(reset.ok()).toBe(true);
+  for (const [width, height, floor, lang] of [
+    [430, 932, 0.45, 'tr'],
+    [430, 740, 0.42, 'en'],
+    [390, 844, 0.44, 'en'],
+    [375, 667, 0.42, 'tr'],
+  ] as const) {
+    const L = COMPARE_LABELS[lang];
+    const tag = `${width}x${height} ${lang}`;
+    await page.setViewportSize({width, height});
+    await page.emulateMedia({colorScheme: width === 430 ? 'dark' : 'light'});
+    await page.goto(`/${lang}/review/`);
+    await page.getByRole('tab', {name: L.colour}).click();
+    const compareBar = page.getByRole('group', {name: L.bar});
+    const pin = compareBar.getByRole('button', {name: L.pin, exact: true});
+    await expect(pin).toBeVisible();
+    await page.waitForTimeout(550); // LOOK_REST_MS
+    await pin.click();
+    await page.getByRole('checkbox', {name: L.keepTone}).click();
+    await expect(page.locator('.compare-side.is-left .compare-diff-chip')).toBeVisible();
+    await page.getByText(REVIEW_LABELS[lang].advanced, {exact: true}).click();
+    await expect(page.locator('.editor-tabpanel:not([hidden]) details[open] input[type=range]')).toHaveCount(10);
+    const m = await page.evaluate(() => {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      const rect = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
+      const [tabs, bar, photo, frame, label, chip] = ['.editor-tablist', '.editor-actions', '.compare', '.compare-frame', '.compare-side.is-left', '.compare-diff-chip'].map(rect);
+      return {
+        room: (bar.top - tabs.bottom) / innerHeight,
+        photoInView: photo.top >= 0 && photo.bottom <= tabs.top + 0.5 && photo.height > 150,
+        labelOnPhoto: label.top >= frame.top && label.bottom <= frame.bottom + 0.5,
+        chip: Math.min(chip.width, chip.height),
+      };
+    });
+    expect(m.room, `${tag} settings room`).toBeGreaterThanOrEqual(floor);
+    expect(m.photoInView, `${tag} photo pinned in view`).toBe(true);
+    expect(m.labelOnPhoto, `${tag} side label on the photo`).toBe(true);
+    expect(m.chip, `${tag} +N touch target`).toBeGreaterThanOrEqual(44);
+    if (width === 375 || height === 740) {
+      // warnings on the photo are short pills in one corner: under 15 % of the photo; a tap opens the
+      // whole text with its action, Escape closes it and gives the focus back
+      const cover = await page.evaluate(() => {
+        const photo = document.querySelector('.compare')!.getBoundingClientRect();
+        const pills = [...document.querySelectorAll('.editor-overlay-chips .chip')].map((e) => e.getBoundingClientRect());
+        return {n: pills.length, share: pills.reduce((a, r) => a + r.width * r.height, 0) / (photo.width * photo.height)};
+      });
+      expect(cover.n, `${tag} warning pills`).toBeGreaterThan(0);
+      expect(cover.share, `${tag} warning pills cover`).toBeLessThan(0.15);
+      const toggle = page.locator('.overlay-badge-toggle').first();
+      expect((await toggle.evaluate((e) => getComputedStyle(e, '::after').height)).replace('px', ''), `${tag} pill touch target`).toMatch(/^(4[4-9]|[5-9]\d)/);
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(page.locator('.overlay-badge.open .overlay-badge-body')).toBeVisible();
+      await expectAccessible(page);
+      await page.keyboard.press('Escape');
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(toggle).toBeFocused();
+    }
+    await expectAccessible(page);
+  }
+});
+
 test('details date autosave preserves A→B→A order under delayed PATCH on navigation', async ({page}) => {
   await page.setViewportSize({width: 390, height: 844});
   await login(page);

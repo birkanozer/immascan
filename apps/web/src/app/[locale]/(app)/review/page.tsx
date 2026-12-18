@@ -10,6 +10,7 @@ import {type BeforeLeaveHandler, EditorContext, EditorTabs, isTabId, type TabId}
 import {useFaceEditor} from '@/components/face-editor';
 import {Filmstrip} from '@/components/filmstrip';
 import {MetadataPanel} from '@/components/metadata-panel';
+import {OverlayBadge} from '@/components/overlay-badge';
 import {PhotoDelete} from '@/components/photo-delete';
 import {type Colour, ColourControls, type Dust, DustControls, DuplicateChip} from '@/components/restore-panel';
 import {Link} from '@/i18n/navigation';
@@ -23,6 +24,7 @@ import {
   clearGeometryPending,
   type CompareSource,
   confirmedGeometry,
+  frozenLook,
   isOriginalLook,
   keepPlaceholder,
   LOOK_REST_MS,
@@ -41,6 +43,7 @@ import {
   type Rested,
   resolveDiffSide,
   rest,
+  resolvePin,
   resolveRested,
   staleCacheEntries,
   syncCompareSource,
@@ -499,6 +502,7 @@ function Review() {
         // the same edit: its resolved look replaces the rested one instead of counting as a step
         const from = `${photo.id}:${lookKey(body.colour)}`;
         setRested((r) => resolveRested(r, from, `${saved.id}:${lookKey(saved.colour)}`, saved.colour));
+        setPinned((p) => resolvePin(p, saved.id, body.colour!, saved.colour));
         setLive((l) => (l && l.colour === body.colour ? {id: saved.id, colour: saved.colour} : l));
       }
     } catch (err) {
@@ -655,7 +659,7 @@ function Review() {
           : undefined);
   const handlePin = () => {
     if (!shown) return;
-    setPinned(pinLook(photo.id, geometry, shown));
+    setPinned(pinLook(photo.id, geometry, frozenLook(shown))); // A stays as pinned whatever changes later
     setCompareSource('pinned');
   };
   const stripItems = items.map((p) => ({
@@ -666,7 +670,7 @@ function Review() {
   const overlayChips =
     photo.orientation_unsure || (photo.duplicate_of && photo.duplicate_level) ? (
       <div className="editor-overlay-chips" onPointerDown={(e) => e.stopPropagation()}>
-        {photo.orientation_unsure && <span className="chip">⚠ {t('review.unsure')}</span>}
+        {photo.orientation_unsure && <OverlayBadge short={t('review.unsureShort')} label={t('review.unsure')}>{t('review.unsure')}</OverlayBadge>}
         {photo.duplicate_of && photo.duplicate_level && (
           <DuplicateChip
             of={photo.duplicate_of}

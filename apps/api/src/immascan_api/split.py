@@ -15,7 +15,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import faces, imaging, jobs, ocr, orientation, photo_meta, restore, scans
+from immascan_api import (
+    faces,
+    imaging,
+    jobs,
+    ocr,
+    orientation,
+    orientation_debug,
+    photo_meta,
+    restore,
+    scans,
+)
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine
@@ -101,7 +111,10 @@ def apply_rects(
     created: list[Path] = []
     crops: list[str] = []  # face crops of photos that are cut again or gone
     cut: list[str] = []  # photos with a new master: rendered and searched for faces again
-    model = orientation.active(s)  # read per job: a change in Settings applies without a restart
+    # read per job: a change in Settings applies without a restart
+    model, decided_by = orientation.decide(s, Settings.from_env().orientation)
+    debug = orientation_debug.enabled(s)
+    logged: list[str] = []  # photos with a debug log row: the other model scores after the commit
     try:
         for index, r in enumerate(rects):
             rect = {k: float(r[k]) for k in RECT_KEYS}
@@ -136,7 +149,13 @@ def apply_rects(
             thumb.colourspace("srgb").jpegsave(str(preview), Q=90)
             if new:  # a re-cut photo keeps the rotation the user may have fixed
                 bgr = pyvips.Image.new_from_file(str(preview)).numpy()[..., ::-1]
-                photo.rotation, photo.orientation_unsure = imaging.orient(bgr, model=model)
+                detail: dict[str, Any] | None = {} if debug else None
+                photo.rotation, photo.orientation_unsure = imaging.orient(
+                    bgr, model=model, detail=detail
+                )
+                if detail is not None:
+                    orientation_debug.record(s, photo, scan, page, model, decided_by, detail)
+                    logged.append(photo.id)
             photo.index, photo.rect, photo.deskew_deg = index, rect, rect["angle"]
             photo.master_path = f"photos/{photo.id}/master.tif"
             photo.status = "review"  # a new crop is a new picture: it needs a look again
@@ -172,6 +191,8 @@ def apply_rects(
         faces.enqueue_detect(s, i)
         ocr.enqueue(s, photo)  # claimed last (jobs.LOW): a hint can wait
     s.commit()
+    for i in logged:  # its jobs are queued: the debug log's extra model holds nothing up
+        orientation_debug.score_rest(s, data, i)
 
 
 jobs.HANDLERS |= {"scan_split": scan_split, "scan_crop": scan_crop}

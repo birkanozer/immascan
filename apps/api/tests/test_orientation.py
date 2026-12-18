@@ -1,10 +1,13 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from immascan_api import imaging, orientation, split
-from immascan_api.models import Job, Setting
+from immascan_api.main import create_app
+from immascan_api.models import Job, JobStatus, Setting
+from immascan_api.orientation import queue_first_benchmark  # the real one (conftest stubs it)
 from numpy.typing import NDArray
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
@@ -39,7 +42,14 @@ def state(client: TestClient) -> dict:  # type: ignore[type-arg]
     return r.json()  # type: ignore[no-any-return]
 
 
-def test_measure_counts_right_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("step", "passes"), [(0.4, 1), (0.9, 3), (1.6, 1), (0.69, 1), (1.41, 1)])
+def test_measure_counts_right_turns(
+    monkeypatch: pytest.MonkeyPatch, step: float, passes: int
+) -> None:
+    """Every classifier call takes `step` s on a fake clock: one pass when it is clearly on one
+    side of the 1 s limit, the median of three near it."""
+    clock = iter(np.repeat(np.arange(100) * step, 2)[1:])  # reads 0, s, s, 2s, 2s, ...
+    monkeypatch.setattr(orientation, "time", SimpleNamespace(perf_counter=lambda: next(clock)))
     seen: list[str | None] = []
 
     def upright(bgr: NDArray[np.uint8], model: str | None = None) -> NDArray[np.float32]:
@@ -49,9 +59,9 @@ def test_measure_counts_right_turns(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(imaging, "orientation_probs", upright)
     run = orientation.measure("v2")
-    assert run is not None and run.ms >= 0
+    assert run is not None and run.ms == pytest.approx(1000 * step)
     assert run.correct == 3  # photos 0, 4 and 8 are not turned (photo i: i % 4 turns)
-    assert seen == ["v2"] * 11  # one warm-up, then the ten photos
+    assert seen == ["v2"] * (1 + 10 * passes)  # one warm-up, then the ten photos a pass
     monkeypatch.setattr(imaging, "orientation_probs", lambda *_, **__: None)
     assert orientation.measure("v1") is None  # no weights: no numbers
 
@@ -124,16 +134,68 @@ def test_first_benchmark_queued_once(
         with Session(engine(app_client)) as s:
             return len(s.scalars(select(Job).where(Job.kind == orientation.KIND)).all())
 
-    assert queued() == 0  # the start-up saw no v2 here (conftest hides the weights)
+    assert queued() == 0  # conftest stubs the start-up call (and hides the weights)
     v2(monkeypatch, True)
-    with Session(engine(app_client)) as s, s.begin():
-        s.add(Setting(key=orientation.KIND, value={}))
-    orientation.queue_first_benchmark(engine(app_client))
+    runs(monkeypatch, 20, 300)
+    orientation.orientation_benchmark({})
+    queue_first_benchmark(engine(app_client))
     assert queued() == 0  # a result is stored
     with Session(engine(app_client)) as s, s.begin():
-        s.delete(s.get_one(Setting, orientation.KIND))
-    orientation.queue_first_benchmark(engine(app_client))
+        s.get_one(Setting, orientation.KIND).value = {"pick": "v3"}  # malformed: as none
+    queue_first_benchmark(engine(app_client))
     assert queued() == 1
+    with Session(engine(app_client)) as s, s.begin():
+        job = s.scalars(select(Job).where(Job.kind == orientation.KIND)).one()
+        job.status, job.error = JobStatus.FAILED, "internal_error"
+    s_ = state(app_client)
+    assert s_["failed"] is True and s_["job_id"] is None and s_["active"] == "v1"
+    queue_first_benchmark(engine(app_client))
+    assert queued() == 1  # failed: not again at every start of this version
+    monkeypatch.setenv("IMMASCAN_VERSION", "v9.9.9")
+    queue_first_benchmark(engine(app_client))
+    assert queued() == 2  # a new version tries once more
+
+
+def test_the_start_queues_the_first_benchmark_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lifespan's call (conftest stubs it elsewhere): one job at the first start, none at
+    the next (it waits, ran, or this version already tried)."""
+    monkeypatch.setattr(orientation, "queue_first_benchmark", queue_first_benchmark)
+    v2(monkeypatch, True)
+    for _ in range(2):
+        with TestClient(create_app()) as c, Session(engine(c)) as s:
+            assert len(s.scalars(select(Job).where(Job.kind == orientation.KIND)).all()) == 1
+
+
+def test_malformed_values_fall_back(
+    app_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    v2(monkeypatch, True)
+    with Session(engine(app_client)) as s, s.begin():
+        s.add(Setting(key=orientation.KIND, value={"v1": "x"}))
+        s.add(Setting(key="orientation_choice", value=7))
+    s_ = state(app_client)
+    assert (s_["active"], s_["choice"], s_["benchmark"]) == ("v1", "auto", None)
+    with Session(engine(app_client)) as s:
+        assert orientation.decide(s, None) == ("v1", "default")
+
+
+def test_settings_show_the_workers_env(
+    app_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    v2(monkeypatch, True)
+    monkeypatch.setenv("IMMASCAN_ORIENTATION", "v2")
+    orientation.note_env(engine(app_client))  # the worker container's start
+    monkeypatch.setenv("IMMASCAN_ORIENTATION", "v1")  # the API's own
+    assert state(app_client)["env"] == "v1"  # dispatch=api: this process cuts
+    monkeypatch.setenv("IMMASCAN_DISPATCH", "worker")
+    s_ = state(app_client)
+    assert (s_["env"], s_["active"]) == ("v2", "v2")
+    monkeypatch.delenv("IMMASCAN_ORIENTATION")  # the worker restarts without it
+    orientation.note_env(engine(app_client))
+    monkeypatch.setenv("IMMASCAN_ORIENTATION", "v2")  # the API's own does not apply
+    app_client.put("/api/settings/orientation", json={"choice": "v1"})
+    s_ = state(app_client)
+    assert (s_["env"], s_["active"]) == (None, "v1")
 
 
 def test_run_again_is_a_job(app_client: TestClient) -> None:

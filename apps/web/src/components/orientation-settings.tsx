@@ -52,7 +52,7 @@ export function OrientationSettings() {
         </select>
       </div>
       <p role="status">
-        {t('inUse', {model: s.active})}. {t(`decided.${decidedBy(s)}`)}
+        {t('inUse', {model: s.active})} {t(`decided.${decidedBy(s)}`)}
       </p>
       {!s.v2_ready && <p>{t('v2Missing')}</p>}
       {b ? (
@@ -68,6 +68,7 @@ export function OrientationSettings() {
       ) : (
         <p>{t('none')}</p>
       )}
+      {s.failed && <p role="alert">{t('failed')}</p>}
       {s.job_id ? (
         <ul>
           <JobLine key={s.job_id} id={s.job_id} label={t('job')} />

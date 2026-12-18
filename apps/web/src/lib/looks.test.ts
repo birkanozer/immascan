@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test';
-import {type ColourSettings, NO_ADVANCED} from './colour';
+import {type ColourSettings, lutKey, NO_ADVANCED} from './colour';
 import {
   ALTERNATE_MS,
   clearGeometryPending,
@@ -7,6 +7,7 @@ import {
   type CompareState,
   confirmedGeometry,
   FAILED_DIFF,
+  frozenLook,
   isOriginalLook,
   isTapGesture,
   keepPlaceholder,
@@ -26,6 +27,7 @@ import {
   previousLook,
   type Rested,
   resolveDiffSide,
+  resolvePin,
   resolveRested,
   rest,
   staleCacheEntries,
@@ -76,6 +78,43 @@ describe('look pairing', () => {
     r = rest(r, 'p:60', '60'); // the drag stops
     expect(previousLook(r, 'p', 'p:60')).toBe('50');
     expect(rest(r, 'p:60', '60')).toBe(r); // resting again changes nothing
+  });
+});
+
+describe('pinned look A is frozen at pin time (m32)', () => {
+  const geom = '0:10,20,300,400,0';
+  const base: ColourSettings = {enabled: true, strength: 100, clahe: false, advanced: NO_ADVANCED, preset: 'faded', keep_tone: true};
+
+  test('a later tone change of the photo never reaches A', () => {
+    const pinned = pinLook('p1', geom, frozenLook(base));
+    const toggled = {...base, keep_tone: false};
+    // a save of another look (explicit tone) leaves A alone
+    expect(resolvePin(pinned, 'p1', toggled, toggled)).toBe(pinned);
+    expect(lutKey(pinned.look)).toBe(lutKey(base));
+    expect(previewLookKey(pinned.look)).not.toBe(previewLookKey(toggled));
+  });
+
+  test("an unset tone is written out (the preset's own), so the server never resolves A again", () => {
+    expect(frozenLook<ColourSettings>({...base, keep_tone: null}).keep_tone).toBe(false);
+    expect(frozenLook<ColourSettings>({...base, preset: 'sepia', keep_tone: null}).keep_tone).toBe(true);
+    const explicit = {...base, keep_tone: false};
+    expect(frozenLook(explicit)).toBe(explicit);
+    expect(lutKey(frozenLook<ColourSettings>({...base, keep_tone: null}))).not.toContain('default');
+  });
+
+  test('a pin taken while its look was saving takes the tone the server wrote in, once', () => {
+    const sent: ColourSettings = {...base, keep_tone: null};
+    const pinned = pinLook('p1', geom, frozenLook(sent));
+    const saved = {...base, keep_tone: true}; // default "always"
+    const resolved = resolvePin(pinned, 'p1', sent, saved);
+    expect(resolved?.look.keep_tone).toBe(true);
+    // the user's next toggle (explicit tone) does not move A
+    const next = {...base, keep_tone: false};
+    expect(resolvePin(resolved, 'p1', next, next)).toBe(resolved);
+    // another photo's save, or another look, leaves A alone
+    expect(resolvePin(pinned, 'p2', sent, saved)).toBe(pinned);
+    expect(resolvePin(pinned, 'p1', {...sent, preset: 'cast'}, {...saved, preset: 'cast'})).toBe(pinned);
+    expect(resolvePin(null, 'p1', sent, saved)).toBeNull();
   });
 });
 

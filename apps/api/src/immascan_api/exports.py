@@ -22,7 +22,17 @@ from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import auth, embeddings, imaging, jobs, metadata, restore, transports, vault
+from immascan_api import (
+    auth,
+    embeddings,
+    imaging,
+    jobs,
+    metadata,
+    orientation_debug,
+    restore,
+    transports,
+    vault,
+)
 from immascan_api.cleanup import after_export, setting
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, now
@@ -470,6 +480,7 @@ def _send_one(
     # the target has confirmed everything above
     e.status, e.remote_ref, e.error, e.finished_at = "done", ref, None, now()
     photo.status, photo.exported_at = "exported", now()
+    orientation_debug.settle(db, [photo])
     if (
         photo.phash
         and photo.dhash

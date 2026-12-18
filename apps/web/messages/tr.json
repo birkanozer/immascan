@@ -273,6 +273,7 @@
     "rotateLeft": "Sola döndür",
     "rotateRight": "Sağa döndür",
     "unsure": "Yön belirsiz",
+    "unsureShort": "Yön",
     "editSplit": "Bölmeyi düzenle",
     "cropHint": "Kırpmayı veya bölmeyi ayarlamak için taramayı Bölme ekranında açın.",
     "hint": "← → gez, [ ] döndür, sol taraf için \\ basılı tut, hazır için Ctrl+Enter.",
@@ -502,6 +503,8 @@
     "duplicateSide": "Öteki fotoğraf",
     "duplicate": "Kopya",
     "possibleDuplicate": "Olası kopya",
+    "duplicateShort": "Kopya",
+    "possibleDuplicateShort": "Kopya?",
     "exportedDuplicate": "Daha önce dışa aktarılmış ya da silinmiş bir fotoğrafın kopyası: {what}",
     "duplicateByHash": "{what} (aynı görüntü özeti)",
     "duplicateByPicture": "{what} (benzer resim: döndürülmüş, kırpılmış ya da rengi değişmiş)",
@@ -858,7 +861,7 @@
       "v2": "v2 — daha isabetli"
     },
     "v2Unavailable": "v2 — kullanılamıyor",
-    "inUse": "Yeni fotoğraflarda kullanılan: {model}",
+    "inUse": "Yeni fotoğraflarda kullanılan: {model}.",
     "decided": {
       "env": "Sunucuda IMMASCAN_ORIENTATION ile ayarlanmış; bu seçimin önüne geçer.",
       "choice": "Sizin seçiminiz; yeni bir ölçüm bunu değiştirmez.",
@@ -873,7 +876,20 @@
     "none": "Henüz ölçülmedi.",
     "again": "Ölçümü yeniden çalıştır",
     "first": "Ölçümü çalıştır",
-    "job": "Yön ölçümü"
+    "job": "Yön ölçümü",
+    "failed": "Son ölçüm başarısız oldu (ayrıntılar İşler sayfasında), bu yüzden her açılışta yeniden çalıştırılmıyor; aşağıdaki düğmeyle yeniden çalıştırabilirsiniz."
+  },
+  "debug": {
+    "title": "Hata ayıklama",
+    "label": "Yön tahminlerini kaydet",
+    "help": "Varsayılan olarak kapalı. Açıkken yeni kesilen her fotoğraf kayda bir satır sayı yazar: iki modelin her çeyrek dönüş için puanı, seçilen dönüş ve emin olunup olunmadığı, her dönüşte bulunan yüzler, her modelin süresi, fotoğraf ve sayfa boyutu, dpi ve kaynak (tarayıcı ya da içe aktarma). Fotoğrafı sonra döndürdüğünüzde, hazır işaretlediğinizde ya da dışa aktardığınızda satır tahminin korunup korunmadığını ve neye değiştirildiğini not eder. Resim ve isim kaydedilmez. Açıkken iki model de çalıştığı için kesim daha uzun sürer. Kapatmak kaydı siz temizleyene kadar korur; bir fotoğrafı silmek satırını korur.",
+    "counts": "{rows, plural, other {# satır}}: {accepted} korundu, {corrected} değiştirildi, {pending} henüz belli değil, {deleted} karar verilmeden silindi.",
+    "empty": "Kayıt boş.",
+    "csv": "İndir (CSV)",
+    "json": "İndir (JSON)",
+    "clear": "Kaydı temizle",
+    "confirm": "Yön kaydının tüm satırları silinsin mi? Bu geri alınamaz.",
+    "cleared": "Kayıt temizlendi."
   },
   "autoDust": {
     "title": "Toz ve çizikler",

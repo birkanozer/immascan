@@ -2,7 +2,9 @@
 only ever see the preview or a downscaled photo."""
 
 import hashlib
+import logging
 import os
+import time
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
@@ -16,6 +18,8 @@ from numpy.typing import NDArray
 from immascan_api.config import Settings
 from immascan_api.jobs import JobError
 from immascan_api.models import Photo
+
+log = logging.getLogger(__name__)
 
 # Scans and imports are untrusted: only the JPEG, PNG and TIFF parsers may ever run (blocked
 # before any parse, not refused after it), and the magic bytes are checked before libvips sniffs.
@@ -429,6 +433,23 @@ def orientation_probs(
     return _probs_v1(bgr)
 
 
+def _timed(
+    small: NDArray[np.uint8], name: str, detail: dict[str, Any]
+) -> NDArray[np.float32] | None:
+    """One model's scores per turn (`v1_0` .. `v1_270`, None without its files) and its time, for
+    the debug log. A model that raises gives None and `{name}_error`: the log never fails a cut."""
+    start = time.perf_counter()
+    try:
+        probs = (_probs_v2 if name == "v2" else _probs_v1)(small)
+    except Exception:
+        log.warning("orientation %s failed (debug log)", name, exc_info=True)
+        probs, detail[f"{name}_error"] = None, "model_failed"
+    detail[f"{name}_ms"] = None if probs is None else round(1000 * (time.perf_counter() - start), 1)
+    for k in range(4):
+        detail[f"{name}_{90 * k}"] = None if probs is None else round(float(probs[k]), 4)
+    return probs
+
+
 def pool_tokens(tokens: NDArray[np.float32]) -> NDArray[np.float32]:
     """orientation-v2's input from DINOv2 tokens (N x 261 x C): CLS and the 16 x 16 patches
     averaged to a 4 x 4 grid, N x 17 x C. The grid keeps where things are (sky above, ground
@@ -438,29 +459,55 @@ def pool_tokens(tokens: NDArray[np.float32]) -> NDArray[np.float32]:
     return np.concatenate([tokens[:, :1], grid], axis=1)
 
 
+def _orient_input(bgr: NDArray[np.uint8]) -> NDArray[np.uint8]:
+    scale = ORIENT_LONG_SIDE / max(bgr.shape[:2])
+    return np.ascontiguousarray(
+        cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA), np.uint8
+    )
+
+
+def score_rest(bgr: NDArray[np.uint8], detail: dict[str, Any]) -> dict[str, Any]:
+    """The debug log's scores of the models `orient` did not run on this photo."""
+    small = _orient_input(bgr)
+    for name in ("v1", "v2"):
+        if f"{name}_0" not in detail:
+            _timed(small, name, detail)
+    return detail
+
+
 def orient(
     bgr: NDArray[np.uint8],
     faces: Faces = yunet_faces,
     classify: Classify | None = None,
     model: str | None = None,
+    detail: dict[str, Any] | None = None,
 ) -> tuple[int, bool]:
     """(rotation clockwise to show the photo upright, unsure). Run on the cut, which is already
     deskewed. Clear faces decide: vote over the 4 rotations by the summed face confidence (the
     face count matters more than size, since YuNet still fires on one large upside-down face).
     Otherwise the classifier decides; unsure when it is below ORIENT_SURE, or confident and at
     odds with the faces. Without faces or the classifier: rotation 0, unsure. `model`: v1 or v2
-    (`orientation.active`)."""
-    scale = ORIENT_LONG_SIDE / max(bgr.shape[:2])
-    small = np.ascontiguousarray(
-        cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA), np.uint8
-    )
-    scores = {
-        (360 - 90 * k) % 360: sum(faces(np.ascontiguousarray(np.rot90(small, k)))) for k in range(4)
+    (`orientation.decide`). `detail` (the debug log, `orientation_debug`) gets what each part
+    saw; both models then score the photo, the one in use decides."""
+    small = _orient_input(bgr)
+    found = {
+        (360 - 90 * k) % 360: faces(np.ascontiguousarray(np.rot90(small, k))) for k in range(4)
     }
+    scores = {r: sum(f) for r, f in found.items()}
     best, second = sorted(scores.values(), reverse=True)[:2]
     rotation = max(scores, key=scores.__getitem__) if best else 0
     faces_unsure = best < 1.5 * second or best == 0
-    probs = classify(small) if classify else orientation_probs(small, model)
+    if detail is None or classify:
+        probs = classify(small) if classify else orientation_probs(small, model)
+    else:
+        for r in found:
+            detail[f"faces_{r}"], detail[f"face_score_{r}"] = len(found[r]), round(scores[r], 3)
+        detail |= {"face_turn": rotation if best else None, "faces_unsure": faces_unsure}
+        # the model in use only (v1 when v2 gives nothing, as orientation_probs): the other one is
+        # scored after the cut's commit (score_rest), so its time holds no write lock
+        probs = _timed(small, "v2", detail) if model == "v2" else None
+        if probs is None:
+            probs = _timed(small, "v1", detail)
     if probs is None:
         return rotation, faces_unsure
     guess, sure = 90 * int(probs.argmax()), float(probs.max()) >= ORIENT_SURE

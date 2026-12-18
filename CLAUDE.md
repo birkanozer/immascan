@@ -32,12 +32,12 @@ Self-hosted, container-only web app for digitizing old printed photos: scan seve
 
 Feature work follows the global **`feature-workflow`** skill (`~/.claude/skills/`). Keys it reads:
 
-- gate: uv run ruff check . && uv run ruff format --check . ::: uv run mypy ::: uv run pytest -q -n 6 --dist loadfile ::: (cd apps/web && bun run lint && bun run typecheck && bun test) ::: uv run python scripts/check_fixtures.py && uv run python scripts/leak_scan.py
+- gate: uv run ruff check . && uv run ruff format --check . ::: uv run mypy ::: uv run pytest -q -n 6 --dist load ::: (cd apps/web && bun run lint && bun run typecheck && bun test) ::: uv run python scripts/check_fixtures.py && uv run python scripts/leak_scan.py
 - quick: uv run ruff check {files} ::: uv run pytest -q -x {tests}   # web tasks: (cd apps/web && bun test <file>)
 - version-files: none
 - plan-naming: stamped             # plans/<STAMP>_<slug>/, STAMP = date -u +%Y%m%d_%H%M at creation
 - plans-after-ship: archive        # move the folder unchanged to plans/archive/
 - ledger: .progress/
 - notes: BACKLOG.md `## Milestones` is the living roadmap (seeded from `plans/archive/20261209_2057_initial-specs/10-roadmap.md`); milestones are named mNN-<slug> (m0 shipped as `m0-scaffold`, next is m01); the maintainer reviews at each milestone exit.
-- notes: tests, lint and gates run through the global `test-running` skill: a delegate runs them, log to a file, short tracebacks, one-line summary to the main loop; ` ::: ` steps in the gate run in parallel (`gate-par.sh`). xdist is NOT on yet: the next full gate runs in benchmark mode (`test-running` section 6) and its report (`reports/<STAMP>_test-bench/`) decides whether and how to parallelise pytest (tests are SQLite with a data dir per test, no containers).
+- notes: tests, lint and gates run through the global `test-running` skill: a delegate runs them, log to a file, short tracebacks, one-line summary to the main loop; ` ::: ` steps in the gate run in parallel (`gate-par.sh`). xdist is on in the gate (`-n 6 --dist load`, measured in `reports/20261217_0607_test-bench/`); `quick` runs stay serial (no containers, SQLite with a data dir per test).
 - notes: users get releases as container images (local `docker buildx bake` until the repo goes public, then GHCR); no server deploy; promote only when asked.

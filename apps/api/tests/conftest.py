@@ -8,7 +8,7 @@ import immascan_api.db
 import pytest
 import pyvips
 from fastapi.testclient import TestClient
-from immascan_api import embeddings, imaging, ocr
+from immascan_api import embeddings, imaging, ocr, orientation
 from immascan_api.main import create_app
 from sqlalchemy import URL, create_engine
 
@@ -54,6 +54,14 @@ def no_learned_models(
         if f.name not in hidden:
             (weights / f.name).symlink_to(f)
     monkeypatch.setenv("IMMASCAN_WEIGHTS_DIR", str(weights))
+
+
+@pytest.fixture(autouse=True)
+def no_start_benchmark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that shows the weights again would get the start-up orientation benchmark (v1 + v2,
+    ~20 s of CPU) holding a worker, and its waits time out under xdist. test_orientation calls
+    the real one directly."""
+    monkeypatch.setattr(orientation, "queue_first_benchmark", lambda engine: None)
 
 
 def write_jpeg(path: Path) -> None:

@@ -5,13 +5,6 @@
 
 ## Milestones
 
-### m32-review-debug — orientation debug log, pinned-look fix, roomier mobile Review, fixes · status: active
-- [ ] t01 pinned look frozen · t02 mobile Review room · t03 orientation debug log · t04 benchmark fixes · t05 gate speed · t06 docs
-<!-- Living roadmap (seeded from plans/archive/20261209_2057_initial-specs/10-roadmap.md). Order = priority. -->
-<!-- Agreed order (2026-12-14): Fixes + m18 in parallel, then m20 + m19, then m16 + m17 (both shipped), m15 last. One release per milestone. Review-screen fixes (loupe, slider, render status, face-box undo) are done inside m16. -->
-
-<!-- Night run (user 2026-12-17): after the weekly token reset, work this queue top to bottom unattended; each milestone is gated, released to dev and promoted to main on its own. Items that need the user's hardware, data, accounts or a product decision stay in Later. -->
-
 ### m31-orientation-auto — both orientation models in the image, a benchmark picks one · status: shipped v1.24.0 (lab-immascan picked v2: 9.8 vs 400 ms); open: the user look below
 - [x] both models required in the image; 10 public-domain/CC0 benchmark photos shipped with SOURCES.md
 - [x] benchmark job at first start (v2 under 1 s per photo, else v1), re-run from Settings; choice auto/v1/v2 sticks; `IMMASCAN_ORIENTATION` wins
@@ -19,14 +12,12 @@
 - [ ] user look at milestone exit: the numbers on the user's own hardware (and a Pi 5)
 
 ### m25-restore-presets — distinct presets and Pi speed · status: shipped v1.21.0; open: the user sign-off items below
-- [ ] Review tools (needs the user's sign-off at milestone exit): m24 replaced the m23 design's Instagram-like Tone / Local contrast / Strength / Advanced tool row (one tool open at a time) with the existing Review tabs plus icons (DECISIONS, m24); build that row if the user still wants it
-- [ ] preset strip thumbnails (the photo drawn in each preset, from m23's design): still name buttons after m25, waiting for the tool-row sign-off above (their look belongs to it); cost is no longer the obstacle: `GET /colour/presets` already renders the five looks on a ~150 kpx copy (~0.6 s on x86), so thumbnails could be served from it; a keyboard way to preview a preset without applying it (m24 peek is pointer-only)
-- [ ] user look at milestone exit: Strong colour cast now also takes a scene's own tint, and Dark's milder lift on the real dark scans (numbers in reports/20261217_0727_presets; no contact sheets were made unattended); whether automatic restoration should pick Dark for dark prints again (still Faded colour, user 2026-12-14)
+- [x] Review tools: the user signed off the m24 tool row (existing tabs with icons) on 2026-12-18; the design's Tone / Local contrast / Strength / Advanced row is not built
+- [x] preset strip thumbnails: dropped (user 2026-12-18: not needed)
+- [ ] user test pending (user 2026-12-18: will test and report): Strong colour cast now also takes a scene's own tint, and Dark's milder lift on the real dark scans (numbers in reports/20261217_0727_presets; no contact sheets were made unattended); whether automatic restoration should pick Dark for dark prints again (still Faded colour, user 2026-12-14)
 
 ## Fixes
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
-- Orientation benchmark (v1.24.0 review nits): a malformed stored `orientation_benchmark` setting would fail Settings and every cut (fall back to v1 instead); a failed benchmark re-queues at every start and shows only in Jobs; the pick rests on one timing run (host load can double v2's time); Settings shows the API container's `IMMASCAN_ORIENTATION` while cuts use the worker's; `measure("v2")` docstring; a hardcoded ". " joins two translated strings.
-- Gate speed: pytest on 6 workers with `--dist loadfile` gains only 1.65x because test_restore.py (22 of the 25 slowest tests, image rendering) stays on one worker; try `--dist load` (test_tiles.py's module fixture then runs once per worker) or split test_restore.py (test bench report 2026-12-17).
 
 ## Later
 - Phone shots and other scans (was m29; user 2026-12-17: moved to Later, wants to think it over): perspective (keystone) correction, glare handling, HEIC (only with a permissively licensed decoder) and EXIF orientation; multi-page TIFF/PDF, very large files, original EXIF date as a date hint

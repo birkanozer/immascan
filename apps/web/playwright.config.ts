@@ -1,4 +1,4 @@
-import {existsSync, mkdirSync, mkdtempSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readdirSync, symlinkSync} from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {defineConfig} from '@playwright/test';
@@ -11,6 +11,14 @@ const port = 8479;
 // the exiftool copy scripts/dev_exiftool.sh extracts, for hosts without one (the API and the read-back use it)
 const exiftool = join(homedir(), '.cache', 'immascan', 'exiftool');
 if (existsSync(join(exiftool, 'exiftool'))) Object.assign(process.env, {PATH: `${exiftool}:${process.env.PATH}`, PERL5LIB: exiftool});
+// the models scripts/dev_models.sh fetched, minus orientation-v2's head (as the pytest conftest): with v2
+// the app queues its start-up benchmark (~30 s on the only worker) and the first import waits behind it
+const models = join(homedir(), '.cache', 'immascan', 'models');
+const weights = join(work, 'weights');
+if (!existsSync(weights)) {
+  mkdirSync(weights);
+  if (existsSync(models)) for (const f of readdirSync(models)) if (f !== 'orientation-v2.npz') symlinkSync(join(models, f), join(weights, f));
+}
 
 export default defineConfig({
   testDir: 'e2e',
@@ -28,6 +36,7 @@ export default defineConfig({
       IMMASCAN_DATA: `${work}/data`,
       IMMASCAN_WEB_DIR: join(process.cwd(), 'out'),
       IMMASCAN_EXPORT_ROOT: `${work}/export`,
+      IMMASCAN_WEIGHTS_DIR: weights,
     },
   },
 });

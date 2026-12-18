@@ -417,3 +417,22 @@ class Model(Base):
     url: Mapped[str | None] = mapped_column(String, default=None)
     licence: Mapped[str | None] = mapped_column(String, default=None)
     healthy_at: Mapped[str | None] = mapped_column(String, default=None)
+
+
+class OrientationLog(Base):
+    """Debug log of the cut's orientation guesses (Settings > Debug, m32): numbers and ids only,
+    no pixels or names. No foreign keys: a row outlives its photo. `final_rotation` NULL is
+    pending; equal to `rotation` accepted, else corrected."""
+
+    __tablename__ = "orientation_log"
+    __table_args__ = (Index("orientation_log_photo_id", "photo_id"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    photo_id: Mapped[str] = mapped_column(String)
+    scan_id: Mapped[str] = mapped_column(String)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+    rotation: Mapped[int] = mapped_column(Integer)  # the guess
+    unsure: Mapped[bool] = mapped_column(Boolean)
+    data: Mapped[dict[str, Any]] = mapped_column(JSON)  # the rest, flat: the export's columns
+    final_rotation: Mapped[int | None] = mapped_column(Integer, default=None)
+    settled_at: Mapped[str | None] = mapped_column(String, default=None)

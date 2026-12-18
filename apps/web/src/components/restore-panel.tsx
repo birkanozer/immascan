@@ -6,6 +6,7 @@ import {api} from '@/lib/api';
 import {type Advanced, type Alike, type AutoPick, keepsTone, NO_ADVANCED, PRESETS, type Preset, pickInEffect, pickReason, pickSettings, sameAs, withPreset} from '@/lib/colour';
 import {createHold} from '@/lib/hold';
 import {ColourAdvanced} from './colour-advanced';
+import {OverlayBadge} from './overlay-badge';
 
 export type Colour = {enabled: boolean; strength: number; clahe: boolean; advanced: Advanced; preset: Preset; keep_tone: boolean | null; pick: AutoPick | null};
 
@@ -227,14 +228,15 @@ export function DuplicateChip({of, level, reason, comparing, onCompare}: {of: st
   const what = level === 'duplicate' ? t('duplicate') : t('possibleDuplicate');
   const text = reason === 'embedding' ? t('duplicateByPicture', {what}) : reason === 'both' ? t('duplicateByBoth', {what}) : t('duplicateByHash', {what});
   if (other.isPending) return null;
+  const full = other.isError ? t('exportedDuplicate', {what: text}) : text;
   return (
-    <span className="chip" role="status">
-      ⚠ {other.isError ? t('exportedDuplicate', {what: text}) : text}{' '}
+    <OverlayBadge role="status" short={t(level === 'duplicate' ? 'duplicateShort' : 'possibleDuplicateShort')} label={full}>
+      {full}{' '}
       {other.isSuccess && (
         <button type="button" className="btn" aria-pressed={comparing} onClick={onCompare}>
           {t('compareDuplicate')}
         </button>
       )}
-    </span>
+    </OverlayBadge>
   );
 }

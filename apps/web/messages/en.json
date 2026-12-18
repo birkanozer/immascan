@@ -273,6 +273,7 @@
     "rotateLeft": "Rotate left",
     "rotateRight": "Rotate right",
     "unsure": "Orientation unsure",
+    "unsureShort": "Orientation",
     "editSplit": "Edit split",
     "cropHint": "To adjust the crop or split, open the scan on the Split screen.",
     "hint": "← → browse, [ ] rotate, hold \\ for the left side, Ctrl+Enter ready.",
@@ -502,6 +503,8 @@
     "duplicateSide": "The other photo",
     "duplicate": "Duplicate",
     "possibleDuplicate": "Possible duplicate",
+    "duplicateShort": "Duplicate",
+    "possibleDuplicateShort": "Duplicate?",
     "exportedDuplicate": "{what} of a photo exported or removed earlier",
     "duplicateByHash": "{what} (same image hash)",
     "duplicateByPicture": "{what} (similar picture: turned, cropped or recoloured)",
@@ -858,7 +861,7 @@
       "v2": "v2 — more accurate"
     },
     "v2Unavailable": "v2 — not available",
-    "inUse": "In use for new photos: {model}",
+    "inUse": "In use for new photos: {model}.",
     "decided": {
       "env": "Set on the server with IMMASCAN_ORIENTATION, which wins over this choice.",
       "choice": "Your choice; a new benchmark does not change it.",
@@ -873,7 +876,20 @@
     "none": "Not measured yet.",
     "again": "Run benchmark again",
     "first": "Run benchmark",
-    "job": "Orientation benchmark"
+    "job": "Orientation benchmark",
+    "failed": "The last benchmark failed (details in Jobs), so it is not run again at each start; the button below runs it again."
+  },
+  "debug": {
+    "title": "Debug",
+    "label": "Log orientation guesses",
+    "help": "Off by default. While on, each newly cut photo writes one line of numbers to a log: both models' scores for each quarter turn, the turn chosen and whether it was unsure, faces found per turn, each model's time, the photo and page size, dpi and source (scanner or import). When you later turn the photo, mark it ready or export it, the line notes whether the guess was kept or changed and to what. No pictures and no names are recorded. Cuts take longer while on, since both models run. Turning it off keeps the log until you clear it; deleting a photo keeps its line.",
+    "counts": "{rows, plural, one {# line} other {# lines}}: {accepted} kept, {corrected} changed, {pending} not decided yet, {deleted} deleted before a decision.",
+    "empty": "The log is empty.",
+    "csv": "Download (CSV)",
+    "json": "Download (JSON)",
+    "clear": "Clear log",
+    "confirm": "Delete every line of the orientation log? This cannot be undone.",
+    "cleared": "Log cleared."
   },
   "autoDust": {
     "title": "Dust and scratches",

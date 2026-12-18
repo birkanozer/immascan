@@ -6,6 +6,7 @@ import {AutoTagSettings} from '@/components/auto-tag-settings';
 import {CleanupSettings} from '@/components/cleanup-settings';
 import {FaceDataSettings} from '@/components/face-data-settings';
 import {ModelsSettings} from '@/components/models-settings';
+import {OrientationDebugSettings} from '@/components/orientation-debug-settings';
 import {OrientationSettings} from '@/components/orientation-settings';
 import {SettingsNav} from '@/components/settings-nav';
 import {StageSettings} from '@/components/stage-settings';
@@ -27,6 +28,7 @@ export default function Page() {
       <StageSettings />
       <AutoTagSettings />
       <ModelsSettings />
+      <OrientationDebugSettings />
       <FaceDataSettings />
     </>
   );

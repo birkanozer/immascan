@@ -1,7 +1,7 @@
 import {expect, test} from 'bun:test';
 import {decidedBy, formatMs, type OrientationState} from './orientation';
 
-const base: OrientationState = {choice: 'auto', active: 'v1', env: null, v2_ready: true, benchmark: null, job_id: null};
+const base: OrientationState = {choice: 'auto', active: 'v1', env: null, v2_ready: true, benchmark: null, job_id: null, failed: false};
 const bench = {v1: {ms: 8.2, correct: 10}, v2: {ms: 363.2, correct: 10}, total: 10, measured_at: '2026-12-17T20:00:00Z', pick: 'v2' as const};
 
 test('formatMs shows milliseconds, then seconds', () => {

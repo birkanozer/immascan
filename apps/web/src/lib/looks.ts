@@ -1,4 +1,4 @@
-import {type ColourSettings, keepsTone} from './colour';
+import {type ColourSettings, keepsTone, sameColour} from './colour';
 import {ADVANCED_ORDER, effectiveAdvanced} from './look-diff';
 
 /** "Show what changed" pairs the look shown now with the one shown before the latest change. A
@@ -132,6 +132,17 @@ export const pinLook = <T>(photoId: string, geometry: string, look: T): PinnedLo
   geometry,
   look,
 });
+
+/** The look as it is pinned: an unset tone (`null`, "the preset's own") written out, so A's colour
+ * table never asks the server to resolve it again with whatever default holds by then. A stored
+ * `null` was saved under the "preset" default (the server writes any other default into the photo),
+ * so the preset's own is what the render shows. */
+export const frozenLook = <C extends ColourSettings>(c: C): C => (c.keep_tone === null ? {...c, keep_tone: keepsTone(c)} : c);
+
+/** A pin taken while its look was still being saved with an unset tone: the server's answer
+ * (`saved`, the default written in) replaces it, so A keeps what the screen showed. */
+export const resolvePin = <C extends ColourSettings>(pinned: PinnedLook<C> | null, photoId: string, sent: C, saved: C): PinnedLook<C> | null =>
+  pinned && pinned.photoId === photoId && sent.keep_tone === null && sameColour(pinned.look, sent) ? {...pinned, look: frozenLook(saved)} : pinned;
 
 /** Keep `pinned` only while the same photo and crop/rotation geometry are open; returns `null`
  * once either changes so switching photos or editing crop/rotation clears A. */

@@ -4,6 +4,7 @@ same threads) and picks v2 when it averages under LIMIT_MS per photo, else v1. T
 a model in Settings, which sticks; IMMASCAN_ORIENTATION, when set, wins over both. Only new cuts
 are oriented, so a change never turns photos already cut."""
 
+import statistics
 import time
 from collections.abc import Callable
 from functools import partial
@@ -13,7 +14,7 @@ from typing import Any, Literal
 import cv2
 import numpy as np
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
@@ -27,6 +28,14 @@ from immascan_api.models import Job, JobStatus, Setting
 BENCH = Path(__file__).parent / "orientation_bench"
 LIMIT_MS = 1000.0  # the user's rule (2026-12-17): v2 only when it averages under a second a photo
 KIND = "orientation_benchmark"
+QUEUED = "orientation_benchmark_queued"  # the app version that queued the first benchmark
+ENV = "orientation_env"  # the worker container's IMMASCAN_ORIENTATION (it cuts, not the API)
+RUNS = 3  # timing passes; the median's: host load can double one pass
+# one pass decides when its mean is this far off LIMIT_MS (load only slows a pass, so a fast one is
+# conclusive; 0.7 leaves room for timer jitter); a slow host (a Pi: seconds) runs it once, not
+# three times; 1.4: a 40 % load spike over a whole pass at first start, with nothing else queued,
+# is unlikely; between them the median of RUNS passes decides
+CLEAR = (0.7 * LIMIT_MS, 1.4 * LIMIT_MS)
 Model = Literal["v1", "v2"]
 Choice = Literal["auto", "v1", "v2"]
 
@@ -45,42 +54,73 @@ class Benchmark(BaseModel):
 
 
 def _benchmark(db: Session) -> Benchmark | None:
+    """None when there is none, or a stored one does not parse (Settings and cuts then use v1)."""
     row = db.get(Setting, KIND)
-    return None if row is None else Benchmark.model_validate(row.value)
+    try:
+        return None if row is None else Benchmark.model_validate(row.value)
+    except ValidationError:
+        return None
 
 
 def _choice(db: Session) -> Choice:
     row = db.get(Setting, "orientation_choice")
-    return "auto" if row is None else row.value
+    return row.value if row is not None and row.value in ("v1", "v2") else "auto"
 
 
-def active(db: Session) -> Model:
-    """The model the next cut uses: IMMASCAN_ORIENTATION, else the user's choice, else the
-    benchmark's pick, else v1; v2 only while its files are there and pinned."""
-    model = Settings.from_env().orientation or _choice(db)
+def decide(db: Session, env: str | None) -> tuple[Model, str]:
+    """The model the next cut uses and what decided it (as Settings says): `env`
+    (IMMASCAN_ORIENTATION of the process that cuts), else the user's choice, else the benchmark's
+    pick, else v1 (default); v2 only while its files are there and pinned (else missing)."""
+    model, by = (env, "env") if env else (_choice(db), "choice")
     if model == "auto":
-        model = bench.pick if (bench := _benchmark(db)) else "v1"
-    return "v2" if model == "v2" and imaging.v2_ready() else "v1"
+        bench = _benchmark(db)
+        model, by = (bench.pick, "benchmark") if bench else ("v1", "default")
+    if model == "v2" and not imaging.v2_ready():
+        return "v1", "missing"
+    return model, by  # type: ignore[return-value]
+
+
+def _env(db: Session) -> str | None:
+    """IMMASCAN_ORIENTATION where cuts run: with a worker container, the one it stored at start."""
+    if Settings.from_env().dispatch == "worker" and (row := db.get(Setting, ENV)) is not None:
+        return row.value if row.value in ("v1", "v2") else None
+    return Settings.from_env().orientation
+
+
+def note_env(engine: Engine) -> None:
+    """The worker container, at start: its IMMASCAN_ORIENTATION, for Settings."""
+    with Session(engine) as s, s.begin():
+        s.merge(Setting(key=ENV, value=Settings.from_env().orientation))
 
 
 def measure(model: Model, progress: Callable[[float], object] | None = None) -> Run | None:
     """Time the classifier alone on each benchmark photo, photo i turned i % 4 quarter turns (as
-    `imaging.orient` calls it: BGR, 640 px). One untimed call first: loading the model and
-    checking its pin happen once per worker process, not per photo. None without the model."""
+    `imaging.orient` calls it: BGR, 640 px); one pass's mean per photo when it is outside CLEAR,
+    else the median of RUNS passes' means.
+    One untimed call first: loading the model and checking its pin happen once per worker
+    process, not per photo. None without v1's files; `imaging.orientation_probs` answers "v2"
+    with v1 when v2's files are missing, so only measure v2 when `imaging.v2_ready()`."""
     photos = [np.asarray(cv2.imread(str(p)), np.uint8) for p in sorted(BENCH.glob("*.jpg"))]
     classify = partial(imaging.orientation_probs, model=model)
     if classify(photos[0]) is None:
         return None
-    took, correct = 0.0, 0
-    for i, photo in enumerate(photos):
-        bgr = np.ascontiguousarray(np.rot90(photo, i % 4))
-        start = time.perf_counter()
-        probs = classify(bgr)
-        took += time.perf_counter() - start
-        correct += probs is not None and int(probs.argmax()) == i % 4
-        if progress:
-            progress((i + 1) / len(photos))
-    return Run(ms=round(1000 * took / len(photos), 1), correct=correct)
+    means, correct, done = [], 0, 0
+    for run in range(RUNS):
+        took = 0.0
+        for i, photo in enumerate(photos):
+            bgr = np.ascontiguousarray(np.rot90(photo, i % 4))
+            start = time.perf_counter()
+            probs = classify(bgr)
+            took += time.perf_counter() - start
+            if run == 0:
+                correct += probs is not None and int(probs.argmax()) == i % 4
+            done += 1
+            if progress:
+                progress(done / (RUNS * len(photos)))
+        means.append(took / len(photos))
+        if run == 0 and not CLEAR[0] <= 1000 * means[0] <= CLEAR[1]:
+            break
+    return Run(ms=round(1000 * statistics.median(means), 1), correct=correct)
 
 
 def orientation_benchmark(payload: dict[str, Any]) -> None:
@@ -110,12 +150,27 @@ def _waiting(db: Session) -> Job | None:
     )
 
 
+def _failed(db: Session) -> bool:
+    """The newest benchmark job failed (Settings says so; Run again is the retry)."""
+    last = db.scalar(select(Job.status).where(Job.kind == KIND).order_by(Job.id.desc()).limit(1))
+    return last == JobStatus.FAILED
+
+
 def queue_first_benchmark(engine: Engine) -> None:
-    """At start, until a result is stored: one benchmark job, when v2 is there to choose (without
-    it the model is v1 anyway; checked again at the next start)."""
+    """At start, until a result is stored: one benchmark job per app version (a failing one is not
+    queued again at every start), when v2 is there to choose (without it the model is v1 anyway;
+    checked again at the next start)."""
+    version = Settings.from_env().version
     with Session(engine) as s, s.begin():
-        if s.get(Setting, KIND) is None and _waiting(s) is None and imaging.v2_ready():
+        tried = s.get(Setting, QUEUED)
+        if (
+            _benchmark(s) is None
+            and _waiting(s) is None
+            and (tried is None or tried.value != version)
+            and imaging.v2_ready()
+        ):
             s.add(Job(kind=KIND, payload={}))
+            s.merge(Setting(key=QUEUED, value=version))
 
 
 router = APIRouter(
@@ -133,21 +188,23 @@ class ChoiceIn(BaseModel):
 class OrientationOut(BaseModel):
     choice: Choice  # auto: the benchmark's pick
     active: Model  # what new cuts use now
-    env: Model | None  # IMMASCAN_ORIENTATION, which wins over the choice
+    env: Model | None  # IMMASCAN_ORIENTATION where cuts run, which wins over the choice
     v2_ready: bool
     benchmark: Benchmark | None
     job_id: str | None  # a benchmark waiting or running
+    failed: bool  # the last benchmark failed
 
 
 def _out(db: Session) -> OrientationOut:
-    job = _waiting(db)
+    job, env = _waiting(db), _env(db)
     return OrientationOut(
         choice=_choice(db),
-        active=active(db),
-        env=Settings.from_env().orientation,  # type: ignore[arg-type]
+        active=decide(db, env)[0],
+        env=env,  # type: ignore[arg-type]
         v2_ready=imaging.v2_ready(),
         benchmark=_benchmark(db),
         job_id=job.id if job else None,
+        failed=job is None and _failed(db),
     )
 
 

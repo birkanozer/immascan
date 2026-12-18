@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.25.0] - 2026-12-18
+
+### Added
+
+- Settings > General: **Debug**, with **Log orientation guesses** (off by default). While on, each newly cut photo writes one line of numbers: both orientation models' scores for each quarter turn (both run, so cuts take longer), the turn chosen, unsure and its threshold, the model in use with its checksum and what chose it, faces found per turn, each model's time, the photo and page size, dpi and source. When you turn the photo, mark it ready or export it, the line records whether the guess was kept or changed (and to what). No pictures or names are recorded. A failing model is noted in the line and never stops a cut; the model not in use runs after the cut is saved. The block shows the counts (kept, changed, not decided, deleted before a decision) and has **Download (CSV)**, **Download (JSON)** and **Clear log**.
+
+### Changed
+
+- Review on a phone: the settings under the photo get the larger share. The pinned photo with its compare bar takes about 40 % of the height (38 % on short screens, was 55 %), the side labels and their `+N` chips sit on the photo's bottom edge (the `+N` list still opens below them), and the `‹ Ready ✓ ›` bar is slimmer. The warnings on the photo (orientation unsure, duplicate) are short pills in its top-left corner ("⚠ Orientation", "⚠ Duplicate"); a tap opens the whole text and **Compare**, Escape or a tap elsewhere (another pill too) closes it; a screen reader reads the whole warning on the pill. Desktop keeps the long form. The room for the settings between the tool row and the Ready bar went from 32 to 48 % of the screen at 430x932, 29 to 45 % at 430x740 (a Pro Max with the browser's bars), 31 to 47 % at 390x844 and 27 to 45 % at 375x667.
+
+### Fixed
+
+- Orientation benchmark: a damaged stored result no longer breaks Settings or cuts (v1 is used); a failed benchmark is queued again only by a new app version instead of at every start, and Settings says it failed; the time per photo is the median of three passes when the first lands near the 1 s limit (700 to 1400 ms), else that one pass, so a clearly fast or slow host holds the worker at first start for one pass only; with a worker container, Settings shows the worker's `IMMASCAN_ORIENTATION` (it cuts), not the API's.
+- Review: a look pinned as A holds its own tone choice. An unset "Keep the print's tone" is written into the pin (the preset's own), so A is never worked out again with a tone default changed later, and a pin taken while its look was still saving takes the tone the server wrote in. (The reported case, A following the tone checkbox on a phone, did not reproduce in Chrome.)
+
+
 ## [v1.24.1] - 2026-12-18
 
 ### Fixed
