@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.26.0] - 2026-12-18
+
+### Added
+
+- Settings > Debug also logs each printed-date read (OCR) while the switch is on: the lines read with their confidence and border side, the date hint and its precision, the time, and the outcome: hint applied, a different date set (corrected), dismissed, left alone when the photo was marked ready or exported (ignored), no text, failed, or the photo deleted before a decision. The final date you set is recorded so hints can be scored. Separate **Download (CSV)** / **Download (JSON)** for this log; **Clear log** empties both logs. The log keeps the text read from print borders, which may include names. In the CSV, cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return get a leading apostrophe so spreadsheets do not run them.
+- `scripts/pi_bench.py`: a synthetic Pi-class benchmark (time and peak memory for split, orientation v1/v2, render and printed-date OCR) run inside the core image under a CPU/memory cap. Results in `reports/20261218_0450_m33-pi-bench/`.
+
+### Fixed
+
+- Review compare: pinning A and then changing the current look (for example keep print tone) no longer changes A's label; the `+N` count shows on the Now side only. The A/Now labels keep their size when `+N` appears and use the accent colour, on the photo (phones) and under it (desktop).
+- Review: comparing a photo with its duplicate of a different shape shows both side by side at their own ratios instead of stretching one over the other (the slider, alternate, hold and loupe are off in that view).
+- Scanner discovery lists scanners that answer with the PTR record alone (a follow-up SRV/TXT query asks for exactly the received name, including dots and non-ASCII characters in it) and sends the query on every up IPv4 interface of a multi-homed host.
+
 ## [v1.25.0] - 2026-12-18
 
 ### Added

@@ -6,6 +6,25 @@ export type Benchmark = {v1: Run | null; v2: Run | null; total: number; measured
 export type OrientationState = {choice: Choice; active: Model; env: Model | null; v2_ready: boolean; benchmark: Benchmark | null; job_id: string | null; failed: boolean};
 /** Settings > Debug (m32): the orientation log's switch and its lines by outcome. */
 export type DebugState = {enabled: boolean; rows: number; accepted: number; corrected: number; pending: number; deleted: number};
+/** The border-text log's rows per outcome (`/settings/ocr/debug`); it shares the switch and Clear. */
+export type OcrDebugState = {
+  rows: number;
+  pending: number;
+  applied: number;
+  corrected: number;
+  dismissed: number;
+  ignored: number;
+  no_text: number;
+  failed: number;
+  deleted: number;
+};
+/** Which Debug logs have rows (the border-text count may still be loading): each gets its
+ *  downloads; either shows the Clear that empties both. */
+export function debugLogs(orientationRows: number, ocrRows: number | undefined): {orientation: boolean; ocr: boolean; any: boolean} {
+  const orientation = orientationRows > 0;
+  const ocr = (ocrRows ?? 0) > 0;
+  return {orientation, ocr, any: orientation || ocr};
+}
 export const CHOICES: Choice[] = ['auto', 'v1', 'v2'];
 
 /** Time per photo: whole milliseconds, or seconds with one decimal from a second up. */

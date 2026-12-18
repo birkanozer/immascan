@@ -20,6 +20,7 @@ import {
   togglePopoverPin,
 } from '@/lib/looks';
 import {applyLut, type Lut} from '@/lib/lut';
+import {sameRatio, sidesRatio} from '@/lib/ratio';
 import {FIT, keepInView, loupeLayout, MAX_SCALE, NUDGE, panBy, STEP, toPhoto, type View, wheelFactor, zoomAt} from '@/lib/zoom';
 
 /** Lets CSS size the photo to the window: the figure gets the image's aspect ratio as `--ar`. */
@@ -190,8 +191,9 @@ function useDiffMap(base: string | null, from: DiffSide | null, to: DiffSide | n
  * showing the full-resolution render at 100 % (the preview magnified until it has loaded). `diff`
  * adds "Show what changed" (`d`): circles around the regions where the two compared looks differ
  * visibly. The lens is moved by direct style writes, not by React state. Both images must have the
- * same aspect ratio. `children` are laid over the photo (face boxes); `loupe` is the full-resolution
- * render's URL, fetched once when the loupe is first turned on. */
+ * same aspect ratio, except in a plain two-photo compare (no `ab`): other ratios show the two photos
+ * side by side, each at its own ratio (zoom only). `children` are laid over the photo (face boxes);
+ * `loupe` is the full-resolution render's URL, fetched once when the loupe is first turned on. */
 export function Compare({
   before,
   after,
@@ -243,6 +245,8 @@ export function Compare({
   const lens = useRef<HTMLDivElement>(null);
   const point = useRef<Point | null>(null); // the loupe's photo point (0..1)
   const lifted = useRef(false); // a finger drives the lens: it sits above the finger
+  const [ratios, setRatios] = useState<{before?: number; after?: number}>({});
+  const figure = useRef<HTMLElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const handleRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -268,14 +272,26 @@ export function Compare({
         name: ab.rightLabel.presetKey ? tr(ab.rightLabel.presetKey) : t('off'),
       })
     : t('after');
-  const leftExtra = ab?.leftLabel.extra ?? 0;
   const rightExtra = ab?.rightLabel.extra ?? 0;
-  const hasPopoverRows = Boolean(ab && ab.diffs.length > 0 && (leftExtra > 0 || rightExtra > 0));
+  const hasPopoverRows = Boolean(ab && ab.diffs.length > 0 && rightExtra > 0);
   const curSource = ab?.activeSource ?? null;
   if (popoverState.source !== curSource || (!hasPopoverRows && (popoverState.pinned || popoverState.hovered))) {
     setPopoverState({source: curSource, pinned: false, hovered: false});
   }
   const popoverOpen = hasPopoverRows && popoverState.source === curSource && (popoverState.pinned || popoverState.hovered);
+
+  // a plain two-photo compare shows its slider only once both ratios are known (no flash before the switch)
+  const known = ratios.before !== undefined && ratios.after !== undefined;
+  const sides = !ab && known && !sameRatio(ratios.before!, ratios.after!);
+  const wipe = Boolean(ab) || (known && !sides); // slider, Alternate and Hold: not for side by side
+  useLayoutEffect(() => {
+    if (known) figure.current?.style.setProperty('--ar', String(sides ? sidesRatio(ratios.before!, ratios.after!) : ratios.before));
+  }, [known, sides, ratios]);
+
+  const noteRatio = (side: 'before' | 'after', e: React.SyntheticEvent<HTMLImageElement>) => {
+    const ratio = e.currentTarget.naturalWidth / e.currentTarget.naturalHeight; // read now: currentTarget is null once the handler returns
+    setRatios((r) => ({...r, [side]: ratio}));
+  };
 
   const box = () => frame.current!.getBoundingClientRect();
   const local = (e: {clientX: number; clientY: number}): Point => {
@@ -304,9 +320,9 @@ export function Compare({
       setAlternateOn(true);
     }
   };
-  const keyActions = useRef({zoom, fit, toggleLoupe, toggleDiff});
+  const keyActions = useRef({zoom, fit, toggleLoupe, toggleDiff, sides});
   useEffect(() => {
-    keyActions.current = {zoom, fit, toggleLoupe, toggleDiff};
+    keyActions.current = {zoom, fit, toggleLoupe, toggleDiff, sides};
   });
 
   useEffect(() => {
@@ -359,11 +375,11 @@ export function Compare({
     const down = (e: KeyboardEvent) => {
       if (shouldIgnoreGlobalKey(e) || e.ctrlKey || e.metaKey || e.altKey) return;
       const a = keyActions.current;
-      if (e.key === '\\') setHeld(true);
+      if (e.key === '\\') !a.sides && setHeld(true);
       else if (e.key === '+' || e.key === '=') a.zoom(STEP);
       else if (e.key === '-') a.zoom(1 / STEP);
       else if (e.key === '0') a.fit();
-      else if ((e.key === 'l' || e.key === 'L') && !e.repeat) a.toggleLoupe();
+      else if ((e.key === 'l' || e.key === 'L') && !e.repeat && !a.sides) a.toggleLoupe();
       else if ((e.key === 'd' || e.key === 'D') && !e.repeat) a.toggleDiff();
     };
     const up = (e: KeyboardEvent) => e.key === '\\' && setHeld(false);
@@ -465,7 +481,7 @@ export function Compare({
     const stageW = r.width * viewRef.current.scale;
     const stageX = p[0] - viewRef.current.x;
     const targetIsHandle = e.target instanceof Element && !!e.target.closest('.compare-handle');
-    if (!alternateOn && !held && (targetIsHandle || hitsHandle(pos / 100, stageX, stageW, HANDLE_HIT_PX, p[1], r.height))) {
+    if (wipe && !alternateOn && !held && (targetIsHandle || hitsHandle(pos / 100, stageX, stageW, HANDLE_HIT_PX, p[1], r.height))) {
       pointers.current.set(e.pointerId, p);
       gesture.current = {kind: 'divider', start: pos / 100, startX: p[0], width: stageW};
       frame.current?.setPointerCapture(e.pointerId);
@@ -474,7 +490,7 @@ export function Compare({
       return;
     }
 
-    if (loupe && loupeOn && e.pointerType === 'touch') {
+    if (loupe && loupeOn && !sides && e.pointerType === 'touch') {
       pointers.current.set(e.pointerId, p);
       gesture.current = {kind: 'loupe'};
       lifted.current = true;
@@ -573,10 +589,10 @@ export function Compare({
   const split = held ? 100 : pos;
   const shownSide: AlternateSide = held ? 'before' : alternateSide;
   const zoomed = view.scale > 1;
-  const showLoupe = Boolean(loupe && loupeOn);
+  const showLoupe = Boolean(loupe && loupeOn && !sides);
   const splitLeft = `calc(${view.x}px + ${split * view.scale}%)`;
-  const frameClass = ['compare', zoomed && 'zoomed', showLoupe && 'loupe-on', alternateOn && 'alternating'].filter(Boolean).join(' ');
-  const afterLayerStyle = alternateOn ? {opacity: shownSide === 'after' ? 1 : 0} : {clipPath: `inset(0 0 0 ${split}%)`};
+  const frameClass = ['compare', sides && 'sides', zoomed && 'zoomed', showLoupe && 'loupe-on', alternateOn && 'alternating'].filter(Boolean).join(' ');
+  const afterLayerStyle = alternateOn ? {opacity: shownSide === 'after' ? 1 : 0} : sides ? undefined : {clipPath: `inset(0 0 0 ${split}%)`};
   const hasLeftOverlay = Boolean(leftVisual?.image || leftVisual?.live);
   const afterImgSrc = rightVisual?.image ?? after;
   const anyPreviewPending = Boolean(leftVisual?.pending || rightVisual?.pending);
@@ -619,7 +635,7 @@ export function Compare({
     ) : null;
 
   return (
-    <figure className="compare-wrap">
+    <figure ref={figure} className="compare-wrap">
       <div className="compare-frame">
         <div
           ref={frame}
@@ -636,7 +652,15 @@ export function Compare({
         >
           <div className="stage" style={{transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`}}>
             {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
-            <img src={before} alt={hasLeftOverlay ? '' : leftLabelText} onLoad={keepRatio} draggable={false} />
+            <img
+              src={before}
+              alt={hasLeftOverlay ? '' : leftLabelText}
+              onLoad={(e) => {
+                keepRatio(e);
+                noteRatio('before', e);
+              }}
+              draggable={false}
+            />
             {hasLeftOverlay && leftVisual && (
               <div className="compare-before-layer">
                 {leftVisual.image && (
@@ -650,9 +674,14 @@ export function Compare({
             )}
             <div className="compare-after-layer" style={afterLayerStyle}>
               {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
-              <img src={afterImgSrc} alt={rightVisual?.live && !rightVisual.image ? '' : rightLabelText} draggable={false} />
+              <img
+                src={afterImgSrc}
+                alt={rightVisual?.live && !rightVisual.image ? '' : rightLabelText}
+                onLoad={(e) => noteRatio('after', e)}
+                draggable={false}
+              />
               {/* drawn over the server's image, which shows until the first frame is ready */}
-              {rightVisual?.live && !rightVisual.image && (
+              {rightVisual?.live && !rightVisual.image && !sides && (
                 <LivePreview {...rightVisual.live} className="compare-layer-canvas" alt={rightLabelText} />
               )}
             </div>
@@ -669,7 +698,7 @@ export function Compare({
             )}
             {children}
           </div>
-          {!alternateOn && (
+          {!alternateOn && wipe && (
             <>
               <span className="compare-line" style={{left: splitLeft}} aria-hidden="true" />
               <div
@@ -738,7 +767,6 @@ export function Compare({
             <span className="compare-side-name" title={leftLabelText}>
               {leftLabelText}
             </span>
-            {renderDiffChip(leftExtra, leftSlotText)}
           </span>
           <span className="compare-side is-right">
             <span className="compare-side-name" title={rightLabelText}>
@@ -788,21 +816,25 @@ export function Compare({
               {ab.hasPin ? t('pinUpdate') : t('pin')}
             </button>
           )}
-          <button type="button" className="btn" aria-pressed={alternateOn} onClick={toggleAlternate}>
-            {t('alternate')}
-          </button>
-          <button
-            type="button"
-            className="btn"
-            aria-pressed={held}
-            onPointerDown={() => setHeld(true)}
-            onPointerUp={() => setHeld(false)}
-            onPointerLeave={() => setHeld(false)}
-            onKeyDown={(e) => (e.key === ' ' || e.key === 'Enter') && setHeld(true)}
-            onKeyUp={() => setHeld(false)}
-          >
-            {holdText}
-          </button>
+          {wipe && (
+            <>
+              <button type="button" className="btn" aria-pressed={alternateOn} onClick={toggleAlternate}>
+                {t('alternate')}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                aria-pressed={held}
+                onPointerDown={() => setHeld(true)}
+                onPointerUp={() => setHeld(false)}
+                onPointerLeave={() => setHeld(false)}
+                onKeyDown={(e) => (e.key === ' ' || e.key === 'Enter') && setHeld(true)}
+                onKeyUp={() => setHeld(false)}
+              >
+                {holdText}
+              </button>
+            </>
+          )}
           <span className="toolbar" role="group" aria-label={t('zoomTools')}>
             <button type="button" className="btn" onClick={() => zoom(1 / STEP)} disabled={!zoomed} aria-label={t('zoomOut')} aria-keyshortcuts="-">
               −
@@ -814,7 +846,7 @@ export function Compare({
             <button type="button" className="btn" onClick={fit} disabled={!zoomed} aria-keyshortcuts="0">
               {t('fit')}
             </button>
-            {loupe && (
+            {loupe && !sides && (
               <button type="button" className="btn" aria-pressed={loupeOn} onClick={toggleLoupe} aria-keyshortcuts="L">
                 {t('loupe')}
               </button>
@@ -831,7 +863,7 @@ export function Compare({
         {statusText}
       </span>
       <small id="compare-keys" className="sr-only">
-        {t('keys')}
+        {t(sides ? 'keysSides' : 'keys')}
       </small>
       {diff && (
         <small id="diff-keys" className="sr-only">

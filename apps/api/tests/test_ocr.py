@@ -163,9 +163,12 @@ def bordered_print(text: str) -> np.ndarray:
 def test_reads_a_lab_date_in_any_quarter_turn(ocr_model: None) -> None:
     assert ocr.available(), "OCR weights do not match their pinned sha256"
     img = bordered_print("JUN 74")
-    for k in range(4):
-        found = ocr.hint(ocr.read(np.ascontiguousarray(np.rot90(img, k))))
+    for k, side in enumerate(("bottom", "right", "top", "left")):  # the foot, turned
+        sides: list[str] = []
+        lines = ocr.read(np.ascontiguousarray(np.rot90(img, k)), sides)
+        found = ocr.hint(lines)
         assert found is not None and found[0] == month(1974, 6, 30), k
+        assert len(sides) == len(lines) and sides[[t for t, *_ in lines].index(found[1])] == side
     plain = img.copy()
     plain[1050:] = (228, 236, 240)
     assert ocr.printed(ocr.read(plain)) is None

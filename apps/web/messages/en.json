@@ -319,6 +319,7 @@
     "holdBefore": "Hold to show before last change",
     "viewer": "Photo",
     "keys": "Plus and minus zoom, 0 fits the photo, L turns the loupe on or off. With the photo focused, the arrow keys move the loupe point.",
+    "keysSides": "Plus and minus zoom, 0 fits the photo.",
     "zoomTools": "Zoom",
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",
@@ -881,15 +882,18 @@
   },
   "debug": {
     "title": "Debug",
-    "label": "Log orientation guesses",
-    "help": "Off by default. While on, each newly cut photo writes one line of numbers to a log: both models' scores for each quarter turn, the turn chosen and whether it was unsure, faces found per turn, each model's time, the photo and page size, dpi and source (scanner or import). When you later turn the photo, mark it ready or export it, the line notes whether the guess was kept or changed and to what. No pictures and no names are recorded. Cuts take longer while on, since both models run. Turning it off keeps the log until you clear it; deleting a photo keeps its line.",
-    "counts": "{rows, plural, one {# line} other {# lines}}: {accepted} kept, {corrected} changed, {pending} not decided yet, {deleted} deleted before a decision.",
+    "label": "Log orientation guesses and printed dates",
+    "help": "Off by default. While on, each newly cut photo writes one line of numbers to a log: both models' scores for each quarter turn, the turn chosen and whether it was unsure, faces found per turn, each model's time, the photo and page size, dpi and source (scanner or import). When you later turn the photo, mark it ready or export it, the line notes whether the guess was kept or changed and to what. The orientation lines hold no pictures and no names. Cuts take longer while on, since both models run. Turning it off keeps the log until you clear it; deleting a photo keeps its line. The same switch logs each reading of the text printed on a print's border: every line read with its confidence and border, the date found, how long it took, and whether you used or dismissed the date and which date you set; so this log also keeps the text read from print borders, which may include names.",
+    "counts": "Orientation: {rows, plural, one {# line} other {# lines}}: {accepted} kept, {corrected} changed, {pending} not decided yet, {deleted} deleted before a decision.",
     "empty": "The log is empty.",
-    "csv": "Download (CSV)",
-    "json": "Download (JSON)",
+    "csv": "Orientation log (CSV)",
+    "json": "Orientation log (JSON)",
     "clear": "Clear log",
-    "confirm": "Delete every line of the orientation log? This cannot be undone.",
-    "cleared": "Log cleared."
+    "confirm": "Delete every line of the orientation and printed date logs? This cannot be undone.",
+    "cleared": "Log cleared.",
+    "ocrCounts": "Printed dates: {rows, plural, one {# line} other {# lines}}: {applied} used, {corrected} changed, {dismissed} dismissed, {ignored} left alone, {pending} not decided yet, {noText} without a date, {failed} failed, {deleted} deleted before a decision.",
+    "ocrCsv": "Printed date log (CSV)",
+    "ocrJson": "Printed date log (JSON)"
   },
   "autoDust": {
     "title": "Dust and scratches",

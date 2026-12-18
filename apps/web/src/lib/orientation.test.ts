@@ -1,5 +1,5 @@
 import {expect, test} from 'bun:test';
-import {decidedBy, formatMs, type OrientationState} from './orientation';
+import {debugLogs, decidedBy, formatMs, type OrientationState} from './orientation';
 
 const base: OrientationState = {choice: 'auto', active: 'v1', env: null, v2_ready: true, benchmark: null, job_id: null, failed: false};
 const bench = {v1: {ms: 8.2, correct: 10}, v2: {ms: 363.2, correct: 10}, total: 10, measured_at: '2026-12-17T20:00:00Z', pick: 'v2' as const};
@@ -17,4 +17,10 @@ test('decidedBy names what chose the model in use', () => {
   expect(decidedBy({...base, benchmark: bench, v2_ready: false})).toBe('missing');
   expect(decidedBy({...base, choice: 'v2', v2_ready: false})).toBe('missing');
   expect(decidedBy({...base, env: 'v2', v2_ready: false})).toBe('missing');
+});
+
+test('debugLogs offers each log with rows, and Clear for either', () => {
+  expect(debugLogs(0, undefined)).toEqual({orientation: false, ocr: false, any: false});
+  expect(debugLogs(0, 3)).toEqual({orientation: false, ocr: true, any: true}); // re-cuts: OCR rows only
+  expect(debugLogs(2, 0)).toEqual({orientation: true, ocr: false, any: true});
 });

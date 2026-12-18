@@ -24,6 +24,7 @@ from immascan_api import (
     imports,
     jobs,
     models_api,
+    ocr_debug,
     orientation,
     orientation_debug,
     people,
@@ -135,6 +136,7 @@ def create_app() -> FastAPI:
     app.include_router(models_api.router)
     app.include_router(orientation.router)
     app.include_router(orientation_debug.router)
+    app.include_router(ocr_debug.router)
     app.include_router(places.router)
     app.include_router(geo.router)
     app.include_router(tiles.router)

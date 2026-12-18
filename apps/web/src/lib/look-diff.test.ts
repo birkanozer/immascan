@@ -2,7 +2,8 @@ import {describe, expect, test} from 'bun:test';
 import en from '../../messages/en.json';
 import tr from '../../messages/tr.json';
 import {type AdvancedKey, type ColourSettings, NO_ADVANCED} from './colour';
-import {ADVANCED_ORDER, describeSettingDiff, differingSettings, lookLabel, type SettingDiff} from './look-diff';
+import {ADVANCED_ORDER, compareLabels, describeSettingDiff, differingSettings, lookLabel, type SettingDiff} from './look-diff';
+import {frozenLook, leftSide, pinLook} from './looks';
 
 const makeLook = (overrides: Partial<ColourSettings> = {}): ColourSettings => ({
   enabled: true,
@@ -156,6 +157,24 @@ describe('lookLabel', () => {
     expect(lookLabel(null, on)).toEqual({presetKey: null, extra: 0});
     expect(lookLabel(on, diffs)).toEqual({presetKey: 'preset_faded', extra: 0});
     expect(lookLabel(on, null)).toEqual({presetKey: 'preset_faded', extra: 0});
+  });
+});
+
+describe('compareLabels', () => {
+  test('toggling the tone after a pin leaves A (label and look) as pinned; +N shows on Now only', () => {
+    const shown = makeLook({preset: 'faded', keep_tone: null});
+    const pinned = pinLook('p1', 'g', frozenLook(shown));
+    const state = (now: ColourSettings) => ({photoId: 'p1', geometry: 'g', shownKey: `p1:${now.keep_tone}`, rested: [], pinned});
+    const before = compareLabels(leftSide('pinned', state(shown)).look, shown);
+    const toned = {...shown, keep_tone: true};
+    const left = leftSide('pinned', state(toned)).look;
+    const after = compareLabels(left, toned);
+
+    expect(left).toEqual({...shown, keep_tone: false});
+    expect(after.leftLabel).toEqual(before.leftLabel);
+    expect(after.leftLabel).toEqual({presetKey: 'preset_faded', extra: 0});
+    expect(after.rightLabel).toEqual({presetKey: 'preset_faded', extra: 1});
+    expect(after.diffs).toEqual([{key: 'keep_tone', from: false, to: true}]);
   });
 });
 

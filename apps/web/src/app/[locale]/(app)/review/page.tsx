@@ -19,7 +19,7 @@ import {lutKey, sameColour} from '@/lib/colour';
 import {errorCode, errorKey} from '@/lib/errors';
 import {isInsideMap, isTypingTarget, shouldIgnoreArrowNav} from '@/lib/keyboard';
 import type {PhotoMeta} from '@/lib/meta';
-import {differingSettings, lookLabel} from '@/lib/look-diff';
+import {compareLabels} from '@/lib/look-diff';
 import {
   clearGeometryPending,
   type CompareSource,
@@ -630,7 +630,6 @@ function Review() {
   const originalSrc = `${src('original')}&g=${encodeURIComponent(geometry)}`;
   const comparing = comparingDuplicate;
   const rightLook = peekLook ?? shown;
-  const leftDiffs = comparing ? [] : differingSettings(leftLook, rightLook);
   const leftSideVisual =
     comparing || isOriginalLook(leftLook)
       ? undefined
@@ -752,7 +751,7 @@ function Review() {
                   />
                 ) : (
                   <Compare
-                    key={photo.id}
+                    key={`${photo.id}:${comparing}`}
                     before={comparing ? `/api/photos/${photo.duplicate_of}/image?variant=preview` : originalSrc}
                     beforeLabel={comparing ? t('restore.duplicateSide') : undefined}
                     after={`${src('preview')}&v=${photo.updated_at}`}
@@ -769,9 +768,7 @@ function Review() {
                             hasPin: syncedPin !== null,
                             hasBefore,
                             onPin: handlePin,
-                            leftLabel: lookLabel(leftLook, leftDiffs),
-                            rightLabel: lookLabel(rightLook, leftDiffs),
-                            diffs: leftDiffs,
+                            ...compareLabels(leftLook, rightLook),
                           }
                     }
                     diff={

@@ -28,6 +28,7 @@ from immascan_api import (
     imaging,
     jobs,
     metadata,
+    ocr_debug,
     orientation_debug,
     restore,
     transports,
@@ -500,6 +501,7 @@ def _send_one(
             )
         )
     db.commit()
+    ocr_debug.settle(db, [photo], "done")
 
 
 jobs.HANDLERS["export"] = (

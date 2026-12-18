@@ -319,6 +319,7 @@
     "holdBefore": "Son değişiklikten önceki görünümü görmek için basılı tutun",
     "viewer": "Fotoğraf",
     "keys": "Artı ve eksi yakınlaştırır, 0 fotoğrafı sığdırır, L büyüteci açar ya da kapatır. Fotoğraf odaktayken ok tuşları büyüteç noktasını taşır.",
+    "keysSides": "Artı ve eksi yakınlaştırır, 0 fotoğrafı sığdırır.",
     "zoomTools": "Yakınlaştırma",
     "zoomIn": "Yakınlaştır",
     "zoomOut": "Uzaklaştır",
@@ -881,15 +882,18 @@
   },
   "debug": {
     "title": "Hata ayıklama",
-    "label": "Yön tahminlerini kaydet",
-    "help": "Varsayılan olarak kapalı. Açıkken yeni kesilen her fotoğraf kayda bir satır sayı yazar: iki modelin her çeyrek dönüş için puanı, seçilen dönüş ve emin olunup olunmadığı, her dönüşte bulunan yüzler, her modelin süresi, fotoğraf ve sayfa boyutu, dpi ve kaynak (tarayıcı ya da içe aktarma). Fotoğrafı sonra döndürdüğünüzde, hazır işaretlediğinizde ya da dışa aktardığınızda satır tahminin korunup korunmadığını ve neye değiştirildiğini not eder. Resim ve isim kaydedilmez. Açıkken iki model de çalıştığı için kesim daha uzun sürer. Kapatmak kaydı siz temizleyene kadar korur; bir fotoğrafı silmek satırını korur.",
-    "counts": "{rows, plural, other {# satır}}: {accepted} korundu, {corrected} değiştirildi, {pending} henüz belli değil, {deleted} karar verilmeden silindi.",
+    "label": "Yön tahminlerini ve baskı tarihlerini kaydet",
+    "help": "Varsayılan olarak kapalı. Açıkken yeni kesilen her fotoğraf kayda bir satır sayı yazar: iki modelin her çeyrek dönüş için puanı, seçilen dönüş ve emin olunup olunmadığı, her dönüşte bulunan yüzler, her modelin süresi, fotoğraf ve sayfa boyutu, dpi ve kaynak (tarayıcı ya da içe aktarma). Fotoğrafı sonra döndürdüğünüzde, hazır işaretlediğinizde ya da dışa aktardığınızda satır tahminin korunup korunmadığını ve neye değiştirildiğini not eder. Yönlendirme satırlarında resim ve isim bulunmaz. Açıkken iki model de çalıştığı için kesim daha uzun sürer. Kapatmak kaydı siz temizleyene kadar korur; bir fotoğrafı silmek satırını korur. Aynı anahtar, baskı kenarında yazan metnin her okunuşunu da kaydeder: okunan her satır, güveni ve hangi kenarda olduğu, bulunan tarih, süre ve tarihi kullanıp kullanmadığınız ya da kapattığınız ve hangi tarihi girdiğiniz; yani bu kayıt baskı kenarlarından okunan metni de tutar; bunda isimler olabilir.",
+    "counts": "Yön: {rows, plural, other {# satır}}: {accepted} korundu, {corrected} değiştirildi, {pending} henüz belli değil, {deleted} karar verilmeden silindi.",
     "empty": "Kayıt boş.",
-    "csv": "İndir (CSV)",
-    "json": "İndir (JSON)",
+    "csv": "Yön kaydı (CSV)",
+    "json": "Yön kaydı (JSON)",
     "clear": "Kaydı temizle",
-    "confirm": "Yön kaydının tüm satırları silinsin mi? Bu geri alınamaz.",
-    "cleared": "Kayıt temizlendi."
+    "confirm": "Yön ve baskı tarihi kayıtlarının tüm satırları silinsin mi? Bu geri alınamaz.",
+    "cleared": "Kayıt temizlendi.",
+    "ocrCounts": "Baskı tarihleri: {rows, plural, other {# satır}}: {applied} kullanıldı, {corrected} değiştirildi, {dismissed} kapatıldı, {ignored} kullanılmadı, {pending} henüz belli değil, {noText} tarihsiz, {failed} başarısız, {deleted} karar verilmeden silindi.",
+    "ocrCsv": "Baskı tarihi kaydı (CSV)",
+    "ocrJson": "Baskı tarihi kaydı (JSON)"
   },
   "autoDust": {
     "title": "Toz ve çizikler",

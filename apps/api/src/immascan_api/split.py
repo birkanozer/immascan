@@ -20,6 +20,7 @@ from immascan_api import (
     imaging,
     jobs,
     ocr,
+    ocr_debug,
     orientation,
     orientation_debug,
     photo_meta,
@@ -191,6 +192,9 @@ def apply_rects(
         faces.enqueue_detect(s, i)
         ocr.enqueue(s, photo)  # claimed last (jobs.LOW): a hint can wait
     s.commit()
+    # shortcut: recut commits on its own and a failure is only logged, so an old row may stay
+    # pending; accept, it is the debug log, upgrade if the pending count matters
+    ocr_debug.recut(s, cut)  # the old masters' hints
     for i in logged:  # its jobs are queued: the debug log's extra model holds nothing up
         orientation_debug.score_rest(s, data, i)
 

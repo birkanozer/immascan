@@ -10,7 +10,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import cleanup, faces, jobs, orientation_debug, photo_meta, restore, split
+from immascan_api import (
+    cleanup,
+    faces,
+    jobs,
+    ocr_debug,
+    orientation_debug,
+    photo_meta,
+    restore,
+    split,
+)
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db
@@ -158,6 +167,12 @@ def patch_photo(photo_id: str, body: PhotoPatch, db: Db) -> PhotoOut:
     photo.status = body.status or photo.status
     orientation_debug.settle(db, [photo], turned=body.rotation is not None)
     db.commit()
+    if body.date or body.date_from_album:
+        ocr_debug.settle(db, [photo], "date")
+    if body.printed_dismissed:
+        ocr_debug.settle(db, [photo], "dismissed")
+    if body.status:
+        ocr_debug.settle(db, [photo], "done")
     return out(photo)
 
 
@@ -193,6 +208,10 @@ def patch_photos(body: PhotosPatch, db: Db) -> list[PhotoOut]:
         p.status = body.status or p.status
     orientation_debug.settle(db, photos)
     db.commit()
+    if body.date or body.date_from_album:
+        ocr_debug.settle(db, photos, "date")
+    if body.status:
+        ocr_debug.settle(db, photos, "done")
     return [out(p) for p in photos]
 
 

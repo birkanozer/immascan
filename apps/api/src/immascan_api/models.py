@@ -436,3 +436,26 @@ class OrientationLog(Base):
     data: Mapped[dict[str, Any]] = mapped_column(JSON)  # the rest, flat: the export's columns
     final_rotation: Mapped[int | None] = mapped_column(Integer, default=None)
     settled_at: Mapped[str | None] = mapped_column(String, default=None)
+
+
+class OcrLog(Base):
+    """Debug log of the border-text reads (Settings > Debug, m33): one row per `photo_ocr` run,
+    with the text read (photo content) but no pixels, file names or paths. No foreign keys: a row
+    outlives its photo. `outcome`: pending (a date hint offered), applied or corrected (the user
+    set the hint's date or another), dismissed, ignored (ready or exported with the hint left
+    alone), no_text (no date found), failed, deleted (the photo went while it was read, or a new
+    master replaced it while pending); a pending row whose photo is gone reads deleted."""
+
+    __tablename__ = "ocr_log"
+    __table_args__ = (Index("ocr_log_photo_id", "photo_id"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    photo_id: Mapped[str] = mapped_column(String)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+    outcome: Mapped[str] = mapped_column(String)
+    data: Mapped[dict[str, Any]] = mapped_column(JSON)  # the rest, flat: the export's columns
+    # the date the user last set on the photo (by the hint or by hand)
+    final_precision: Mapped[str | None] = mapped_column(String, default=None)
+    final_from: Mapped[str | None] = mapped_column(String, default=None)
+    final_to: Mapped[str | None] = mapped_column(String, default=None)
+    settled_at: Mapped[str | None] = mapped_column(String, default=None)

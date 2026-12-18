@@ -79,6 +79,13 @@ export function lookLabel(look: ColourSettings | null, others: readonly SettingD
   return {presetKey: `preset_${look.preset}`, extra};
 }
 
+/** The compare bar's labels: A (or Before) is named by its slot and preset only, so a later edit of
+ * Now never changes it; the +N count of differing settings sits on the Now side alone. */
+export function compareLabels(left: ColourSettings | null, right: ColourSettings | null): {leftLabel: LookLabel; rightLabel: LookLabel; diffs: SettingDiff[]} {
+  const diffs = differingSettings(left, right);
+  return {leftLabel: lookLabel(left, []), rightLabel: lookLabel(right, diffs), diffs};
+}
+
 export type DiffValueFormat =
   | {kind: 'key'; key: string}
   | {kind: 'percent'; value: number}

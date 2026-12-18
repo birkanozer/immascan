@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session
 TABLES = {
     "settings", "jobs", "scanners", "scanner_paths", "scans", "photos", "places", "people",
     "face_samples", "face_embeddings", "photo_faces", "export_targets", "exports", "export_hashes",
-    "geo_packs", "geo_names", "tile_regions", "models", "albums", "orientation_log",
+    "geo_packs", "geo_names", "tile_regions", "models", "albums", "orientation_log", "ocr_log",
 }  # fmt: skip
 
 

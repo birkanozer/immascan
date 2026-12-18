@@ -7,6 +7,7 @@ Numbers behind the settings: plans/archive/20261217_1143_m30-ocr-dates/spike.md.
 import calendar
 import hashlib
 import re
+import time
 from datetime import date
 from functools import cache
 from pathlib import Path
@@ -19,7 +20,7 @@ from numpy.typing import NDArray
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from immascan_api import imaging, jobs
+from immascan_api import imaging, jobs, ocr_debug
 from immascan_api.config import Settings
 from immascan_api.db import make_engine
 from immascan_api.models import Job, JobStatus, Photo
@@ -159,18 +160,26 @@ def _border(band: NDArray[np.uint8]) -> int:
     return start + int(np.argmax(picture)) if picture.any() else h
 
 
-def read(bgr: NDArray[np.uint8]) -> list[Line]:
+SIDES = ("top", "bottom", "left", "right")  # of the master as cut, before the user's turn
+
+
+def read(bgr: NDArray[np.uint8], sides: list[str] | None = None) -> list[Line]:
     """Text lines on the four outer bands of a print (BGR, ~LONG_SIDE px). Each band is turned
-    so its outer edge is on top; each line is read both ways up and kept the likelier way."""
+    so its outer edge is on top; each line is read both ways up and kept the likelier way.
+    `sides` (the debug log) gets each line's band, from SIDES."""
     det, rec, chars = _sessions(imaging.weights_file(DET), imaging.weights_file(REC))
     h, w = bgr.shape[:2]
     b = int(min(h, w) * BAND)
     lines: list[Line] = []
-    for band in (
-        bgr[:b],
-        np.rot90(bgr[h - b :], 2),
-        np.rot90(bgr[:, :b], 3),
-        np.rot90(bgr[:, w - b :], 1),
+    for side, band in zip(
+        SIDES,
+        (
+            bgr[:b],
+            np.rot90(bgr[h - b :], 2),
+            np.rot90(bgr[:, :b], 3),
+            np.rot90(bgr[:, w - b :], 1),
+        ),
+        strict=True,
     ):
         band = np.ascontiguousarray(band)
         if not (border := _border(band)):
@@ -199,6 +208,8 @@ def read(bgr: NDArray[np.uint8]) -> list[Line]:
                 # on the paper: the line ends inside the border, not in the picture (a sign)
                 paper = bool(max(boxes[i][:, 1].max() for i in g) <= border + 3)
                 lines.append((" ".join(t for t, _ in best), min(c for _, c in best), paper))
+                if sides is not None:
+                    sides.append(side)
     return lines
 
 
@@ -328,12 +339,16 @@ def photo_ocr(payload: dict[str, Any]) -> None:
             if (photo := s.get(Photo, payload["photo_id"])) is None or not photo.master_path:
                 return
             photo_id, rect, master = photo.id, dict(photo.rect), data / photo.master_path
+            start, sides = time.perf_counter(), list[str]()
             try:
                 # weights removed since the cut: no hint, but the photo must stop waiting for one
-                result = printed(read(small_bgr(master))) if available() else None
-            except Exception:
+                lines = read(small_bgr(master), sides) if available() else None
+                result = printed(lines) if lines is not None else None
+            except Exception as e:
                 s.expire_all()
-                if s.get(Photo, photo_id) is None:
+                gone = s.get(Photo, photo_id) is None
+                _log(s, photo_id, start, None, sides, type(e).__name__, gone)
+                if gone:
                     return  # deleted while it was read (a delete does not wait for a hint)
                 raise
             s.expire_all()
@@ -341,8 +356,51 @@ def photo_ocr(payload: dict[str, Any]) -> None:
             if photo is not None and photo.rect == rect:
                 photo.printed, photo.printed_pending = result, False
                 s.commit()
+            if photo is None or photo.rect == rect:  # a re-cut's own read logs the new master
+                error = None if lines is not None else "no_weights"
+                _log(s, photo_id, start, lines, sides, error, photo is None)
     finally:
         engine.dispose()
+
+
+def _log(
+    s: Session,
+    photo_id: str,
+    start: float,
+    lines: list[Line] | None,
+    sides: list[str],
+    error: str | None,
+    gone: bool,
+) -> None:
+    """Settings > Debug: one `ocr_log` row for this read; `error` a code or an exception's class
+    name, never its message (it may carry the master's path); `gone`: the photo was deleted
+    while it was read."""
+    lines = lines or []
+    found = hint(lines)
+    d, used = found or (None, None)
+    # the line the hint came from: its confidence and side
+    i = next((i for i, (t, c, p) in enumerate(lines) if t == used and c >= MIN_CONF and p), None)
+    ocr_debug.record(
+        s,
+        photo_id,
+        "deleted" if gone else "failed" if error else "pending" if d else "no_text",
+        {
+            "det_model": DET,
+            "rec_model": REC,
+            "ms": round((time.perf_counter() - start) * 1000),
+            "error": error,
+            "lines": [
+                {"text": t, "confidence": round(c, 3), "on_border": p, "master_side": side}
+                for (t, c, p), side in zip(lines, sides, strict=False)
+            ],
+            "date_line": used,
+            "confidence": None if i is None else round(lines[i][1], 3),
+            "master_side": None if i is None else sides[i],
+            "date_from": d and d["from"],
+            "date_to": d and d["to"],
+            "precision": d and d["kind"],
+        },
+    )
 
 
 def _failed(s: Session, payload: dict[str, Any]) -> None:

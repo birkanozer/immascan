@@ -1,6 +1,8 @@
 import socket
 import struct
 import time
+import types
+from typing import ClassVar
 
 import pytest
 from immascan_api import mdns
@@ -100,3 +102,138 @@ def test_other_services_and_long_models_are_handled() -> None:
     assert scans([(other, LAN)]) == []
     long = answer("_uscan._tcp.local", "Office", 80, {"ty": "x" * 200}, LAN)
     assert scans([(long, LAN)])[0][1] == "x" * mdns.MAX_MODEL
+
+
+def labels(instance: str, service: str = "_uscan._tcp.local") -> tuple[str, ...]:
+    """An instance's name as labels: the instance is one label, whatever dots it holds."""
+    return (instance, *service.split("."))
+
+
+def ptr_only(service: str, instance: str) -> bytes:
+    ptr = rr(enc(service), PTR, mdns._encode(labels(instance, service)))
+    return struct.pack("!6H", 0, 0x8400, 0, 1, 0, 0) + ptr
+
+
+def srv_txt(full: tuple[str, ...], port: int, ip: str | None, *, txt: bool = True) -> bytes:
+    """The follow-up answer: SRV and TXT of the instance, no PTR."""
+    extra = [rr(mdns._encode(full), SRV, struct.pack("!3H", 0, 0, port) + enc("scan.local"))]
+    if txt:
+        extra.append(rr(mdns._encode(full), TXT, bytes([8]) + b"ty=Acme!"))
+    if ip:
+        extra.append(rr(enc("scan.local"), A, socket.inet_aton(ip)))
+    return struct.pack("!6H", 0, 0x8400, 0, len(extra), 0, 0) + b"".join(extra)
+
+
+def test_a_ptr_alone_is_asked_for_srv_and_txt_then_listed() -> None:
+    first = (ptr_only("_uscan._tcp.local", "Office"), LAN)
+    assert mdns.scanners([first]) == []
+    asks = mdns.missing([first])
+    assert asks == [(labels("Office"), SRV), (labels("Office"), TXT)]
+    q = mdns.query(asks)
+    assert struct.unpack_from("!6H", q)[2] == 2 and enc("Office._uscan._tcp.local") in q
+    both = [first, (srv_txt(labels("Office"), 80, LAN), LAN)]
+    assert mdns.missing(both) == []
+    assert scans(both) == [(f"http://{LAN}/eSCL", "Acme!")]
+
+
+def test_the_follow_up_asks_the_name_as_received_and_only_for_what_is_missing() -> None:
+    dotted = (ptr_only("_uscan._tcp.local", "Acme MX v2.1"), LAN)
+    (name, _t), _ = mdns.missing([dotted])
+    assert mdns._encode(name) in mdns.query(mdns.missing([dotted]))  # the same label, dot inside
+    assert mdns._labels(mdns.query(mdns.missing([dotted])), 12)[0] == labels("Acme MX v2.1")
+    # SRV known, TXT missing: ask the TXT alone
+    no_txt = [(ptr_only("_uscan._tcp.local", "Office"), LAN)]
+    no_txt.append((srv_txt(labels("Office"), 80, LAN, txt=False), LAN))
+    assert mdns.missing(no_txt) == [(labels("Office"), TXT)]
+    # a name too long for a query is not asked; the rest are capped
+    long = (ptr_only("_uscan._tcp.local", "x" * 250), LAN)
+    assert mdns.missing([long]) == []
+    many = [(ptr_only("_uscan._tcp.local", f"S{i}"), LAN) for i in range(40)]
+    assert len(mdns.missing(many)) == mdns.MAX_ASKS
+
+
+def test_a_non_ascii_name_is_encoded_by_its_utf8_bytes() -> None:
+    name = "Büro Scanner"
+    assert enc(name)[0] == len(name.encode()) == 13
+    first = (ptr_only("_uscan._tcp.local", name), LAN)
+    q = mdns.query(mdns.missing([first]))
+    assert mdns._labels(q, 12)[0] == labels(name)  # every question parses
+
+
+class FakeSock:
+    """Records what is sent; answers the first query with a PTR alone and the follow-up with
+    SRV+TXT of the name asked, like a sparse responder."""
+
+    sent: ClassVar[list[tuple[bytes, int]]] = []
+
+    def __init__(self, *_a: object) -> None:
+        self.inbox: list[bytes] = []
+        self.out = 0
+
+    def __enter__(self) -> FakeSock:
+        return self
+
+    def __exit__(self, *_a: object) -> None:
+        pass
+
+    def setsockopt(self, _lvl: int, opt: int, val: bytes) -> None:
+        if opt == socket.IP_MULTICAST_IF:
+            self.out = struct.unpack("4s4si", val)[2]
+
+    def bind(self, _addr: object) -> None:
+        pass
+
+    def settimeout(self, _t: float) -> None:
+        pass
+
+    def sendto(self, data: bytes, _addr: object) -> None:
+        FakeSock.sent.append((data, self.out))
+        if PTR in _types(data):
+            self.inbox.append(ptr_only("_uscan._tcp.local", "Acme MX v2.1"))
+        else:
+            self.inbox.append(srv_txt(mdns._labels(data, 12)[0], 80, LAN))
+
+    def recvfrom(self, _n: int) -> tuple[bytes, tuple[str, int]]:
+        if not self.inbox:
+            raise TimeoutError
+        return self.inbox.pop(0), (LAN, 5353)
+
+
+def _types(q: bytes) -> list[int]:
+    off, out = 12, []
+    for _ in range(struct.unpack_from("!H", q, 4)[0]):
+        off = mdns._name(q, off)[1]
+        out.append(struct.unpack_from("!H", q, off)[0])
+        off += 4
+    return out
+
+
+def fake_net(monkeypatch: pytest.MonkeyPatch, sock: type[FakeSock], indexes: list[int]) -> None:
+    ticks = iter(i * 0.05 for i in range(10_000))  # a fake clock: one tick per read
+    monkeypatch.setattr(mdns, "time", types.SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(mdns, "socket", types.SimpleNamespace(**{**vars(socket), "socket": sock}))
+    monkeypatch.setattr(mdns, "interfaces", lambda: indexes)
+    sock.sent = []
+
+
+def test_discover_sends_on_every_interface_and_follows_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_net(monkeypatch, FakeSock, [2, 5])
+    assert mdns.discover(1.0) == [(f"http://{LAN}/eSCL", "Acme!", "scan.local")]
+    sent = [(_types(d), out) for d, out in FakeSock.sent]
+    assert sent[:2] == [([PTR, PTR], 2), ([PTR, PTR], 5)]  # first query, per interface
+    assert sent[2:] == [([SRV, TXT], 2), ([SRV, TXT], 5)]  # then the follow-up
+
+
+def test_no_multicast_route_finds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Down(FakeSock):
+        def sendto(self, data: bytes, _addr: object) -> None:
+            raise OSError("unreachable")
+
+    fake_net(monkeypatch, Down, [])
+    assert mdns.discover(0.1) == []
+
+
+def test_interfaces_are_up_multicast_and_not_loopback() -> None:
+    idx = mdns.interfaces()  # whatever this machine has
+    names = {i: n for i, n in socket.if_nameindex()}
+    assert all(i in names and names[i] != "lo" for i in idx)

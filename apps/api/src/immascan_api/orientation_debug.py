@@ -23,7 +23,7 @@ from immascan_api import imaging
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, now
-from immascan_api.models import OrientationLog, Photo, Scan, Setting
+from immascan_api.models import OcrLog, OrientationLog, Photo, Scan, Setting
 
 log = logging.getLogger(__name__)
 KEY = "debug_orientation"
@@ -223,5 +223,7 @@ def log_json(db: Db) -> Response:
 
 @router.delete("/log", status_code=204)
 def clear_log(db: Db) -> None:
+    """Clears the border-text log (`ocr_debug`) too: one Debug setting, one Clear."""
     db.execute(delete(OrientationLog))
+    db.execute(delete(OcrLog))
     db.commit()

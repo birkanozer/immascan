@@ -369,7 +369,8 @@ test('review on phones leaves the settings most of the room under the pinned pho
     await page.waitForTimeout(550); // LOOK_REST_MS
     await pin.click();
     await page.getByRole('checkbox', {name: L.keepTone}).click();
-    await expect(page.locator('.compare-side.is-left .compare-diff-chip')).toBeVisible();
+    await expect(page.locator('.compare-side.is-right .compare-diff-chip')).toBeVisible();
+    await expect(page.locator('.compare-side.is-left .compare-diff-chip')).toHaveCount(0); // A's label never changes
     await page.getByText(REVIEW_LABELS[lang].advanced, {exact: true}).click();
     await expect(page.locator('.editor-tabpanel:not([hidden]) details[open] input[type=range]')).toHaveCount(10);
     const m = await page.evaluate(() => {
@@ -380,13 +381,18 @@ test('review on phones leaves the settings most of the room under the pinned pho
         room: (bar.top - tabs.bottom) / innerHeight,
         photoInView: photo.top >= 0 && photo.bottom <= tabs.top + 0.5 && photo.height > 150,
         labelOnPhoto: label.top >= frame.top && label.bottom <= frame.bottom + 0.5,
-        chip: Math.min(chip.width, chip.height),
+        // the chip fills the fixed-height pill; its ::after keeps a 44px touch target around it
+        chip: [chip.top + chip.height / 2 - 21, chip.top + chip.height / 2 + 21].every(
+          (y) => document.elementFromPoint(chip.left + chip.width / 2, y) === document.querySelector('.compare-diff-chip'),
+        ),
+        pillsEven: Math.abs(label.height - rect('.compare-side.is-right').height) < 0.5,
       };
     });
     expect(m.room, `${tag} settings room`).toBeGreaterThanOrEqual(floor);
     expect(m.photoInView, `${tag} photo pinned in view`).toBe(true);
     expect(m.labelOnPhoto, `${tag} side label on the photo`).toBe(true);
-    expect(m.chip, `${tag} +N touch target`).toBeGreaterThanOrEqual(44);
+    expect(m.chip, `${tag} +N touch target`).toBe(true);
+    expect(m.pillsEven, `${tag} the +N count does not grow its pill`).toBe(true);
     if (width === 375 || height === 740) {
       // warnings on the photo are short pills in one corner: under 15 % of the photo; a tap opens the
       // whole text with its action, Escape closes it and gives the focus back
@@ -833,6 +839,8 @@ test('review compare bar covers sources, diff popover, alternate, local contrast
           await compareBar.getByRole('button', {name: L.pin, exact: true}).click();
           await expect(pinnedBtn).toHaveAttribute('aria-pressed', 'true');
           await expect(page.getByTitle(pinnedLeftLabel, {exact: true})).toHaveText(pinnedLeftLabel);
+          const labelRow = () => page.locator('.compare-labels').evaluate((e) => e.getBoundingClientRect().height);
+          const rowHeight = await labelRow();
 
           // a held preset shows on the photo ("Now" label) and is not applied when released
           const nowFaded = L.side(L.now, L.presetFaded);
@@ -853,6 +861,7 @@ test('review compare bar covers sources, diff popover, alternate, local contrast
           const diffChip = page.getByRole('button', {name: L.diffChip(L.now, 1), exact: true});
           await expect(diffChip).toBeVisible();
           await expect(diffChip).toHaveText('+1');
+          expect(await labelRow(), 'the +N chip does not grow the label row').toBe(rowHeight);
           await diffChip.click();
           await expect(diffChip).toHaveAttribute('aria-expanded', 'true');
 
