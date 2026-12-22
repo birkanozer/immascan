@@ -1,7 +1,7 @@
 // Settings > General "Orientation model" (m31): the API's state and what the block says about it.
 export type Model = 'v1' | 'v2';
 export type Choice = 'auto' | Model;
-export type Run = {ms: number; correct: number};
+export type Run = {ms: number; correct: number; photos?: number | null};
 export type Benchmark = {v1: Run | null; v2: Run | null; total: number; measured_at: string; pick: Model};
 export type OrientationState = {choice: Choice; active: Model; env: Model | null; v2_ready: boolean; benchmark: Benchmark | null; job_id: string | null; failed: boolean};
 /** Settings > Debug (m32): the orientation log's switch and its lines by outcome. */

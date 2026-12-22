@@ -36,6 +36,9 @@ RUNS = 3  # timing passes; the median's: host load can double one pass
 # three times; 1.4: a 40 % load spike over a whole pass at first start, with nothing else queued,
 # is unlikely; between them the median of RUNS passes decides
 CLEAR = (0.7 * LIMIT_MS, 1.4 * LIMIT_MS)
+# a mean this far over LIMIT_MS after two photos is conclusive: stop, so a slow Pi (3-30 s a photo)
+# does not hold the only worker for minutes
+GIVE_UP = 2 * LIMIT_MS
 Model = Literal["v1", "v2"]
 Choice = Literal["auto", "v1", "v2"]
 
@@ -43,6 +46,7 @@ Choice = Literal["auto", "v1", "v2"]
 class Run(BaseModel):
     ms: float  # mean per photo, model load excluded
     correct: int  # photos whose turn it found
+    photos: int | None = None  # photos timed when stopped early; None: all of Benchmark.total
 
 
 class Benchmark(BaseModel):
@@ -96,7 +100,8 @@ def note_env(engine: Engine) -> None:
 def measure(model: Model, progress: Callable[[float], object] | None = None) -> Run | None:
     """Time the classifier alone on each benchmark photo, photo i turned i % 4 quarter turns (as
     `imaging.orient` calls it: BGR, 640 px); one pass's mean per photo when it is outside CLEAR,
-    else the median of RUNS passes' means.
+    else the median of RUNS passes' means (v1's time never decides, so one pass). A mean over
+    GIVE_UP from the second photo on ends the pass at once.
     One untimed call first: loading the model and checking its pin happen once per worker
     process, not per photo. None without v1's files; `imaging.orientation_probs` answers "v2"
     with v1 when v2's files are missing, so only measure v2 when `imaging.v2_ready()`."""
@@ -104,8 +109,9 @@ def measure(model: Model, progress: Callable[[float], object] | None = None) -> 
     classify = partial(imaging.orientation_probs, model=model)
     if classify(photos[0]) is None:
         return None
+    runs = RUNS if model == "v2" else 1
     means, correct, done = [], 0, 0
-    for run in range(RUNS):
+    for run in range(runs):
         took = 0.0
         for i, photo in enumerate(photos):
             bgr = np.ascontiguousarray(np.rot90(photo, i % 4))
@@ -115,8 +121,12 @@ def measure(model: Model, progress: Callable[[float], object] | None = None) -> 
             if run == 0:
                 correct += probs is not None and int(probs.argmax()) == i % 4
             done += 1
+            if run == 0 and i >= 1 and 1000 * took / (i + 1) > GIVE_UP:
+                if progress:
+                    progress(1.0)
+                return Run(ms=round(1000 * took / (i + 1), 1), correct=correct, photos=i + 1)
             if progress:
-                progress(done / (RUNS * len(photos)))
+                progress(done / (runs * len(photos)))
         means.append(took / len(photos))
         if run == 0 and not CLEAR[0] <= 1000 * means[0] <= CLEAR[1]:
             break

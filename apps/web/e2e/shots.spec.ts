@@ -1,6 +1,9 @@
 import {join} from 'node:path';
 import {expect, test} from '@playwright/test';
 
+// the host's real LAN scanners (mDNS) must not show up in tests or screenshots
+test.beforeEach(({page}) => page.route('**/api/scanners/discovered', (r) => r.fulfill({json: []})));
+
 const work = process.env.E2E_DIR as string;
 const out = join(process.cwd(), '..', '..', 'docs', 'screenshots');
 const PASSWORD = 'e2e-password-1'; // leak-scan: allow (throw-away instance)

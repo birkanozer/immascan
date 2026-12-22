@@ -66,6 +66,50 @@ def test_measure_counts_right_turns(
     assert orientation.measure("v1") is None  # no weights: no numbers
 
 
+def fake_clock(monkeypatch: pytest.MonkeyPatch, step: float) -> list[str | None]:
+    """Every classifier call takes `step` s; returns the models the classifier was called with."""
+    clock = iter(np.repeat(np.arange(100) * step, 2)[1:])
+    monkeypatch.setattr(orientation, "time", SimpleNamespace(perf_counter=lambda: next(clock)))
+    seen: list[str | None] = []
+
+    def upright(bgr: NDArray[np.uint8], model: str | None = None) -> NDArray[np.float32]:
+        seen.append(model)
+        return np.array([1, 0, 0, 0], np.float32)
+
+    monkeypatch.setattr(imaging, "orientation_probs", upright)
+    return seen
+
+
+def test_measure_stops_after_two_photos_when_far_over_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = fake_clock(monkeypatch, 2.5)
+    fractions: list[float] = []
+    run = orientation.measure("v2", fractions.append)
+    assert run is not None and run.photos == 2 and run.ms == pytest.approx(2500)
+    assert run.correct == 1  # photo 0 is upright, photo 1 is turned once
+    assert seen == ["v2"] * 3  # one warm-up, two timed
+    assert fractions[-1] == 1.0
+
+
+def test_measure_does_not_cut_short_just_under_the_give_up_mean(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = fake_clock(monkeypatch, 1.9)
+    run = orientation.measure("v2")
+    assert run is not None and run.photos is None and run.ms == pytest.approx(1900)
+    assert seen == ["v2"] * 11
+
+
+def test_v1_runs_one_pass_even_when_its_time_is_near_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = fake_clock(monkeypatch, 0.9)  # inside CLEAR: v2 would run three passes
+    run = orientation.measure("v1")
+    assert run is not None and run.photos is None
+    assert seen == ["v1"] * 11  # one warm-up, ten photos
+
+
 @pytest.mark.parametrize(
     ("v2_ms", "ready", "pick"), [(400, True, "v2"), (1000, True, "v1"), (400, False, "v1")]
 )
@@ -77,7 +121,11 @@ def test_benchmark_picks_v2_only_under_a_second(
     orientation.orientation_benchmark({})
     s = state(app_client)
     assert s["benchmark"]["pick"] == pick and s["choice"] == "auto" and s["active"] == pick
-    assert s["benchmark"]["total"] == 10 and s["benchmark"]["v1"] == {"ms": 20, "correct": 9}
+    assert s["benchmark"]["total"] == 10 and s["benchmark"]["v1"] == {
+        "ms": 20,
+        "correct": 9,
+        "photos": None,
+    }
     assert (s["benchmark"]["v2"] is None) == (not ready)
     assert s["v2_ready"] is ready and s["env"] is None
 

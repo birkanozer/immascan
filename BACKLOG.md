@@ -21,13 +21,13 @@ Simulation (reports/20261219_1507_pi-sim/) shows the split and the first start r
 - [ ] t01 measure where the memory goes (Python, OpenCV, pyvips, onnxruntime sessions, per step) in the Zero 2 W profile
 - [ ] t02 low-memory mode, on by itself under 1 GB RAM (env override): orientation v1 without the first-start benchmark; printed-date OCR off by default (can be turned on); model sessions released after each job, onnxruntime arena off and one thread; pyvips cache capped; `MALLOC_ARENA_MAX=2`
 - [ ] t03 if t02 is not enough: split detection on a smaller preview
-- [ ] t04 re-run the Zero 2 W simulation without swap (pass = no OOM in split, render, orientation and first start); README platform support: Zero 2 W with the limits (one USB port: OTG and powered hub for USB scanners; face model runner off)
+- [ ] t04 re-run the Zero 2 W simulation without swap (pass = no OOM in split, render, orientation and first start); README platform support: Zero 2 W with the limits (one USB port: OTG and powered hub for USB scanners; face model runner off), Pi 4 with 2 GB or more for the full feature set, v2 orientation only picked on Pi 5-class CPUs (moved here from Fixes, 2026-12-22)
 Not in scope: swap/zram on the host (a user's OS choice; may be mentioned in the README).
 
+### m35-optical-ripper — optical media ripper with repair and recovery · status: debate (user 2026-12-22)
+A small installable ripper written in Rust, on the server or on the user's own computer; installed on a computer it connects to the server and sends what it reads there. Not a plain ripper: it repairs and recovers damaged media where needed. Open: which media (photo-lab CDs, data CD/DVD, audio, video), recovery depth, how it pairs with the server, packaging, licences of the tools it may call.
+
 ## Fixes
-- Orientation first-start benchmark (Pi simulation 2026-12-19): on Pi 4 / 3B+ class CPUs it runs v2 on all 10 photos and blocks the only worker 45-215 s before picking v1; stop as soon as v2's running mean is clearly over the 1 s limit (e.g. after 2 photos over 2 s).
-- README platform support: say the Pi Zero 2 W (512 MB) is not supported (split runs out of memory) and Pi 4 with 2 GB or more is the minimum; mention v2 is only picked on Pi 5-class CPUs.
-- mDNS (m33 re-review nit): labels decoded with errors="replace" can re-encode over 63 bytes (a hostile PTR with invalid UTF-8), which malforms the follow-up query for every PTR-only scanner in that packet; skip instances whose re-encoded label exceeds 63 bytes.
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
 
 ## Later

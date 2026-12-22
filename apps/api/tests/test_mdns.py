@@ -152,6 +152,19 @@ def test_the_follow_up_asks_the_name_as_received_and_only_for_what_is_missing() 
     assert len(mdns.missing(many)) == mdns.MAX_ASKS
 
 
+def test_a_label_that_grows_when_decoded_is_not_asked() -> None:
+    """40 bytes of 0xff are one valid label on the wire; decoded with replacement it is 120 bytes,
+    which `_encode` would write as a length byte over 63 (a compression pointer)."""
+    raw = rr(enc("_uscan._tcp.local"), PTR, bytes([40]) + b"\xff" * 40 + enc("_uscan._tcp.local"))
+    bad = struct.pack("!6H", 0, 0x8400, 0, 1, 0, 0) + raw
+    good = ptr_only("_uscan._tcp.local", "Office")
+    assert mdns.missing([(bad, LAN)]) == []
+    assert mdns.missing([(bad, LAN), (good, LAN)]) == [
+        (labels("Office"), SRV),
+        (labels("Office"), TXT),
+    ]
+
+
 def test_a_non_ascii_name_is_encoded_by_its_utf8_bytes() -> None:
     name = "Büro Scanner"
     assert enc(name)[0] == len(name.encode()) == 13

@@ -2,6 +2,9 @@ import {execFileSync} from 'node:child_process';
 import {expect, type Page, test} from '@playwright/test';
 import {expectAccessible} from './axe';
 
+// the host's real LAN scanners (mDNS) must not show up in tests or screenshots
+test.beforeEach(({page}) => page.route('**/api/scanners/discovered', (r) => r.fulfill({json: []})));
+
 const work = process.env.E2E_DIR as string;
 const PASSWORD = 'e2e-password-1'; // leak-scan: allow (throw-away instance, set by flow.spec.ts)
 

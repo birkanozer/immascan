@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [v1.26.1] - 2026-12-22
+
+### Fixed
+
+- Orientation benchmark at first start: a model whose first two photos average over 2 s a photo is stopped there (its time is that mean, its accuracy counted on those photos, and Settings shows "of 2"), and v1 is timed in one pass (its time never decides the pick). On Pi 4 / 3B+ class CPUs the benchmark now holds the worker about 15-72 s instead of 45-215 s (estimates from the 2026-12-19 Pi simulation).
+- Scanner discovery (mDNS): a reply whose instance name holds invalid UTF-8 that grows past the 63-byte label limit when read is skipped, so it no longer breaks the follow-up question for the other scanners in the same packet.
+
 ## [v1.26.0] - 2026-12-18
 
 ### Added

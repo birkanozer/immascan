@@ -19,6 +19,7 @@ MAX_PACKETS = 256
 MAX_RECORDS = 64
 MAX_MODEL = 80
 MAX_ASKS = 16  # questions in the follow-up query (an instance costs two: SRV and TXT)
+MAX_LABEL = 63  # the DNS limit for one encoded label
 MAX_NAME = 255  # the DNS limit for an encoded name
 IFF_UP, IFF_LOOPBACK, IFF_MULTICAST = 0x1, 0x8, 0x1000
 
@@ -141,7 +142,9 @@ def missing(packets: list[tuple[bytes, str]]) -> list[tuple[str | tuple[str, ...
     asks: list[tuple[str | tuple[str, ...], int]] = []
     for _service, instance, _sender in found:
         full = ".".join(instance).lower()
-        if len(_encode(instance)) > MAX_NAME:  # hostile or broken: would not fit a query
+        # hostile or broken: would not fit a query (an invalid UTF-8 label grows when decoded
+        # with replacement: its re-encoded length byte would read as a compression pointer)
+        if len(_encode(instance)) > MAX_NAME or any(len(p.encode()) > MAX_LABEL for p in instance):
             continue
         asks += [(instance, t) for t in (SRV, TXT) if (full, t) not in known]
     return list(dict.fromkeys(asks))[:MAX_ASKS]

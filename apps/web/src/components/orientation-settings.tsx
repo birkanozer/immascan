@@ -61,7 +61,7 @@ export function OrientationSettings() {
           <ul>
             {(['v1', 'v2'] as const).map((m) => {
               const r = b[m];
-              return <li key={m}>{r ? t('run', {model: m, time: formatMs(r.ms), correct: r.correct, total: b.total}) : t('notRun', {model: m})}</li>;
+              return <li key={m}>{r ? t('run', {model: m, time: formatMs(r.ms), correct: r.correct, total: r.photos ?? b.total}) : t('notRun', {model: m})}</li>;
             })}
           </ul>
         </>
