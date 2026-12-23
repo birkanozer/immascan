@@ -18,7 +18,8 @@ pub struct Config {
     pub ca_cert: Option<String>,
 }
 
-fn path() -> Result<PathBuf, String> {
+/// Where the configuration is, and the log of the program with the window.
+pub fn folder() -> Result<PathBuf, String> {
     let dir = |name| {
         env::var_os(name)
             .filter(|v| !v.is_empty())
@@ -26,13 +27,17 @@ fn path() -> Result<PathBuf, String> {
     };
     if cfg!(windows) {
         return dir("LOCALAPPDATA")
-            .map(|d| d.join("immascan-ripper").join("config.json"))
+            .map(|d| d.join("immascan-ripper"))
             .ok_or_else(|| "LOCALAPPDATA is not set".into());
     }
     dir("XDG_CONFIG_HOME")
         .or_else(|| dir("HOME").map(|h| h.join(".config")))
-        .map(|d| d.join("immascan-ripper/config.json"))
+        .map(|d| d.join("immascan-ripper"))
         .ok_or_else(|| "HOME is not set".into())
+}
+
+fn path() -> Result<PathBuf, String> {
+    Ok(folder()?.join("config.json"))
 }
 
 /// From the environment in the container, else from the file that `pair` wrote.
@@ -62,6 +67,16 @@ pub fn load() -> Result<Config, String> {
 pub fn save(config: &Config) -> Result<(), String> {
     let path = path()?;
     write(&path, config).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Forgets the server and the key.
+#[cfg(any(windows, test))]
+pub fn remove() -> Result<(), String> {
+    let path = path()?;
+    match fs::remove_file(&path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+        _ => Ok(()),
+    }
 }
 
 fn write(path: &std::path::Path, config: &Config) -> io::Result<()> {

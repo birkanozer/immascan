@@ -2,6 +2,15 @@
 //! or discs.
 use ripper_core::drive::DriveState;
 
+pub mod icon;
+pub mod text;
+#[cfg(windows)]
+mod windows;
+
+pub use text::Lang;
+#[cfg(windows)]
+pub use windows::{attach_console, awake, only_one, run, show_running};
+
 /// How this computer stands with ImmaScan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Link {
@@ -10,7 +19,7 @@ pub enum Link {
     Connected,
     /// The server does not answer.
     Away,
-    /// The server refuses this computer; why.
+    /// The server refuses this computer; its code, see `text::reason`.
     Refused(String),
 }
 
@@ -48,10 +57,58 @@ pub trait App: Send + Sync + 'static {
     fn status(&self) -> Status;
     /// Each one is given out once.
     fn notices(&self) -> Vec<Notice>;
-    /// Returns the name this computer got, or why not. Blocks, so never on the window's thread.
+    /// Returns the name this computer got, or why not, as a code or a text for `text::reason`. Blocks, so never on the
+    /// window's thread.
     fn pair(&self, address: &str, code: &str) -> Result<String, String>;
     fn unpair(&self) -> Result<(), String>;
     fn pause(&self, on: bool);
     /// Address of the Disc page.
-    fn page(&self) -> Option<String>;
+    fn page(&self, lang: Lang) -> Option<String>;
+}
+
+/// Address and code from the command that ImmaScan shows, `immascan-ripper pair ADDRESS CODE`.
+pub fn parse_pairing(command: &str) -> Option<(String, String)> {
+    let mut words = command.split_whitespace();
+    // a path in front of the program or `.exe` behind it is fine
+    words.find(|w| w.contains("immascan-ripper"))?;
+    if words.next()? != "pair" {
+        return None;
+    }
+    let mut rest = Vec::new();
+    while let Some(word) = words.next() {
+        match word {
+            "--ca-cert" => drop(words.next()), // only the command line can use it
+            _ => rest.push(word.to_owned()),
+        }
+    }
+    <[String; 2]>::try_from(rest).ok().map(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasted_command_fills_both_fields() {
+        let both = Some(("http://server:8470".into(), "ABCD2345".into()));
+        for command in [
+            "immascan-ripper pair http://server:8470 ABCD2345",
+            "  ./immascan-ripper.exe  pair http://server:8470 ABCD2345\r\n",
+            "immascan-ripper pair http://server:8470 ABCD2345 --ca-cert root.crt",
+            "immascan-ripper pair --ca-cert root.crt http://server:8470 ABCD2345",
+        ] {
+            assert_eq!(parse_pairing(command), both, "{command}");
+        }
+        for other in [
+            "",
+            "http://server:8470",
+            "ABCD2345",
+            "immascan-ripper run",
+            "immascan-ripper pair http://server:8470",
+            "immascan-ripper pair a b c",
+            "pair http://server:8470 ABCD2345",
+        ] {
+            assert_eq!(parse_pairing(other), None, "{other}");
+        }
+    }
 }
