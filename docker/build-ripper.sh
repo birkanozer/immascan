@@ -31,9 +31,11 @@ cargo build --release --locked -p immascan-ripper --target "$target"
 mkdir -p /out
 if [ "$1" = windows ]; then
   exe=$CARGO_TARGET_DIR/$target/release/immascan-ripper.exe
-  # mingw's own libraries are called lib*.dll; no Windows has them
+  # only what every Windows 10 has: a compiler's or library's own DLL would be missing there
+  windows='api-ms-win-.*|(advapi32|bcrypt|bcryptprimitives|comctl32|gdi32|kernel32|ntdll|shell32|user32|ws2_32)\.dll'
   dlls=$(llvm-readobj --coff-imports "$exe" | sed -n 's/^ *Name: \(.*\.dll\)$/\1/Ip')
-  [ -n "$dlls" ] && ! echo "$dlls" | grep -i '^lib' || { echo "needs DLLs that Windows does not have" >&2; exit 1; }
+  [ -n "$dlls" ] || { echo "no list of DLLs" >&2; exit 1; }
+  ! echo "$dlls" | grep -Eivx "$windows" >&2 || { echo "these DLLs are not on the list of Windows' own" >&2; exit 1; }
   cp "$exe" /out/
 else
   cp "$CARGO_TARGET_DIR/$target/release/immascan-ripper" /out/
