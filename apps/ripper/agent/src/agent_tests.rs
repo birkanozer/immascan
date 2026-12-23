@@ -1,0 +1,774 @@
+//! The agent against a small HTTP server that answers like the API.
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
+
+use ripper_core::drive::fake::FakeDrive;
+use serde_json::Value;
+
+use super::*;
+
+const KEY: &str = "test-key-that-must-never-be-logged"; // leak-scan: allow
+const MIB: usize = 1 << 20;
+
+struct Record {
+    sectors: u64,
+    map: SectorMap,
+    image: Vec<u8>,
+    check: Vec<Value>,
+}
+
+/// What happens to one PUT before it is handled normally again.
+enum Trouble {
+    Store,
+    StoreButDropTheAnswer,
+    StoreAndAnswerLate,
+    DropTheRequest,
+    Refuse(u16, &'static str),
+}
+
+#[derive(Default)]
+struct Server {
+    sectors: u64,
+    discs: Vec<Option<Record>>,
+    /// Index of the wanted disc, and the run.
+    want: Option<(usize, u32)>,
+    /// The disc whose read was stopped, until `finish`.
+    late: Option<usize>,
+    trouble: Vec<Trouble>,
+    /// The answer to this PUT comes after more than `PAUSE`.
+    slow: bool,
+    /// Another disc that this drive should read, but that is not in it.
+    waiting: bool,
+    /// The record for the disc is made, but the agent does not hear of it.
+    drop_mismatch: bool,
+    /// GET map is not answered.
+    no_map: bool,
+    maps: u32,
+    finish_fails: u32,
+    revoked: bool,
+    puts: Vec<(usize, Range<u64>)>,
+    posts: Vec<(String, Value)>,
+    drive: Value,
+}
+
+struct Test {
+    server: Arc<Mutex<Server>>,
+    client: Client,
+    disc: PathBuf,
+    /// The drive's device file.
+    dev: Mutex<PathBuf>,
+    data: Vec<u8>,
+    log: Mutex<Vec<String>>,
+}
+
+impl Test {
+    /// A disc of `mib` MiB in the drive, wanted from the start.
+    fn new(mib: usize) -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let data: Vec<u8> = (0..mib * MIB / 4)
+            .flat_map(|i| (i as u32).wrapping_mul(2654435761).to_le_bytes())
+            .collect();
+        let disc = std::env::temp_dir().join(format!("ripper-{}-{n}.iso", std::process::id()));
+        fs::write(&disc, &data).unwrap();
+        let sectors = (data.len() / SECTOR) as u64;
+        let server = Arc::new(Mutex::new(Server {
+            sectors,
+            want: Some((0, 1)),
+            ..Server::default()
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let shared = server.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let shared = shared.clone();
+                thread::spawn(move || serve(&shared, stream.unwrap()));
+            }
+        });
+        let config = Config {
+            url,
+            key: KEY.into(),
+            ca_cert: None,
+        };
+        Self {
+            server,
+            client: Client::new(&config).unwrap(),
+            dev: Mutex::new(disc.clone()),
+            disc,
+            data,
+            log: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn server(&self) -> MutexGuard<'_, Server> {
+        self.server.lock().unwrap()
+    }
+
+    /// Runs the agent until `done`, then takes its key away and returns why it says it ended.
+    fn run(&self, mut done: impl FnMut(&mut Server) -> bool) -> String {
+        let list = || {
+            vec![DriveId {
+                id: "d1".into(),
+                model: "Drive".into(),
+                dev: self.dev.lock().unwrap().clone(),
+            }]
+        };
+        let log = |line: &str| self.log.lock().unwrap().push(line.to_owned());
+        thread::scope(|scope| {
+            let agent = scope.spawn(|| session(&self.client, &list, &log));
+            let start = Instant::now();
+            while !agent.is_finished() && !done(&mut self.server()) {
+                let late = start.elapsed() > Duration::from_secs(30);
+                if late {
+                    self.server().revoked = true; // or the scope never ends
+                }
+                assert!(!late, "timed out; log: {:?}", self.log.lock().unwrap());
+                thread::sleep(Duration::from_millis(5));
+            }
+            self.server().revoked = true;
+            agent.join().unwrap()
+        })
+    }
+}
+
+impl Drop for Test {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.disc);
+        for flag in ["scratched", "restless", "hanging", "video"] {
+            let _ = fs::remove_file(self.disc.with_extension(flag));
+        }
+    }
+}
+
+impl Server {
+    fn finished(&self, outcome: &str) -> bool {
+        self.posts
+            .iter()
+            .any(|(path, body)| path.ends_with("/finish") && body["outcome"] == outcome)
+    }
+
+    fn new_disc(&mut self) -> usize {
+        self.discs.push(Some(Record {
+            sectors: self.sectors,
+            map: SectorMap::new(self.sectors),
+            image: vec![0; self.sectors as usize * SECTOR],
+            check: Vec::new(),
+        }));
+        self.discs.len() - 1
+    }
+
+    fn answer(
+        &mut self,
+        method: &str,
+        path: &str,
+        head: &str,
+        body: &[u8],
+    ) -> Option<(u16, Value)> {
+        assert!(
+            head.contains(&format!("Bearer {KEY}"))
+                && head.to_lowercase().contains("x-immascan: 1")
+        );
+        if self.revoked {
+            return Some((401, json!({"detail": "agent_unknown"})));
+        }
+        let json: Value = serde_json::from_slice(body).unwrap_or_default();
+        if method == "POST" && path != "/api/agent/poll" {
+            self.posts.push((path.to_owned(), json.clone()));
+        }
+        let parts: Vec<&str> = path.split('/').skip(3).collect();
+        let n = parts.get(1).map(|id| id.parse::<usize>().unwrap());
+        if n.is_some_and(|n| self.discs[n].is_none()) {
+            return Some((404, json!({"detail": "disc_not_found"})));
+        }
+        Some(match (method, &parts[..]) {
+            ("POST", ["poll"]) => {
+                self.drive = json["drives"][0].clone();
+                let id = self.drive["disc_id"]
+                    .as_str()
+                    .and_then(|id| id.parse::<usize>().ok());
+                let gone: Vec<_> = id
+                    .filter(|n| self.discs[*n].is_none())
+                    .iter()
+                    .map(usize::to_string)
+                    .collect();
+                let waiting = self.waiting.then_some((77, 9));
+                let want: Vec<_> = waiting
+                    .iter()
+                    .chain(&self.want)
+                    .map(|(n, run)| json!({"drive": "d1", "disc_id": n.to_string(), "mode": "read", "run": run.to_string()}))
+                    .collect();
+                (200, json!({"want": want, "poll_s": 0.1, "gone": gone}))
+            }
+            ("POST", ["discs"]) => {
+                self.sectors = json["info"]["sectors"].as_u64()?;
+                let sectors = self.sectors;
+                let same = |d: &Option<Record>| d.as_ref().is_some_and(|d| d.sectors == sectors);
+                let wanted = self.want.map(|w| w.0);
+                let n = wanted
+                    .filter(|n| self.discs.get(*n).is_some_and(same))
+                    .or_else(|| self.discs.iter().position(same));
+                let n = n.unwrap_or_else(|| self.new_disc());
+                (200, json!({"disc_id": n.to_string()}))
+            }
+            ("POST", ["discs", _, "mismatch"]) => {
+                let n = self.new_disc();
+                self.want = Some((n, 2));
+                if self.drop_mismatch {
+                    return None;
+                }
+                (200, json!({"disc_id": n.to_string()}))
+            }
+            ("GET", ["discs", _, "map"]) => {
+                self.maps += 1;
+                if self.no_map {
+                    return None;
+                }
+                let record = self.discs[n?].as_ref()?;
+                let mut answer = serde_json::to_value(&record.map).unwrap();
+                let mut check = record.check.clone();
+                if let (true, Some(good)) = (check.is_empty(), record.map.next(0, State::Good)) {
+                    let data =
+                        &record.image[good.start as usize * SECTOR..good.end as usize * SECTOR];
+                    let sha256 = hex(&Sha256::digest(data));
+                    check = vec![
+                        json!({"lba": good.start, "count": good.end - good.start, "sha256": sha256}),
+                    ];
+                }
+                answer["check"] = check.into();
+                answer["volume_sha256"] = Value::Null;
+                (200, answer)
+            }
+            ("PUT", ["discs", _, "sectors", lba]) => {
+                let trouble = (!self.trouble.is_empty()).then(|| self.trouble.remove(0));
+                match trouble {
+                    Some(Trouble::Refuse(status, code)) => {
+                        return Some((status, json!({"detail": code})));
+                    }
+                    Some(Trouble::DropTheRequest) => return None,
+                    _ => {}
+                }
+                if self.want.is_none_or(|w| Some(w.0) != n) && (n.is_none() || self.late != n) {
+                    return Some((409, json!({"detail": "disc_not_wanted"})));
+                }
+                assert!(head.contains(&hex(&Sha256::digest(body))));
+                let (lba, count) = (lba.parse::<u64>().unwrap(), (body.len() / SECTOR) as u64);
+                let record = self.discs[n?].as_mut()?;
+                record.image[lba as usize * SECTOR..][..body.len()].copy_from_slice(body);
+                record.map.mark(lba, count, State::Good);
+                self.puts.push((n?, lba..lba + count));
+                match trouble {
+                    Some(Trouble::StoreButDropTheAnswer) => return None,
+                    Some(Trouble::StoreAndAnswerLate) => self.slow = true,
+                    _ => {}
+                }
+                (204, Value::Null)
+            }
+            ("POST", ["discs", _, "marks"]) => {
+                let ranges: Vec<(u64, u64, State)> =
+                    serde_json::from_value(json["ranges"].clone()).unwrap();
+                for (lba, count, state) in ranges {
+                    self.discs[n?].as_mut()?.map.mark(lba, count, state);
+                }
+                (204, Value::Null)
+            }
+            ("POST", ["discs", _, "finish"]) if self.finish_fails > 0 => {
+                self.finish_fails -= 1;
+                (500, Value::Null)
+            }
+            ("POST", ["discs", _, "finish"]) => {
+                (self.want, self.late) = (None, None);
+                (204, Value::Null)
+            }
+            _ => panic!("{method} {path}"),
+        })
+    }
+}
+
+fn serve(server: &Mutex<Server>, stream: TcpStream) {
+    let mut reader = BufReader::new(&stream);
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        if reader.read_line(&mut head).unwrap_or(0) == 0 {
+            return;
+        }
+    }
+    let length = head
+        .lines()
+        .filter_map(|l| l.split_once(": "))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .map_or(0, |(_, n)| n.parse().unwrap());
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    let mut words = head.split(' ');
+    let (method, path) = (words.next().unwrap(), words.next().unwrap());
+    let answer = server.lock().unwrap().answer(method, path, &head, &body);
+    let Some((status, mut json)) = answer else {
+        return;
+    };
+    if method == "PUT" && std::mem::take(&mut server.lock().unwrap().slow) {
+        thread::sleep(PAUSE + Duration::from_millis(500));
+    }
+    if json["detail"].is_string() {
+        json["type"] = "about:blank".into();
+    }
+    let text = if status == 204 {
+        String::new()
+    } else {
+        json.to_string()
+    };
+    let _ = write!(
+        &stream,
+        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+        text.len()
+    );
+}
+
+#[test]
+fn server_away_then_back_loses_nothing() {
+    let test = Test::new(20);
+    test.server().trouble = vec![Trouble::StoreButDropTheAnswer, Trouble::DropTheRequest];
+    test.run(|s| s.finished("done"));
+    let server = test.server();
+    let disc = server.discs[0].as_ref().unwrap();
+    assert_eq!(disc.map.count(State::Good), server.sectors);
+    assert!(disc.image == test.data);
+    // the same chunk again, not what a second read brings; and nothing else was thrown away
+    assert_eq!(server.puts[0], server.puts[1]);
+    let sent: u64 = server.puts.iter().map(|(_, r)| r.end - r.start).sum();
+    assert_eq!(sent, server.sectors + 2048);
+}
+
+#[test]
+fn stop_ends_the_run() {
+    let test = Test::new(40);
+    let mut stopped = false;
+    test.run(|s| {
+        if !stopped && !s.puts.is_empty() {
+            (stopped, s.want, s.late, s.drive) = (true, None, Some(0), Value::Null);
+        }
+        stopped && s.drive["state"] == "ready" && s.late.is_none()
+    });
+    let server = test.server();
+    let good = server.discs[0].as_ref().unwrap().map.count(State::Good);
+    assert!(good > 0 && good < server.sectors, "{good}");
+    // what was read before the stop has arrived, and nothing was called an error
+    assert!(server.finished("drive_error") && server.want.is_none());
+    let log = test.log.lock().unwrap();
+    assert!(log.iter().any(|l| l.ends_with(": stopped")), "{log:?}");
+    assert!(
+        !log.iter()
+            .any(|l| l.contains("not_wanted") || l.contains("again")),
+        "{log:?}"
+    );
+}
+
+/// The drive goes on describing the first disc until it is opened again, as when the kernel took the notice of the change.
+fn swap_during(trouble: Trouble, mib: usize, ends: &str) {
+    let test = Test::new(20);
+    test.server().trouble = vec![Trouble::Store, trouble];
+    let other = vec![9; mib * MIB];
+    let mut swapped = false;
+    test.run(|s| {
+        if !swapped && s.trouble.is_empty() {
+            let new = test.disc.with_extension("new");
+            fs::write(&new, &other).unwrap();
+            fs::rename(new, &test.disc).unwrap();
+            swapped = true;
+        }
+        if s.finished("no_medium") && s.drive["disc_id"] == "1" && s.want.is_none() {
+            s.want = Some((1, 2)); // the user reads the new disc
+        }
+        s.finished("done")
+    });
+    let server = test.server();
+    assert!(server.finished(ends));
+    let (first, second) = (
+        server.discs[0].as_ref().unwrap(),
+        server.discs[1].as_ref().unwrap(),
+    );
+    // what was read before the swap has arrived, and nothing else
+    let good = first.map.count(State::Good) as usize * SECTOR;
+    assert!((8 * MIB..12 * MIB).contains(&good), "{good}");
+    assert!(first.image[..good] == test.data[..good]);
+    assert!(first.image[good..].iter().all(|b| *b == 0));
+    assert!(second.image == other);
+}
+
+// another size: another description; the same size: only the data tells
+#[test]
+fn disc_swapped_while_the_server_is_away_does_not_touch_the_first_image() {
+    swap_during(Trouble::DropTheRequest, 12, "no_medium");
+    swap_during(Trouble::DropTheRequest, 20, "done");
+}
+
+#[test]
+fn disc_swapped_during_a_slow_send_does_not_touch_the_first_image() {
+    swap_during(Trouble::StoreAndAnswerLate, 12, "no_medium");
+    swap_during(Trouble::StoreAndAnswerLate, 20, "done");
+}
+
+#[test]
+fn nothing_is_read_after_the_computer_slept() {
+    let (paused, mut strikes) = (Cell::new(false), Strikes::new());
+    let mut disc = Damaged(FakeDrive {
+        data: vec![1; SECTOR],
+        ..FakeDrive::default()
+    });
+    let mut drive = Watched {
+        drive: &mut disc,
+        seen: SystemTime::now(),
+        paused: &paused,
+        strikes: &mut strikes,
+        suspect: None,
+        log: &|_| {},
+    };
+    let mut buf = [0; SECTOR];
+    drive.set_slow(false); // a slow drive is no pause
+    assert_eq!(drive.read(0, &mut buf), Ok(()));
+    drive.seen -= PAUSE;
+    assert_eq!(drive.read(0, &mut buf), Err(ReadError::Changed));
+    assert_eq!(drive.read(0, &mut buf), Err(ReadError::Changed)); // and it stays so
+    assert!(paused.get());
+}
+
+#[test]
+fn the_drive_is_left_alone_until_the_map_is_there() {
+    let test = Test::new(1);
+    test.server().no_map = true;
+    let away = test.disc.with_extension("away");
+    test.run(|s| {
+        if s.maps == 1 && test.disc.exists() {
+            fs::rename(&test.disc, &away).unwrap();
+        }
+        if s.maps == 2 && s.no_map {
+            fs::rename(&away, &test.disc).unwrap();
+            s.no_map = false;
+        }
+        s.finished("done") || s.finished("no_medium")
+    });
+    assert!(test.server().finished("done"));
+}
+
+#[test]
+fn a_disc_that_waits_does_not_hide_the_one_in_the_drive() {
+    let test = Test::new(1);
+    test.server().waiting = true;
+    test.run(|s| s.finished("done"));
+    assert!(test.server().discs[0].as_ref().unwrap().image == test.data);
+}
+
+#[test]
+fn a_drive_under_another_device_name_is_used_there() {
+    let test = Test::new(1);
+    test.server().want = None;
+    let other = test.disc.with_extension("sr1");
+    test.run(|s| {
+        if s.drive["disc_id"] == "0" && test.disc.exists() {
+            fs::rename(&test.disc, &other).unwrap();
+            *test.dev.lock().unwrap() = other.clone();
+            s.want = Some((0, 1));
+        }
+        s.finished("done")
+    });
+    fs::remove_file(other).unwrap();
+    assert!(test.server().discs[0].as_ref().unwrap().image == test.data);
+}
+
+#[test]
+fn finish_is_repeated_only_while_the_disc_is_wanted() {
+    let finishes = |s: &Server| s.posts.iter().filter(|p| p.0.ends_with("finish")).count();
+    let test = Test::new(1);
+    test.server().finish_fails = 1;
+    test.run(|s| s.want.is_none());
+    assert_eq!(finishes(&test.server()), 2);
+
+    let test = Test::new(40);
+    test.server().finish_fails = u32::MAX;
+    test.run(|s| {
+        if s.want.is_some() && !s.puts.is_empty() {
+            (s.want, s.late, s.drive) = (None, Some(0), Value::Null);
+        }
+        s.want.is_none() && s.drive["state"] == "ready"
+    });
+    assert_eq!(finishes(&test.server()), 1);
+}
+
+/// How often the drive announced its disc. Only sector 1000, which is why, may be missing at the end.
+fn announced(why: &str) -> usize {
+    let test = Test::new(8);
+    fs::write(test.disc.with_extension(why), "").unwrap();
+    test.run(|s| {
+        if s.finished("done") {
+            let _ = fs::remove_file(&test.disc);
+        }
+        s.finished("no_medium") || s.drive["state"] == "empty"
+    });
+    let server = test.server();
+    assert!(server.discs.len() == 1 && server.finished("done"));
+    let disc = server.discs[0].as_ref().unwrap();
+    assert_eq!(disc.map.next(0, State::Bad), Some(1000..1001));
+    assert_eq!(disc.map.count(State::Good), server.sectors - 1);
+    let at = 1000 * SECTOR;
+    assert!(disc.image[..at] == test.data[..at]);
+    assert!(disc.image[at + SECTOR..] == test.data[at + SECTOR..]);
+
+    let log = test.log.lock().unwrap();
+    let n = log
+        .iter()
+        .filter(|l| l.contains("announced a disc"))
+        .count();
+    for line in [
+        "Drive: disc 0: Dvd, 4096 sectors, 1 session(s), tracks: 1 Data, label \"\", without volume hash",
+        &format!("Drive: the drive said: 28 sense 6/28/00 x{n}"),
+        "Drive: empty",
+    ] {
+        assert!(log.iter().any(|l| l == line), "{line}: {log:?}");
+    }
+    n
+}
+
+// once for every size of read over that sector; twice if it is not clear that this read is why, and once for the speed
+#[test]
+fn a_disc_without_a_volume_hash_that_is_announced_again_is_read_to_the_end() {
+    assert_eq!((announced("hanging"), announced("restless")), (4, 9));
+}
+
+/// Announces its disc at the read after the speed was set.
+struct Touchy(bool);
+
+impl Drive for Touchy {
+    fn read(&mut self, _lba: u64, _buf: &mut [u8]) -> Result<(), ReadError> {
+        if std::mem::take(&mut self.0) {
+            return Err(ReadError::Changed);
+        }
+        Ok(())
+    }
+
+    fn set_slow(&mut self, _slow: bool) {
+        self.0 = true;
+    }
+}
+
+#[test]
+fn a_read_after_the_speed_was_set_is_not_to_blame() {
+    let mut strikes = Strikes::new();
+    let mut results = Vec::new();
+    for _ in 0..2 {
+        let mut drive = Watched {
+            drive: &mut Touchy(false),
+            seen: SystemTime::now(),
+            paused: &Cell::new(false),
+            strikes: &mut strikes,
+            suspect: None,
+            log: &|_| {},
+        };
+        drive.set_slow(true);
+        results.push(drive.read(7, &mut [0; SECTOR]));
+    }
+    assert_eq!(results, [Err(ReadError::Changed), Ok(())]);
+}
+
+#[test]
+fn a_video_cd_that_shows_late_is_reported_before_it_is_read() {
+    let test = Test::new(1);
+    test.server().want = None;
+    let mut nothing_sent = false;
+    let kind = |post: &(String, Value)| post.1["info"]["tracks"][0]["kind"].clone();
+    test.run(|s| {
+        if s.drive["disc_id"] == "0" && s.want.is_none() && s.posts.len() == 1 {
+            fs::write(test.disc.with_extension("video"), "").unwrap();
+            s.want = Some((0, 1));
+        }
+        if s.want.is_none() && s.posts.last().is_some_and(|p| kind(p) == "video_cd") {
+            nothing_sent = s.puts.is_empty();
+            s.want = Some((0, 2)); // the user reads it again
+        }
+        s.finished("done")
+    });
+    assert!(nothing_sent);
+    assert_eq!(kind(&test.server().posts[0]), "data");
+    assert_eq!(test.server().discs.len(), 1);
+}
+
+#[test]
+fn check_mismatch_opens_a_new_disc() {
+    for answer_lost in [false, true] {
+        mismatch(answer_lost);
+    }
+}
+
+fn mismatch(answer_lost: bool) {
+    let test = Test::new(4);
+    {
+        let mut server = test.server();
+        server.drop_mismatch = answer_lost;
+        server.new_disc();
+        let record = server.discs[0].as_mut().unwrap();
+        record.map.mark(0, 64, State::Good);
+        record.image[..64 * SECTOR].fill(7);
+        let sha256 = hex(&Sha256::digest(&record.image[..64 * SECTOR]));
+        record.check = vec![json!({"lba": 0, "count": 64, "sha256": sha256})];
+    }
+    test.run(|s| s.finished("done"));
+    let server = test.server();
+    let (first, second) = (
+        server.discs[0].as_ref().unwrap(),
+        server.discs[1].as_ref().unwrap(),
+    );
+    assert_eq!(first.map.count(State::Good), 64);
+    assert!(first.image[..64 * SECTOR].iter().all(|b| *b == 7));
+    assert!(second.image == test.data);
+    assert!(server.puts.iter().all(|(n, _)| *n == 1));
+}
+
+/// The ranges to compare do not read, and nobody knows a volume hash: the image must stay as it is.
+#[test]
+fn nothing_to_compare_leaves_the_first_image_alone() {
+    let test = Test::new(4);
+    fs::write(test.disc.with_extension("scratched"), "").unwrap();
+    {
+        let mut server = test.server();
+        server.new_disc();
+        let record = server.discs[0].as_mut().unwrap();
+        record.map.mark(0, 64, State::Good);
+        record.image[..64 * SECTOR].fill(7);
+    }
+    test.run(|s| s.finished("done"));
+    let server = test.server();
+    let first = server.discs[0].as_ref().unwrap();
+    assert_eq!(first.map.count(State::Good), 64);
+    assert!(first.image[64 * SECTOR..].iter().all(|b| *b == 0));
+    assert!(!server.puts.is_empty() && server.puts.iter().all(|(n, _)| *n == 1));
+}
+
+#[test]
+fn deleted_disc_is_identified_again() {
+    let test = Test::new(1);
+    test.server().want = None;
+    test.run(|s| {
+        if s.drive["disc_id"] == "0" {
+            (s.discs[0], s.want) = (None, Some((1, 1)));
+        }
+        s.finished("done")
+    });
+    assert!(test.server().discs[1].as_ref().unwrap().image == test.data);
+}
+
+#[test]
+fn a_refused_run_ends_and_is_not_repeated() {
+    let test = Test::new(8);
+    test.server().trouble = vec![Trouble::Refuse(422, "chunk_invalid")];
+    test.run(|s| s.finished("drive_error"));
+    assert!(test.server().puts.is_empty());
+
+    // 507: the server has ended the run, though the test server still wants it
+    let test = Test::new(8);
+    test.server().trouble = vec![Trouble::Refuse(507, "disk_full")];
+    let mut ready: Option<Instant> = None;
+    test.run(|s| {
+        let is_ready = s.trouble.is_empty() && s.drive["state"] == "ready";
+        ready = is_ready.then(|| ready.unwrap_or_else(Instant::now));
+        ready.is_some_and(|t| t.elapsed() > Duration::from_millis(500))
+    });
+    assert!(test.server().puts.is_empty() && !test.server().finished("drive_error"));
+}
+
+#[test]
+fn revoked_key_stops_reading_and_says_so() {
+    let test = Test::new(40);
+    let why = test.run(|s| s.puts.len() == 1); // then the key is revoked, in the middle of the disc
+    assert!(why.contains("removed there"), "{why}");
+    let server = test.server();
+    assert!(server.puts.len() <= 2, "went on reading");
+}
+
+#[test]
+fn key_not_in_logs() {
+    let test = Test::new(12);
+    test.server().trouble = vec![
+        Trouble::DropTheRequest,
+        Trouble::Refuse(500, "oops"),
+        Trouble::Refuse(422, "chunk_invalid"),
+    ];
+    let mut said = vec![test.run(|s| s.finished("drive_error"))];
+    let config = |url: &str| Config {
+        url: url.into(),
+        key: KEY.into(),
+        ca_cert: None,
+    };
+    for url in [
+        "http://127.0.0.1:1",
+        "https://127.0.0.1:1",
+        "http://no such host",
+    ] {
+        let client = Client::new(&config(url)).unwrap();
+        said.push(format!("{:?}", client.get::<Value>("/x").unwrap_err()));
+    }
+    said.append(&mut test.log.lock().unwrap());
+    assert!(said.len() > 6, "{said:?}");
+    assert!(said.iter().all(|line| !line.contains(KEY)), "{said:?}");
+}
+
+/// Sets its speed slowly.
+struct Damaged(FakeDrive);
+
+impl Drive for Damaged {
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        self.0.read(lba, buf)
+    }
+
+    fn set_slow(&mut self, _slow: bool) {
+        thread::sleep(PAUSE);
+    }
+}
+
+impl Device for Damaged {
+    fn state(&mut self) -> DriveState {
+        DriveState::Ready
+    }
+
+    fn info(&mut self) -> Result<DiscInfo, ReadError> {
+        Err(ReadError::Medium)
+    }
+
+    fn faults(&mut self) -> Faults {
+        Faults::new()
+    }
+}
+
+#[test]
+fn a_disc_that_cannot_be_compared_is_the_same_only_by_its_volume_descriptors() {
+    let test = Test::new(1);
+    let mut info = FileDrive::open(test.disc.clone()).info().unwrap();
+    let check = |lba: u64, sha256: &str| Check {
+        lba,
+        count: 40,
+        sha256: sha256.into(),
+    };
+    let right = hex(&Sha256::digest(&test.data[100 * SECTOR..140 * SECTOR]));
+    let mut drive = Damaged(FakeDrive {
+        data: test.data.clone(),
+        #[allow(clippy::single_range_in_vec_init)]
+        bad: vec![0..50],
+        ..FakeDrive::default()
+    });
+    let mut same = |info: &DiscInfo, check: &[Check], volume| {
+        same_disc(&mut drive, info, check, volume).unwrap()
+    };
+    assert!(same(&info, &[], None));
+    assert!(same(&info, &[check(0, "x"), check(100, &right)], None));
+    assert!(!same(&info, &[check(0, "x"), check(100, "x")], None));
+    assert!(!same(&info, &[check(0, "x")], None));
+    assert!(!same(&info, &[check(0, "x")], Some("v")));
+    info.volume_sha256 = Some("v".into());
+    assert!(same(&info, &[check(0, "x")], Some("v")));
+    assert!(!same(&info, &[check(0, "x")], Some("w")));
+    assert!(!same(&info, &[check(0, "x")], None));
+}

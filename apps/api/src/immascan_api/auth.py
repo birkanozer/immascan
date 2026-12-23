@@ -32,14 +32,14 @@ GENERATION_KEY = "session_generation"
 hasher = PasswordHasher()  # argon2id with the library's current defaults
 
 
-def load_secret_key(path: Path) -> bytes:
-    """32 random bytes, created 0600 on first start; never logged."""
+def private_file(path: Path, content: bytes) -> bytes:
+    """What `path` holds; created 0600 with `content` when missing. Never logged."""
     if not path.exists():
         # complete the file before it appears under its real name; link() fails if it exists
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".secret.key.")  # created 0600
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")  # created 0600
         try:
             with os.fdopen(fd, "wb") as f:
-                f.write(os.urandom(32))
+                f.write(content)
             with contextlib.suppress(FileExistsError):  # another process won the race
                 os.link(tmp, path)
         finally:
@@ -47,7 +47,12 @@ def load_secret_key(path: Path) -> bytes:
     if stat.S_IMODE(path.stat().st_mode) != 0o600:
         path.chmod(0o600)
         log.warning("%s had loose permissions; reset to 0600", path)
-    key = path.read_bytes()
+    return path.read_bytes()
+
+
+def load_secret_key(path: Path) -> bytes:
+    """32 random bytes, created 0600 on first start; never logged."""
+    key = private_file(path, os.urandom(32))
     if len(key) != 32:
         raise RuntimeError(f"{path} must hold exactly 32 bytes; restore it or delete it to reset")
     return key

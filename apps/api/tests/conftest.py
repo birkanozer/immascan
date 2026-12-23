@@ -87,3 +87,30 @@ def app_client(anon_client: TestClient) -> TestClient:
     assert anon_client.post("/api/setup", json={"password": PASSWORD}).status_code == 204
     assert anon_client.post("/api/login", json={"password": PASSWORD}).status_code == 204
     return anon_client
+
+
+@pytest.fixture
+def ripper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A stand-in for `immascan-ripper index` that finds no files. Ask for it before the app: the
+    job workers keep the environment of its start (`usefixtures`)."""
+    script = tmp_path / "ripper"
+    script.write_text("""#!/bin/sh\necho '{"end": true, "filesystem": null, "warnings": []}'\n""")
+    script.chmod(0o755)
+    monkeypatch.setenv("IMMASCAN_RIPPER_BIN", str(script))
+    return script
+
+
+def reader(client: TestClient, key: str = "", ip: str = "127.0.0.1") -> TestClient:
+    """A disc reader's side of a running app: no session, its own address, `key` as its Bearer."""
+    headers = CSRF | ({"Authorization": f"Bearer {key}"} if key else {})
+    return TestClient(client.app, client=(ip, 50000), headers=headers)
+
+
+@pytest.fixture
+def agent(app_client: TestClient) -> TestClient:
+    """A paired disc reader named "desktop"."""
+    code = app_client.post("/api/agents/code").json()["code"]
+    body = {"code": code, "host": "desktop", "version": "1.0", "protocol": 1}
+    r = reader(app_client).post("/api/agent/pair", json=body)
+    assert r.status_code == 200, r.text
+    return reader(app_client, r.json()["key"])

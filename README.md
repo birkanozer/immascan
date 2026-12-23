@@ -45,6 +45,7 @@ A shoebox of prints is a weekend of cropping, rotating and typing dates into a p
 ## Features
 
 - **Scan or import.** Several prints in one scan: network scanners via eSCL (AirScan), USB scanners via SANE, Epson Scan 2 from Epson's own files. Or drop in JPEG, PNG and TIFF files from any other tool.
+- **Old CDs and DVDs.** Read home backup discs, scratched ones included, in a drive on the server or on another Linux computer. A stopped or interrupted read goes on where it was, and the files that were recovered can be listed and downloaded.
 - **Automatic split.** Prints are found, straightened, cut from the full-resolution scan and turned upright (face vote plus an orientation model). Every box can be fixed by mouse or keyboard.
 - **Non-destructive restoration.** Optional colour restoration with every step adjustable, instant in-browser colour preview, dust and scratch repair from a mask you approve, zoom and a full-resolution loupe. The scan is never altered: settings are stored and the photo is re-rendered from the master crop.
 - **Fuzzy dates.** `1975`, `summer 1975`, `12.06.1975`, `1970s`, `c. 1960`, in English or Turkish. No precision is invented.
@@ -455,6 +456,16 @@ IMMASCAN_DISPATCH=worker
 - **Memory on a Pi.** These are starting points only, not set by default and not yet measured on a Pi: `mem_limit: 1g` on `immascan` and `mem_limit: 2g` on `worker`.
 
 To go back to one container: run `docker compose rm -sf worker`, remove the two `.env` lines, then run `docker compose up -d`.
+
+### Old CDs and DVDs
+
+The Disc page reads data CDs and DVDs, home video DVDs included, into a disc image on the server and lists their files.
+
+- **Turn it on.** For a drive on the server, switch on the `ripper` profile. For a drive in another Linux computer, install the small `immascan-ripper` program there and pair it with a code. Both are described in [`deploy/README.md`](deploy/README.md).
+- **Damaged discs.** Unreadable parts are skipped first and tried again in smaller steps at the end, which can take hours on a bad disc. Stop whenever you like: what was read stays on the server. "Try the damaged parts again" works later too, also in another drive, which often reads what the first one could not.
+- **What you get.** The file list marks every file as whole or partly recovered. Download single files, everything as a ZIP, or the image itself. A notice appears when parts of the disc's directory could not be read, because files may then be missing from the list.
+- **Disk space.** An image takes the size of the disc (up to 700 MB for a CD, 8.5 GB for a DVD) until you delete the disc on the Disc page. Images are kept in `data/discs/`, so a backup of `./data` includes them.
+- **Not yet.** Importing the photos and videos into ImmaScan, Video CD tracks, and the program for Windows and macOS. Copy-protected films and music CDs are not read.
 
 ### Offline places and maps
 

@@ -7,6 +7,7 @@ import {AlbumMove} from '@/components/album-move';
 import {Compare, type DiffSide} from '@/components/compare';
 import {DustEditor} from '@/components/dust-editor';
 import {type BeforeLeaveHandler, EditorContext, EditorTabs, isTabId, type TabId} from '@/components/editor-tabs';
+import {Err} from '@/components/err';
 import {useFaceEditor} from '@/components/face-editor';
 import {Filmstrip} from '@/components/filmstrip';
 import {MetadataPanel} from '@/components/metadata-panel';
@@ -16,7 +17,7 @@ import {type Colour, ColourControls, type Dust, DustControls, DuplicateChip} fro
 import {Link} from '@/i18n/navigation';
 import {api, apiAll, apiBytes, batchIds} from '@/lib/api';
 import {lutKey, sameColour} from '@/lib/colour';
-import {errorCode, errorKey} from '@/lib/errors';
+import {errorCode} from '@/lib/errors';
 import {isInsideMap, isTypingTarget, shouldIgnoreArrowNav} from '@/lib/keyboard';
 import type {PhotoMeta} from '@/lib/meta';
 import {compareLabels} from '@/lib/look-diff';
@@ -602,7 +603,7 @@ function Review() {
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  if (photos.isError) return <p role="alert">{t(errorKey(errorCode(photos.error)))}</p>;
+  if (photos.isError) return <Err error={photos.error} />;
   if (!photos.data) return <p aria-busy="true">{t('app.loading')}</p>;
 
   const views = (
@@ -709,11 +710,7 @@ function Review() {
           <span className="spacer" />
           <small className="editor-hint">{t('review.hint')}</small>
         </div>
-        {error && (
-          <p role="alert" className="error">
-            {t(errorKey(error))}
-          </p>
-        )}
+        <Err error={error} />
         <div className={batchMode ? 'editor-workspace is-multi' : 'editor-workspace'}>
           <div className="editor-stage">
             {batchMode ? (

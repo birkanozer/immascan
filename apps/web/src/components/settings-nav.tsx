@@ -6,6 +6,7 @@ const pages = [
   ['/settings', 'settings.general'],
   ['/settings/scanners', 'scanners.title'],
   ['/settings/drivers', 'settings.drivers.title'],
+  ['/settings/disc-readers', 'discReaders.title'],
   ['/settings/places', 'settings.places.title'],
 ] as const;
 

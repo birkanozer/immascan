@@ -1,11 +1,10 @@
 'use client';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
-import {Button} from 'primereact/button';
-import {ConfirmDialog, confirmDialog} from 'primereact/confirmdialog';
 import {useId} from 'react';
+import {useConfirm} from '@/components/confirm';
+import {Err} from '@/components/err';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
 import {debugLogs, type DebugState, type OcrDebugState} from '@/lib/orientation';
 import {Help} from '@/components/help';
 
@@ -19,7 +18,7 @@ const OCR = '/settings/ocr/debug';
  * date hints; download either log or clear both. */
 export function OrientationDebugSettings() {
   const t = useTranslations('debug');
-  const te = useTranslations();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const helpId = useId();
   const state = useQuery({queryKey: KEY, queryFn: () => api<DebugState>(BASE)});
@@ -39,13 +38,13 @@ export function OrientationDebugSettings() {
     return error ? (
       <section>
         <h2>{t('title')}</h2>
-        <p role="alert">{te(errorKey(errorCode(error)))}</p>
+        <Err error={error} />
       </section>
     ) : null;
   const logs = debugLogs(s.rows, o?.rows);
   return (
     <section>
-      <ConfirmDialog group="orientation-debug" />
+      {confirm.dialog}
       <h2>{t('title')}</h2>
       <div className="field">
         <div className="label-row">
@@ -68,36 +67,22 @@ export function OrientationDebugSettings() {
           {/* plain links: the session cookie goes with them and the browser saves the file */}
           {logs.orientation &&
             (['csv', 'json'] as const).map((ext) => (
-              <a key={ext} className="p-button p-button-outlined" style={{textDecoration: 'none'}} href={`/api${BASE}/log.${ext}`} download>
+              <a key={ext} className="btn" href={`/api${BASE}/log.${ext}`} download>
                 {t(ext)}
               </a>
             ))}
           {logs.ocr &&
             (['csv', 'json'] as const).map((ext) => (
-              <a key={`ocr-${ext}`} className="p-button p-button-outlined" style={{textDecoration: 'none'}} href={`/api${OCR}/log.${ext}`} download>
+              <a key={`ocr-${ext}`} className="btn" href={`/api${OCR}/log.${ext}`} download>
                 {t(ext === 'csv' ? 'ocrCsv' : 'ocrJson')}
               </a>
             ))}
-          <Button
-            type="button"
-            severity="danger"
-            outlined
-            label={t('clear')}
-            loading={clear.isPending}
-            onClick={() =>
-              confirmDialog({
-                group: 'orientation-debug',
-                message: t('confirm'),
-                acceptLabel: te('app.confirm'),
-                rejectLabel: te('app.cancel'),
-                acceptClassName: 'p-button-danger',
-                accept: () => clear.mutate(),
-              })
-            }
-          />
+          <button type="button" className="btn danger" disabled={clear.isPending} onClick={() => confirm.ask(t('confirm'), () => clear.mutate())}>
+            {t('clear')}
+          </button>
         </div>
       )}
-      {error && <p role="alert">{te(errorKey(errorCode(error)))}</p>}
+      <Err error={error} />
     </section>
   );
 }

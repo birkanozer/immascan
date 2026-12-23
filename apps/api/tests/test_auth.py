@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 import pytest
-from conftest import CSRF, PASSWORD
+from conftest import CSRF, PASSWORD, reader
 from fastapi.testclient import TestClient
 from immascan_api import auth
 from immascan_api.main import create_app
@@ -245,6 +245,7 @@ def test_every_api_route_needs_a_session_except_the_public_ones(anon_client: Tes
         ("/api/setup", "get"),
         ("/api/setup", "post"),
         ("/api/login", "post"),
+        ("/api/agent/pair", "post"),  # needs a pairing code
     }
     # openapi_url is off, but the schema is still built in-process; it lists every route
     routes = {
@@ -254,7 +255,13 @@ def test_every_api_route_needs_a_session_except_the_public_ones(anon_client: Tes
     }
     assert public <= routes  # the allow-list names real routes
     assert {("/api/jobs", "get"), ("/api/scanners", "get"), ("/api/scans", "post")} <= routes
-    for path, method in sorted(routes - public):
+    agent = {(p, m) for p, m in routes - public if p.startswith("/api/agent/")}
+    assert ("/api/agent/poll", "post") in agent
+    for path, method in sorted(agent):  # a reader's key instead of a session
+        url = re.sub(r"\{\w+\}", "0", path)
+        r = reader(anon_client).request(method, url)
+        assert (r.status_code, r.json()["detail"]) == (401, "agent_unknown"), (method, path)
+    for path, method in sorted(routes - public - agent):
         url = re.sub(r"\{\w+\}", "x", path)  # any path parameter; the guard runs before lookup
         r = anon_client.request(method, url, headers=CSRF)  # session check runs before the body
         assert (r.status_code, r.json()["detail"]) == (401, "not_authenticated"), (method, path)

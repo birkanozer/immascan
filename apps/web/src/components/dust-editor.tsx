@@ -2,8 +2,9 @@
 import {useTranslations} from 'next-intl';
 import {useEffect, useRef, useState} from 'react';
 import {keepRatio} from '@/components/compare';
+import {Err} from '@/components/err';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
+import {errorCode} from '@/lib/errors';
 import {shouldIgnoreGlobalKey} from '@/lib/keyboard';
 import {canvasPoint, moveCursor, toMask, toOverlay} from '@/lib/mask';
 import {FIT, keepInView, MAX_SCALE, panBy, STEP, type View, wheelFactor, zoomAt} from '@/lib/zoom';
@@ -32,7 +33,6 @@ export function DustEditor({
   const tc = useTranslations('compare');
   const [split, setSplit] = useState(100); // % of the width showing the original (rest: processed)
   const [held, setHeld] = useState(false); // `\` or the button: the original alone, no mask
-  const te = useTranslations();
   const canvas = useRef<HTMLCanvasElement>(null);
   const [erase, setErase] = useState(false);
   const [size, setSize] = useState(12);
@@ -364,7 +364,7 @@ export function DustEditor({
           {t('saveMask')}
         </button>
       </figcaption>
-      {error && <p role="alert">{te(errorKey(error))}</p>}
+      <Err error={error} />
     </figure>
   );
 }

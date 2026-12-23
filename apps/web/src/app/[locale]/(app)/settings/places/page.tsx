@@ -3,6 +3,7 @@ import {type UseQueryResult, useQuery} from '@tanstack/react-query';
 import {useLocale, useTranslations} from 'next-intl';
 import {useEffect, useId, useRef, useState} from 'react';
 import {DownloadRow, useDownloadJobs} from '@/components/download-row';
+import {Err} from '@/components/err';
 import {MapView} from '@/components/map-view';
 import {SettingsNav} from '@/components/settings-nav';
 import {api} from '@/lib/api';
@@ -15,7 +16,6 @@ import {
   regionName,
   regionZoom,
 } from '@/lib/downloads';
-import {errorCode, errorKey} from '@/lib/errors';
 import {type Favourite, useApi, useFavourites, useGeoConfig} from '@/lib/geo';
 import type {Bbox, Region} from '@/lib/map-style';
 import {useRegions, useTileConfig} from '@/lib/maps';
@@ -23,11 +23,6 @@ import {jobActive} from '@/lib/scan';
 import {Help} from '@/components/help';
 
 type Packs = {available: string[]; installed: {id: string; rows: number; downloaded_at: string}[]};
-
-function Err({error}: {error: unknown}) {
-  const t = useTranslations();
-  return error ? <p role="alert">{t(errorKey(errorCode(error)))}</p> : null;
-}
 
 function GeoPacks({
   packs,
@@ -57,7 +52,7 @@ function GeoPacks({
         {packs.data?.installed.map((p) => (
           <li key={p.id}>
             {label(p.id)} ({t('rows', {n: p.rows})}){' '}
-            <button type="button" className="btn" disabled={remove.isPending} onClick={() => remove.mutate(p.id)}>
+            <button type="button" className="btn danger" disabled={remove.isPending} onClick={() => remove.mutate(p.id)}>
               {t('delete')}
             </button>
           </li>
@@ -207,7 +202,7 @@ function OfflineMaps({aboveSettled}: {aboveSettled: boolean}) {
         {regions.data?.items.map((r: Region) => (
           <li key={r.id}>
             {r.name} ({formatMb(r.bytes)}){' '}
-            <button type="button" className="btn" disabled={remove.isPending} onClick={() => remove.mutate(r.id)}>
+            <button type="button" className="btn danger" disabled={remove.isPending} onClick={() => remove.mutate(r.id)}>
               {t('delete')}
             </button>
           </li>
@@ -456,7 +451,7 @@ function FavouriteRow({fav}: {fav: Favourite}) {
       <button type="button" className="btn" disabled={!name?.trim() || rename.isPending} onClick={() => rename.mutate(name!.trim())}>
         {t('save')}
       </button>
-      <button type="button" className="btn" disabled={remove.isPending} onClick={() => remove.mutate(undefined)}>
+      <button type="button" className="btn danger" disabled={remove.isPending} onClick={() => remove.mutate(undefined)}>
         {t('delete')}
       </button>
       <Err error={rename.error ?? remove.error} />

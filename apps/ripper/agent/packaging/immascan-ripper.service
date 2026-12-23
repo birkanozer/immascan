@@ -1,0 +1,12 @@
+[Unit]
+Description=CD and DVD reader for ImmaScan
+Documentation=https://github.com/birkanozer/immascan/blob/main/deploy/README.md
+
+[Service]
+ExecStart=/usr/bin/immascan-ripper run
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

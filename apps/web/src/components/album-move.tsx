@@ -2,16 +2,15 @@
 import {useTranslations} from 'next-intl';
 import {useState} from 'react';
 import {useAlbumName} from '@/components/album-picker';
+import {Err} from '@/components/err';
 import {useAlbums} from '@/lib/albums';
 import {api, batchIds} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
 import {useApi} from '@/lib/geo';
 
 /** Move photos (ready ones too, not exported ones) to another album. Date and place that came from the old album are
  * swapped for the new one's; values entered on a photo stay; nothing is processed again. */
 export function AlbumMove({ids, current}: {ids: string[]; current?: string}) {
   const t = useTranslations('albums');
-  const te = useTranslations();
   const name = useAlbumName();
   const albums = useAlbums();
   const [target, setTarget] = useState<string | null>(null);
@@ -33,7 +32,7 @@ export function AlbumMove({ids, current}: {ids: string[]; current?: string}) {
       <button type="button" className="btn" disabled={move.isPending || !chosen || chosen === current} onClick={() => move.mutate(chosen, {onSuccess: () => setTarget(null)})}>
         {t('move')}
       </button>
-      {move.isError && <p role="alert">{te(errorKey(errorCode(move.error)))}</p>}
+      <Err error={move.error} />
     </div>
   );
 }

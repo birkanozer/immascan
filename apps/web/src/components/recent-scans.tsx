@@ -1,9 +1,9 @@
 'use client';
 import {useQuery} from '@tanstack/react-query';
 import {useFormatter, useTranslations} from 'next-intl';
+import {Err} from '@/components/err';
 import {Link} from '@/i18n/navigation';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
 import type {ScanRow} from '@/lib/scan';
 
 export function RecentScans() {
@@ -15,7 +15,7 @@ export function RecentScans() {
   return (
     <section aria-labelledby="recent-title">
       <h2 id="recent-title">{t('recent.title')}</h2>
-      {scans.isError && <p role="alert">{t(errorKey(errorCode(scans.error)))}</p>}
+      <Err error={scans.error} />
       {items && items.length === 0 && <p>{t('recent.empty')}</p>}
       <ul className="scans">
         {items?.map((s) => {

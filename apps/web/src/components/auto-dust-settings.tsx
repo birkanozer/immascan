@@ -2,8 +2,8 @@
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useId} from 'react';
+import {Err} from '@/components/err';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
 import {Help} from '@/components/help';
 
 type AutoDust = {enabled: boolean};
@@ -11,7 +11,6 @@ type AutoDust = {enabled: boolean};
 /** Settings: remove dust from newly cut photos automatically (default off), like automatic colour correction. */
 export function AutoDustSettings() {
   const t = useTranslations('autoDust');
-  const te = useTranslations();
   const qc = useQueryClient();
   const helpId = useId();
   const saved = useQuery({queryKey: ['auto-dust'], queryFn: () => api<AutoDust>('/settings/auto_dust')});
@@ -39,7 +38,7 @@ export function AutoDustSettings() {
           <Help id={helpId} text={t('help')} />
         </div>
       </div>
-      {error && <p role="alert">{te(errorKey(errorCode(error)))}</p>}
+      <Err error={error} />
     </section>
   );
 }

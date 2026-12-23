@@ -1,11 +1,10 @@
 'use client';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
-import {Button} from 'primereact/button';
-import {ConfirmDialog, confirmDialog} from 'primereact/confirmdialog';
 import {useId} from 'react';
+import {useConfirm} from '@/components/confirm';
+import {Err} from '@/components/err';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
 import {Help} from '@/components/help';
 
 type Policy = 'auto' | 'manual' | 'after_days';
@@ -15,7 +14,7 @@ const policies: Policy[] = ['auto', 'manual', 'after_days'];
 /** Cleanup policy and "Clear exported"; used on the Export screen and in Settings. */
 export function CleanupSettings() {
   const t = useTranslations('cleanup');
-  const te = useTranslations();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const id = useId();
   const policyId = `${id}-policy`;
@@ -33,7 +32,7 @@ export function CleanupSettings() {
   const error = save.error ?? clear.error ?? state.error;
   return (
     <section>
-      <ConfirmDialog group="cleanup" />
+      {confirm.dialog}
       <h2>{t('title')}</h2>
       {s && (
         <>
@@ -68,21 +67,18 @@ export function CleanupSettings() {
             </label>
           )}
           <p>{t('waiting', {count: s.exported})}</p>
-          <Button type="button" label={t('clear')} disabled={s.exported === 0} loading={clear.isPending} onClick={() =>
-              confirmDialog({
-                group: 'cleanup',
-                message: t('confirm', {count: s.exported, scans: s.scans}),
-                acceptLabel: te('app.confirm'),
-                rejectLabel: te('app.cancel'),
-                acceptClassName: 'p-button-danger',
-                accept: () => clear.mutate(),
-              })
-            }
-          />
+          <button
+            type="button"
+            className="btn danger"
+            disabled={s.exported === 0 || clear.isPending}
+            onClick={() => confirm.ask(t('confirm', {count: s.exported, scans: s.scans}), () => clear.mutate())}
+          >
+            {t('clear')}
+          </button>
           {clear.isSuccess && <p role="status">{t('queued')}</p>}
         </>
       )}
-      {error && <p role="alert">{te(errorKey(errorCode(error)))}</p>}
+      <Err error={error} />
     </section>
   );
 }

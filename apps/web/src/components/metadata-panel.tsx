@@ -1,8 +1,9 @@
 'use client';
 import {useLocale, useTranslations} from 'next-intl';
 import {useEffect, useId, useMemo, useRef, useState} from 'react';
+import {Err} from '@/components/err';
 import {parseDate, previewDate} from '@/lib/dates';
-import {errorCode, errorKey} from '@/lib/errors';
+import {errorCode} from '@/lib/errors';
 import {dismissPrinted, type MetaPatch, patchPhotosMeta, type PhotoMeta, type PhotoPlace} from '@/lib/meta';
 import {printedOffer} from '@/lib/printed';
 import {revertPatches, snapshot} from '@/lib/undo-meta';
@@ -56,7 +57,6 @@ export function MetadataPanel({
   onSaved?: (m: PhotoMeta[]) => void;
 }) {
   const t = useTranslations('meta');
-  const te = useTranslations();
   const locale = useLocale() as 'en' | 'tr';
   const batch = photos.length > 1;
   const first = batch ? undefined : photos[0];
@@ -466,11 +466,7 @@ export function MetadataPanel({
         <p id={previewId} className={dateInvalid ? 'meta-field-error' : 'meta-date-preview'} role={dateInvalid ? 'alert' : undefined}>
           {dateInvalid ? t('dateInvalid') : parsed ? previewDate(parsed, locale) : ''}
         </p>
-        {fieldErrors.date && (
-          <p role="alert" className="meta-field-error">
-            {te(errorKey(fieldErrors.date))}
-          </p>
-        )}
+        <Err error={fieldErrors.date} />
       </div>
 
       <PlacePicker
@@ -504,11 +500,7 @@ export function MetadataPanel({
           }}
           onBlur={offerDescription}
         />
-        {fieldErrors.description && (
-          <p role="alert" className="meta-field-error">
-            {te(errorKey(fieldErrors.description))}
-          </p>
-        )}
+        <Err error={fieldErrors.description} />
       </div>
     </div>
   );

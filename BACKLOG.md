@@ -24,10 +24,15 @@ Simulation (reports/20261219_1507_pi-sim/) shows the split and the first start r
 - [ ] t04 re-run the Zero 2 W simulation without swap (pass = no OOM in split, render, orientation and first start); README platform support: Zero 2 W with the limits (one USB port: OTG and powered hub for USB scanners; face model runner off), Pi 4 with 2 GB or more for the full feature set, v2 orientation only picked on Pi 5-class CPUs (moved here from Fixes, 2026-12-22)
 Not in scope: swap/zram on the host (a user's OS choice; may be mentioned in the README).
 
-### m35-optical-ripper — optical media ripper with repair and recovery · status: debate (user 2026-12-22)
-A small installable ripper written in Rust, on the server or on the user's own computer; installed on a computer it connects to the server and sends what it reads there. Not a plain ripper: it repairs and recovers damaged media where needed. Open: which media (photo-lab CDs, data CD/DVD, audio, video), recovery depth, how it pairs with the server, packaging, licences of the tools it may call.
+### m36-disc-photos — disc photos into ImmaScan without split: EXIF suggestions, bulk accept, exact copies skipped, original-bytes export, carving, retry replaces · status: designed
+### m37-video — videos as a media kind with face recognition, lossless remux, VCD and DVD-VR · status: designed
+### m38-ripper-windows — Windows agent, pairing window, tray icon, installer · status: designed
+### m39-ripper-macos — macOS agent, code signing last · status: designed
 
 ## Fixes
+- Real optical drive trial of m35 (user plugs one in): a healthy and a scratched disc, a multi-session CD, an open CD; then correct the sense-code handling, the changelog's "emulated drives only" and the two empty end sectors of track-at-once CDs. How to read the result: `apps/ripper/CLAUDE.md`, `docker compose logs -t ripper`.
+- Disc reader, small leftovers from the m35 reviews: a pause of 3 s or more in the last pass repeats the second pass (slow on weak Wi-Fi); a second drive that reports another layout makes a second record; a Video CD that is recognised late ends as "disc not in the drive" on the page (the reason is only in the log), and if the app restarts between that report and Read, unread video tracks can show as good.
+- Gallery bulk move (user 2026-12-23): select several photos in the Gallery and move them to another album in one step (`AlbumMove` already takes many ids; exported photos stay where they are).
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
 
 ## Later

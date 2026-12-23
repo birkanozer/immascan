@@ -13,6 +13,13 @@
 !apps/web/messages
 !apps/web/src
 !apps/web/public
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!apps/ripper/core
+!apps/ripper/agent
+!docker/build-ripper.sh
+!LICENSE.md
 !deploy/compose.yaml
 **/__pycache__
 **/node_modules

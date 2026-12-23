@@ -1,13 +1,11 @@
 'use client';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
-import {Button} from 'primereact/button';
-import {ConfirmDialog, confirmDialog} from 'primereact/confirmdialog';
-import {InputText} from 'primereact/inputtext';
-import {InputTextarea} from 'primereact/inputtextarea';
 import {useState} from 'react';
+import {useConfirm} from '@/components/confirm';
+import {Err} from '@/components/err';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
+import {errorKey} from '@/lib/errors';
 import {
   buildConfig,
   clearText,
@@ -45,6 +43,7 @@ function FolderRootHint() {
 
 function TargetRow({target}: {target: Target}) {
   const t = useTranslations();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
   const test = useMutation({
@@ -56,9 +55,10 @@ function TargetRow({target}: {target: Target}) {
     onSuccess: () => qc.invalidateQueries({queryKey: ['targets']}),
   });
   const hostKey = target.config.host_key;
-  const failure = test.isError ? errorCode(test.error) : test.data && !test.data.ok ? test.data.error : null;
+  const failure = test.error ?? (test.data && !test.data.ok ? (test.data.error ?? 'unknown') : null);
   return (
     <li>
+      {confirm.dialog}
       <strong>{target.name}</strong> ({t(`export.kinds.${target.kind}`)}){' '}
       {target.has_secret && <small>{t('export.secretStored')}. </small>}
       {target.has_key && <small>{t('export.keyStored')}. </small>}
@@ -68,47 +68,39 @@ function TargetRow({target}: {target: Target}) {
           {t('export.fingerprint')}: <code>{hostKey}</code>{' '}
         </small>
       )}
-      <Button
+      <button
         type="button"
-        size="small"
-        outlined
-        label={t('export.test')}
+        className="btn btn-sm"
         aria-label={`${t('export.test')}: ${target.name}`}
-        loading={test.isPending}
+        disabled={test.isPending}
         onClick={() => test.mutate()}
-      />{' '}
+      >
+        {t('export.test')}
+      </button>{' '}
+      {test.isPending && <progress aria-label={t('export.test')} />}{' '}
       {!target.provisioned && (
         <>
-          <Button
+          <button
             type="button"
-            size="small"
-            text
-            label={t('export.edit')}
+            className="btn btn-sm"
             aria-label={`${t('export.edit')}: ${target.name}`}
             aria-expanded={editing}
             onClick={() => setEditing(!editing)}
-          />{' '}
-          <Button
+          >
+            {t('export.edit')}
+          </button>{' '}
+          <button
             type="button"
-            size="small"
-            severity="danger"
-            text
-            label={t('export.delete')}
+            className="btn btn-sm danger"
             aria-label={`${t('export.delete')}: ${target.name}`}
-            onClick={() =>
-              confirmDialog({
-                group: 'targets',
-                message: t('export.deleteConfirm', {name: target.name}),
-                acceptLabel: t('app.confirm'),
-                rejectLabel: t('app.cancel'),
-                accept: () => del.mutate(),
-              })
-            }
-          />
+            onClick={() => confirm.ask(t('export.deleteConfirm', {name: target.name}), () => del.mutate())}
+          >
+            {t('export.delete')}
+          </button>
         </>
       )}
       {test.data?.ok && <span role="status"> {t('export.testOk')}</span>}
-      {(failure || del.isError) && <span role="alert"> {t(errorKey(failure ?? errorCode(del.error)))}</span>}
+      <Err error={failure ?? del.error} />
       {target.kind === 'folder' && <FolderRootHint />}
       {editing && <TargetForm target={target} onDone={() => setEditing(false)} />}
     </li>
@@ -171,7 +163,7 @@ function TargetForm({target, onDone}: {target?: Target; onDone?: () => void}) {
       )}
       <label>
         {t('export.name')}
-        <InputText required aria-required value={name} onChange={(e) => setName(e.target.value)} />
+        <input required aria-required value={name} onChange={(e) => setName(e.target.value)} />
       </label>
       {fields[kind].map((f) =>
         f.type === 'bool' ? (
@@ -188,7 +180,7 @@ function TargetForm({target, onDone}: {target?: Target; onDone?: () => void}) {
         ) : (
           <label key={f.name}>
             {t(`export.fields.${f.name}`)}
-            <InputText
+            <input
               required={f.required}
               aria-required={f.required}
               type={f.type === 'number' ? 'number' : 'text'}
@@ -204,14 +196,14 @@ function TargetForm({target, onDone}: {target?: Target; onDone?: () => void}) {
       {label && (
         <label>
           {t(`export.${label}`)}
-          <InputText type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} />
+          <input type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} />
           <small>{t(target?.has_secret ? 'export.secretKeep' : 'export.secretHint')}</small>
         </label>
       )}
       {kind === 'sftp' && (
         <label>
           {t('export.privateKey')}
-          <InputTextarea
+          <textarea
             rows={4}
             autoComplete="off"
             spellCheck={false}
@@ -225,9 +217,17 @@ function TargetForm({target, onDone}: {target?: Target; onDone?: () => void}) {
         </label>
       )}
       {kind === 'immich' && <p>{t('export.immichHint')}</p>}
-      {(invalid || save.isError) && <p role="alert">{t(errorKey(invalid ? 'invalid_config' : errorCode(save.error)))}</p>}
-      <Button type="submit" label={t('export.save')} loading={save.isPending} />
-      {target && <Button type="button" text label={t('app.cancel')} onClick={onDone} />}
+      <Err error={invalid ? 'invalid_config' : save.error} />
+      <div className="row">
+        <button type="submit" className="btn primary" disabled={save.isPending}>
+          {t('export.save')}
+        </button>
+        {target && (
+          <button type="button" className="btn" onClick={onDone}>
+            {t('app.cancel')}
+          </button>
+        )}
+      </div>
     </form>
   );
 }
@@ -237,7 +237,6 @@ export function ExportTargets() {
   const targets = useTargets();
   return (
     <section>
-      <ConfirmDialog group="targets" />
       <h2>{t('export.targets')}</h2>
       {targets.data?.length === 0 && <p>{t('export.noTargets')}</p>}
       <ul>

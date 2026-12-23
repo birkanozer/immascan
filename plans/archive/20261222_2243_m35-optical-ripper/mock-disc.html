@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Disk · ImmaScan (taslak)</title>
+<link rel="icon" href="data:,">
+<style>
+/* copied from apps/web/src/app/globals.css (tokens and the rules this page uses) */
+* { box-sizing: border-box; }
+:root { color-scheme: light; --bg: #faf8ff; --muted: #52526b; --line: color-mix(in srgb, currentColor 25%, transparent); --field: color-mix(in srgb, currentColor 45%, transparent); --accent: #e4572e; accent-color: #3a3a63; --good: #3a3a63; --bad: #c0392b; }
+html, body { background: var(--bg); }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #121225; }
+a { color: #3a3a63; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+header { display: flex; align-items: center; gap: 1rem; padding: 0.5rem 1rem; border-bottom: 1px solid var(--line); }
+header img { height: 2rem; width: auto; }
+header nav { display: flex; gap: 0.25rem; flex: 1; min-width: 0; overflow-x: auto; padding: 6px; margin-block: -6px; }
+header nav a { border: 1px solid transparent; white-space: nowrap; }
+.locale-switch { display: inline-flex; margin-left: auto; }
+.locale-switch .btn:first-child { border-radius: 6px 0 0 6px; }
+.locale-switch .btn + .btn { border-radius: 0 6px 6px 0; margin-left: -1px; }
+.btn { border: 1px solid var(--line); }
+header nav a, .btn { padding: 0.4rem 0.8rem; border-radius: 6px; color: inherit; text-decoration: none; background: none; font: inherit; cursor: pointer; }
+header nav a[aria-current='page'] { border-color: var(--accent); font-weight: 600; }
+header nav a:hover, .btn:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.btn[aria-pressed='true'] { font-weight: 700; text-decoration: underline; background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #121225; font-weight: 600; }
+.btn.primary:enabled:hover { background: color-mix(in srgb, var(--accent) 85%, #fff); }
+.btn:disabled { opacity: 0.5; cursor: default; }
+.btn.danger { color: #b91c1c; }
+main { padding: 1rem; max-width: 60rem; margin-inline: auto; }
+main section:has(> h2) { border: 1px solid var(--line); border-radius: 10px; padding: 0 1.25rem 1rem; margin: 0 0 1rem; background: color-mix(in srgb, currentColor 3%, transparent); }
+main section > h2 { margin-top: 1rem; }
+h1 { font-size: 1.5rem; margin: 0 0 1rem; }
+h2 { font-size: 1.15rem; margin: 1.5rem 0 0.5rem; }
+h3 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
+main p { max-width: 80ch; margin: 0.5rem 0; }
+label { display: grid; gap: 0.25rem; min-width: 0; }
+select { font: inherit; padding: 0.3rem 0.5rem; max-width: 100%; border: 1px solid var(--field); border-radius: 4px; background: #fff; color: inherit; }
+.row { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; margin: 0.5rem 0 0; }
+.hint { display: block; font-size: 0.875rem; color: var(--muted); max-width: 80ch; overflow-wrap: anywhere; }
+.chip { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.1rem 0.6rem; border: 1px solid var(--accent); border-radius: 999px; font-size: 0.9rem; }
+.panel { display: grid; gap: 0.5rem; border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem; margin: 0 0 0.75rem; }
+.panel > * { margin: 0; }
+.progress-bar { height: 0.6rem; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; background: color-mix(in srgb, currentColor 8%, transparent); }
+.progress-fill { height: 100%; background: var(--accent); }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; }
+dd { margin: 0; }
+.scans { list-style: none; padding: 0; margin: 0.75rem 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 1rem; }
+.scans li { display: grid; gap: 0.15rem; align-content: start; justify-items: start; min-width: 0; overflow-wrap: anywhere; font-size: 0.9rem; }
+dialog { max-width: min(28rem, calc(100vw - 2rem)); border: 1px solid var(--line); border-radius: 8px; }
+dialog h2 { margin-top: 0; }
+.logo-dark { display: none; }
+@media (max-width: 40rem) {
+  header { flex-wrap: wrap; }
+  header nav { order: 1; flex: 1 0 100%; }
+  main section:has(> h2) { padding-inline: 0.75rem; }
+}
+@media (prefers-color-scheme: dark) {
+  .logo-light { display: none; }
+  .logo-dark { display: revert; }
+  :root { color-scheme: dark; --bg: #1b1b33; --muted: #b6b1cc; accent-color: #5eead4; --good: #5eead4; --bad: #ff8a73; }
+  body { color: #ece6ff; }
+  a { color: #5eead4; }
+  header nav a[aria-current='page'] { border-color: #5eead4; }
+  select { background: #121225; color: #ece6ff; }
+  dialog { background: #1b1b33; color: #ece6ff; }
+  .btn.danger { color: #ff8a73; }
+}
+/* new for this page */
+.discs { list-style: none; padding: 0; margin: 0.75rem 0; }
+[hidden] { display: none !important; }
+.mockbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; padding: 0.5rem 1rem; border-bottom: 3px dashed var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); font-size: 0.85rem; }
+.mockbar strong { margin-right: 0.25rem; }
+.mockbar .btn { padding: 0.2rem 0.6rem; }
+.head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
+.head h3 { flex: 1 1 14rem; }
+.off { opacity: 0.8; border-style: dashed; }
+.map-strip { display: flex; height: 1.25rem; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.map-strip i { flex: 0 1 auto; }
+.good { background: var(--good); }
+.bad { background: var(--bad); min-width: 3px; }
+.unread { background: color-mix(in srgb, currentColor 12%, transparent); }
+.legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; font-size: 0.875rem; }
+.legend i { display: inline-block; width: 0.9rem; height: 0.9rem; margin-right: 0.35rem; vertical-align: -0.1rem; border: 1px solid var(--line); border-radius: 2px; }
+.counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; margin: 0.5rem 0; }
+.counts div { border: 1px solid var(--line); border-radius: 8px; padding: 0.5rem 0.75rem; font-size: 0.875rem; }
+.counts b { display: block; font-size: 1.4rem; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.tile { width: 100%; aspect-ratio: 1; display: grid; place-items: center; border-radius: 4px; background: color-mix(in srgb, currentColor 6%, transparent); color: var(--muted); font-weight: 600; }
+.code { font: 700 2rem/1.3 ui-monospace, monospace; letter-spacing: 0.08em; text-align: center; border: 1px dashed var(--line); border-radius: 8px; padding: 0.5rem; user-select: all; }
+</style>
+</head>
+<body>
+<div class="mockbar" role="group" aria-label="Taslak durumları">
+  <strong>Taslak durumları</strong>
+  <button type="button" class="btn" data-go="1">1 Ana sayfa</button>
+  <button type="button" class="btn" data-go="2">2 Okunuyor</button>
+  <button type="button" class="btn" data-go="3">3 Kötü sektör</button>
+  <button type="button" class="btn" data-go="4">4 Çıkan dosyalar</button>
+  <button type="button" class="btn" data-go="5">5 Bilgisayar yok</button>
+</div>
+
+<header>
+  <img class="logo-light" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4NDIgMjAwIiB3aWR0aD0iODQyIiBoZWlnaHQ9IjIwMCIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJJbW1hU2NhbiI+PHRpdGxlPkltbWFTY2FuPC90aXRsZT48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgwLjAgMC4wKSBzY2FsZSgwLjM5MDYyKSI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjM0EzQTYzIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMUIxQjMzIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3QgeD0iMjQiIHk9IjI0IiB3aWR0aD0iNDY0IiBoZWlnaHQ9IjQ2NCIgcng9IjEwNCIgZmlsbD0idXJsKCNnKSIvPjxnIGZpbGw9IiNFQ0U2RkYiPjxwYXRoIGQ9Ik0xMDggMTA4IGgxMDggbC0yMiAyMiBoLTY0IHoiLz48cGF0aCBkPSJNMTA4IDEwOCB2MTA4IGwyMiAtMjIgdi02NCB6Ii8+PHBhdGggZD0iTTQwNCAxMDggaC0xMDggbDIyIDIyIGg2NCB6Ii8+PHBhdGggZD0iTTQwNCAxMDggdjEwOCBsLTIyIC0yMiB2LTY0IHoiLz48cGF0aCBkPSJNMTA4IDQwNCBoMTA4IGwtMjIgLTIyIGgtNjQgeiIvPjxwYXRoIGQ9Ik0xMDggNDA0IHYtMTA4IGwyMiAyMiB2NjQgeiIvPjxwYXRoIGQ9Ik00MDQgNDA0IGgtMTA4IGwyMiAtMjIgaDY0IHoiLz48cGF0aCBkPSJNNDA0IDQwNCB2LTEwOCBsLTIyIDIyIHY2NCB6Ii8+PC9nPjxnIGZpbGw9IiNFNDU3MkUiPjxwYXRoIGQ9Ik0xODYgMTk2IGgxNDAgbC03MCAxMjQgeiIvPjwvZz48ZyBmaWxsPSIjNUVFQUQ0Ij48cmVjdCB4PSIxNDAiIHk9IjI1MCIgd2lkdGg9IjIzMiIgaGVpZ2h0PSIxMCIgcng9IjUiLz48L2c+PC9nPjxwYXRoIHRyYW5zZm9ybT0idHJhbnNsYXRlKDIzMC4wMCAxNTApIHNjYWxlKDAuMTIwMDAgLTAuMTIwMDApIiBkPSJNNjYgMFY3MDBIMTk4VjBaIiBmaWxsPSIjMTIxMjI1Ii8+PHBhdGggdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjYxLjY4IDE1MCkgc2NhbGUoMC4xMjAwMCAtMC4xMjAwMCkiIGQ9Ik03MCAwVjQ5NkgxOTRWNDQySDIxMlEyMjUgNDY3IDI1NS4wIDQ4NS41UTI4NSA1MDQgMzM0IDUwNFEzODcgNTA0IDQxOS4wIDQ4My41UTQ1MSA0NjMgNDY4IDQzMEg0ODZRNTAzIDQ2MiA1MzQuMCA0ODMuMFE1NjUgNTA0IDYyMiA1MDRRNjY4IDUwNCA3MDUuNSA0ODQuNVE3NDMgNDY1IDc2NS41IDQyNS41UTc4OCAzODYgNzg4IDMyNlYwSDY2MlYzMTdRNjYyIDM1OCA2NDEuMCAzNzguNVE2MjAgMzk5IDU4MiAzOTlRNTM5IDM5OSA1MTUuNSAzNzEuNVE0OTIgMzQ0IDQ5MiAyOTNWMEgzNjZWMzE3UTM2NiAzNTggMzQ1LjAgMzc4LjVRMzI0IDM5OSAyODYgMzk5UTI0MyAzOTkgMjE5LjUgMzcxLjVRMTk2IDM0NCAxOTYgMjkzVjBaIiBmaWxsPSIjMTIxMjI1Ii8+PHBhdGggdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMzY0LjE2IDE1MCkgc2NhbGUoMC4xMjAwMCAtMC4xMjAwMCkiIGQ9Ik03MCAwVjQ5NkgxOTRWNDQySDIxMlEyMjUgNDY3IDI1NS4wIDQ4NS41UTI4NSA1MDQgMzM0IDUwNFEzODcgNTA0IDQxOS4wIDQ4My41UTQ1MSA0NjMgNDY4IDQzMEg0ODZRNTAzIDQ2MiA1MzQuMCA0ODMuMFE1NjUgNTA0IDYyMiA1MDRRNjY4IDUwNCA3MDUuNSA0ODQuNVE3NDMgNDY1IDc2NS41IDQyNS41UTc4OCAzODYgNzg4IDMyNlYwSDY2MlYzMTdRNjYyIDM1OCA2NDEuMCAzNzguNVE2MjAgMzk5IDU4MiAzOTlRNTM5IDM5OSA1MTUuNSAzNzEuNVE0OTIgMzQ0IDQ5MiAyOTNWMEgzNjZWMzE3UTM2NiAzNTggMzQ1LjAgMzc4LjVRMzI0IDM5OSAyODYgMzk5UTI0MyAzOTkgMjE5LjUgMzcxLjVRMTk2IDM0NCAxOTYgMjkzVjBaIiBmaWxsPSIjMTIxMjI1Ii8+PHBhdGggdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNDY2LjY0IDE1MCkgc2NhbGUoMC4xMjAwMCAtMC4xMjAwMCkiIGQ9Ik0yMjQgLTE0UTE3MSAtMTQgMTI5LjAgNC41UTg3IDIzIDYyLjUgNTguNVEzOCA5NCAzOCAxNDVRMzggMTk2IDYyLjUgMjMwLjVRODcgMjY1IDEzMC41IDI4Mi41UTE3NCAzMDAgMjMwIDMwMEgzNjZWMzI4UTM2NiAzNjMgMzQ0LjAgMzg1LjVRMzIyIDQwOCAyNzQgNDA4UTIyNyA0MDggMjA0LjAgMzg2LjVRMTgxIDM2NSAxNzQgMzMxTDU4IDM3MFE3MCA0MDggOTYuNSA0MzkuNVExMjMgNDcxIDE2Ny41IDQ5MC41UTIxMiA1MTAgMjc2IDUxMFEzNzQgNTEwIDQzMS4wIDQ2MS4wUTQ4OCA0MTIgNDg4IDMxOVYxMzRRNDg4IDEwNCA1MTYgMTA0SDU1NlYwSDQ3MlE0MzUgMCA0MTEuMCAxOC4wUTM4NyAzNiAzODcgNjZWNjdIMzY4UTM2NCA1NSAzNTAuMCAzNS41UTMzNiAxNiAzMDYuMCAxLjBRMjc2IC0xNCAyMjQgLTE0Wk0yNDYgODhRMjk5IDg4IDMzMi41IDExNy41UTM2NiAxNDcgMzY2IDE5NlYyMDZIMjM5UTIwNCAyMDYgMTg0LjAgMTkxLjBRMTY0IDE3NiAxNjQgMTQ5UTE2NCAxMjIgMTg1LjAgMTA1LjBRMjA2IDg4IDI0NiA4OFoiIGZpbGw9IiMxMjEyMjUiLz48cGF0aCB0cmFuc2Zvcm09InRyYW5zbGF0ZSg1MzYuMDAgMTUwKSBzY2FsZSgwLjEyMDAwIC0wLjEyMDAwKSIgZD0iTTMwOSAtMTRRMjI4IC0xNCAxNjYuMCAxNS4wUTEwNCA0NCA2OS4wIDk4LjBRMzQgMTUyIDM0IDIyOFYyNTZIMTY0VjIyOFExNjQgMTY1IDIwMy4wIDEzMy41UTI0MiAxMDIgMzA5IDEwMlEzNzcgMTAyIDQxMC41IDEyOS4wUTQ0NCAxNTYgNDQ0IDE5OFE0NDQgMjI3IDQyNy41IDI0NS4wUTQxMSAyNjMgMzc5LjUgMjc0LjVRMzQ4IDI4NiAzMDMgMjk2TDI4MCAzMDFRMjA4IDMxNyAxNTYuNSAzNDEuNVExMDUgMzY2IDc3LjUgNDA2LjBRNTAgNDQ2IDUwIDUxMFE1MCA1NzQgODAuNSA2MTkuNVExMTEgNjY1IDE2Ni41IDY4OS41UTIyMiA3MTQgMjk3IDcxNFEzNzIgNzE0IDQzMC41IDY4OC41UTQ4OSA2NjMgNTIyLjUgNjEyLjVRNTU2IDU2MiA1NTYgNDg2VjQ1Nkg0MjZWNDg2UTQyNiA1MjYgNDEwLjUgNTUwLjVRMzk1IDU3NSAzNjYuMCA1ODYuNVEzMzcgNTk4IDI5NyA1OThRMjM3IDU5OCAyMDguNSA1NzUuNVExODAgNTUzIDE4MCA1MTRRMTgwIDQ4OCAxOTMuNSA0NzAuMFEyMDcgNDUyIDIzNC4wIDQ0MC4wUTI2MSA0MjggMzAzIDQxOUwzMjYgNDE0UTQwMSAzOTggNDU2LjUgMzczLjBRNTEyIDM0OCA1NDMuMCAzMDcuMFE1NzQgMjY2IDU3NCAyMDJRNTc0IDEzOCA1NDEuNSA4OS41UTUwOSA0MSA0NDkuNSAxMy41UTM5MCAtMTQgMzA5IC0xNFoiIGZpbGw9IiNFNDU3MkUiLz48cGF0aCB0cmFuc2Zvcm09InRyYW5zbGF0ZSg2MDguNzIgMTUwKSBzY2FsZSgwLjEyMDAwIC0wLjEyMDAwKSIgZD0iTTMwMyAtMTRRMjMxIC0xNCAxNzIuNSAxNi4wUTExNCA0NiA4MC4wIDEwMy4wUTQ2IDE2MCA0NiAyNDFWMjU1UTQ2IDMzNiA4MC4wIDM5My4wUTExNCA0NTAgMTcyLjUgNDgwLjBRMjMxIDUxMCAzMDMgNTEwUTM3NCA1MTAgNDI1LjAgNDg1LjBRNDc2IDQ2MCA1MDcuNSA0MTYuNVE1MzkgMzczIDU0OSAzMThMNDI3IDI5MlE0MjMgMzIyIDQwOS4wIDM0Ni4wUTM5NSAzNzAgMzY5LjUgMzg0LjBRMzQ0IDM5OCAzMDYgMzk4UTI2OCAzOTggMjM3LjUgMzgxLjVRMjA3IDM2NSAxODkuNSAzMzIuNVExNzIgMzAwIDE3MiAyNTNWMjQzUTE3MiAxOTYgMTg5LjUgMTYzLjVRMjA3IDEzMSAyMzcuNSAxMTQuNVEyNjggOTggMzA2IDk4UTM2MyA5OCAzOTIuNSAxMjcuNVE0MjIgMTU3IDQzMCAyMDVMNTUyIDE3NlE1MzkgMTIzIDUwNy41IDc5LjVRNDc2IDM2IDQyNS4wIDExLjBRMzc0IC0xNCAzMDMgLTE0WiIgZmlsbD0iI0U0NTcyRSIvPjxwYXRoIHRyYW5zZm9ybT0idHJhbnNsYXRlKDY3OS4wNCAxNTApIHNjYWxlKDAuMTIwMDAgLTAuMTIwMDApIiBkPSJNMjI0IC0xNFExNzEgLTE0IDEyOS4wIDQuNVE4NyAyMyA2Mi41IDU4LjVRMzggOTQgMzggMTQ1UTM4IDE5NiA2Mi41IDIzMC41UTg3IDI2NSAxMzAuNSAyODIuNVExNzQgMzAwIDIzMCAzMDBIMzY2VjMyOFEzNjYgMzYzIDM0NC4wIDM4NS41UTMyMiA0MDggMjc0IDQwOFEyMjcgNDA4IDIwNC4wIDM4Ni41UTE4MSAzNjUgMTc0IDMzMUw1OCAzNzBRNzAgNDA4IDk2LjUgNDM5LjVRMTIzIDQ3MSAxNjcuNSA0OTAuNVEyMTIgNTEwIDI3NiA1MTBRMzc0IDUxMCA0MzEuMCA0NjEuMFE0ODggNDEyIDQ4OCAzMTlWMTM0UTQ4OCAxMDQgNTE2IDEwNEg1NTZWMEg0NzJRNDM1IDAgNDExLjAgMTguMFEzODcgMzYgMzg3IDY2VjY3SDM2OFEzNjQgNTUgMzUwLjAgMzUuNVEzMzYgMTYgMzA2LjAgMS4wUTI3NiAtMTQgMjI0IC0xNFpNMjQ2IDg4UTI5OSA4OCAzMzIuNSAxMTcuNVEzNjYgMTQ3IDM2NiAxOTZWMjA2SDIzOVEyMDQgMjA2IDE4NC4wIDE5MS4wUTE2NCAxNzYgMTY0IDE0OVExNjQgMTIyIDE4NS4wIDEwNS4wUTIwNiA4OCAyNDYgODhaIiBmaWxsPSIjRTQ1NzJFIi8+PHBhdGggdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNzQ4LjQwIDE1MCkgc2NhbGUoMC4xMjAwMCAtMC4xMjAwMCkiIGQ9Ik03MCAwVjQ5NkgxOTRWNDMxSDIxMlEyMjQgNDU3IDI1Ny4wIDQ4MC41UTI5MCA1MDQgMzU3IDUwNFE0MTUgNTA0IDQ1OC41IDQ3Ny41UTUwMiA0NTEgNTI2LjAgNDA0LjVRNTUwIDM1OCA1NTAgMjk2VjBINDI0VjI4NlE0MjQgMzQyIDM5Ni41IDM3MC4wUTM2OSAzOTggMzE4IDM5OFEyNjAgMzk4IDIyOC4wIDM1OS41UTE5NiAzMjEgMTk2IDI1MlYwWiIgZmlsbD0iI0U0NTcyRSIvPjwvc3ZnPgo=" alt="ImmaScan">
+  <img class="logo-dark" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4NDIgMjAwIiB3aWR0aD0iODQyIiBoZWlnaHQ9IjIwMCIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJJbW1hU2NhbiI+PHRpdGxlPkltbWFTY2FuPC90aXRsZT48cmVjdCB3aWR0aD0iODQyIiBoZWlnaHQ9IjIwMCIgZmlsbD0iIzFCMUIzMyIvPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAuMCAwLjApIHNjYWxlKDAuMzkwNjIpIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMzQTNBNjMiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMxQjFCMzMiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB4PSIyNCIgeT0iMjQiIHdpZHRoPSI0NjQiIGhlaWdodD0iNDY0IiByeD0iMTA0IiBmaWxsPSJ1cmwoI2cpIi8+PGcgZmlsbD0iI0VDRTZGRiI+PHBhdGggZD0iTTEwOCAxMDggaDEwOCBsLTIyIDIyIGgtNjQgeiIvPjxwYXRoIGQ9Ik0xMDggMTA4IHYxMDggbDIyIC0yMiB2LTY0IHoiLz48cGF0aCBkPSJNNDA0IDEwOCBoLTEwOCBsMjIgMjIgaDY0IHoiLz48cGF0aCBkPSJNNDA0IDEwOCB2MTA4IGwtMjIgLTIyIHYtNjQgeiIvPjxwYXRoIGQ9Ik0xMDggNDA0IGgxMDggbC0yMiAtMjIgaC02NCB6Ii8+PHBhdGggZD0iTTEwOCA0MDQgdi0xMDggbDIyIDIyIHY2NCB6Ii8+PHBhdGggZD0iTTQwNCA0MDQgaC0xMDggbDIyIC0yMiBoNjQgeiIvPjxwYXRoIGQ9Ik00MDQgNDA0IHYtMTA4IGwtMjIgMjIgdjY0IHoiLz48L2c+PGcgZmlsbD0iI0U0NTcyRSI+PHBhdGggZD0iTTE4NiAxOTYgaDE0MCBsLTcwIDEyNCB6Ii8+PC9nPjxnIGZpbGw9IiM1RUVBRDQiPjxyZWN0IHg9IjE0MCIgeT0iMjUwIiB3aWR0aD0iMjMyIiBoZWlnaHQ9IjEwIiByeD0iNSIvPjwvZz48L2c+PHBhdGggdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjMwLjAwIDE1MCkgc2NhbGUoMC4xMjAwMCAtMC4xMjAwMCkiIGQ9Ik02NiAwVjcwMEgxOThWMFoiIGZpbGw9IiNFQ0U2RkYiLz48cGF0aCB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyNjEuNjggMTUwKSBzY2FsZSgwLjEyMDAwIC0wLjEyMDAwKSIgZD0iTTcwIDBWNDk2SDE5NFY0NDJIMjEyUTIyNSA0NjcgMjU1LjAgNDg1LjVRMjg1IDUwNCAzMzQgNTA0UTM4NyA1MDQgNDE5LjAgNDgzLjVRNDUxIDQ2MyA0NjggNDMwSDQ4NlE1MDMgNDYyIDUzNC4wIDQ4My4wUTU2NSA1MDQgNjIyIDUwNFE2NjggNTA0IDcwNS41IDQ4NC41UTc0MyA0NjUgNzY1LjUgNDI1LjVRNzg4IDM4NiA3ODggMzI2VjBINjYyVjMxN1E2NjIgMzU4IDY0MS4wIDM3OC41UTYyMCAzOTkgNTgyIDM5OVE1MzkgMzk5IDUxNS41IDM3MS41UTQ5MiAzNDQgNDkyIDI5M1YwSDM2NlYzMTdRMzY2IDM1OCAzNDUuMCAzNzguNVEzMjQgMzk5IDI4NiAzOTlRMjQzIDM5OSAyMTkuNSAzNzEuNVExOTYgMzQ0IDE5NiAyOTNWMFoiIGZpbGw9IiNFQ0U2RkYiLz48cGF0aCB0cmFuc2Zvcm09InRyYW5zbGF0ZSgzNjQuMTYgMTUwKSBzY2FsZSgwLjEyMDAwIC0wLjEyMDAwKSIgZD0iTTcwIDBWNDk2SDE5NFY0NDJIMjEyUTIyNSA0NjcgMjU1LjAgNDg1LjVRMjg1IDUwNCAzMzQgNTA0UTM4NyA1MDQgNDE5LjAgNDgzLjVRNDUxIDQ2MyA0NjggNDMwSDQ4NlE1MDMgNDYyIDUzNC4wIDQ4My4wUTU2NSA1MDQgNjIyIDUwNFE2NjggNTA0IDcwNS41IDQ4NC41UTc0MyA0NjUgNzY1LjUgNDI1LjVRNzg4IDM4NiA3ODggMzI2VjBINjYyVjMxN1E2NjIgMzU4IDY0MS4wIDM3OC41UTYyMCAzOTkgNTgyIDM5OVE1MzkgMzk5IDUxNS41IDM3MS41UTQ5MiAzNDQgNDkyIDI5M1YwSDM2NlYzMTdRMzY2IDM1OCAzNDUuMCAzNzguNVEzMjQgMzk5IDI4NiAzOTlRMjQzIDM5OSAyMTkuNSAzNzEuNVExOTYgMzQ0IDE5NiAyOTNWMFoiIGZpbGw9IiNFQ0U2RkYiLz48cGF0aCB0cmFuc2Zvcm09InRyYW5zbGF0ZSg0NjYuNjQgMTUwKSBzY2FsZSgwLjEyMDAwIC0wLjEyMDAwKSIgZD0iTTIyNCAtMTRRMTcxIC0xNCAxMjkuMCA0LjVRODcgMjMgNjIuNSA1OC41UTM4IDk0IDM4IDE0NVEzOCAxOTYgNjIuNSAyMzAuNVE4NyAyNjUgMTMwLjUgMjgyLjVRMTc0IDMwMCAyMzAgMzAwSDM2NlYzMjhRMzY2IDM2MyAzNDQuMCAzODUuNVEzMjIgNDA4IDI3NCA0MDhRMjI3IDQwOCAyMDQuMCAzODYuNVExODEgMzY1IDE3NCAzMzFMNTggMzcwUTcwIDQwOCA5Ni41IDQzOS41UTEyMyA0NzEgMTY3LjUgNDkwLjVRMjEyIDUxMCAyNzYgNTEwUTM3NCA1MTAgNDMxLjAgNDYxLjBRNDg4IDQxMiA0ODggMzE5VjEzNFE0ODggMTA0IDUxNiAxMDRINTU2VjBINDcyUTQzNSAwIDQxMS4wIDE4LjBRMzg3IDM2IDM4NyA2NlY2N0gzNjhRMzY0IDU1IDM1MC4wIDM1LjVRMzM2IDE2IDMwNi4wIDEuMFEyNzYgLTE0IDIyNCAtMTRaTTI0NiA4OFEyOTkgODggMzMyLjUgMTE3LjVRMzY2IDE0NyAzNjYgMTk2VjIwNkgyMzlRMjA0IDIwNiAxODQuMCAxOTEuMFExNjQgMTc2IDE2NCAxNDlRMTY0IDEyMiAxODUuMCAxMDUuMFEyMDYgODggMjQ2IDg4WiIgZmlsbD0iI0VDRTZGRiIvPjxwYXRoIHRyYW5zZm9ybT0idHJhbnNsYXRlKDUzNi4wMCAxNTApIHNjYWxlKDAuMTIwMDAgLTAuMTIwMDApIiBkPSJNMzA5IC0xNFEyMjggLTE0IDE2Ni4wIDE1LjBRMTA0IDQ0IDY5LjAgOTguMFEzNCAxNTIgMzQgMjI4VjI1NkgxNjRWMjI4UTE2NCAxNjUgMjAzLjAgMTMzLjVRMjQyIDEwMiAzMDkgMTAyUTM3NyAxMDIgNDEwLjUgMTI5LjBRNDQ0IDE1NiA0NDQgMTk4UTQ0NCAyMjcgNDI3LjUgMjQ1LjBRNDExIDI2MyAzNzkuNSAyNzQuNVEzNDggMjg2IDMwMyAyOTZMMjgwIDMwMVEyMDggMzE3IDE1Ni41IDM0MS41UTEwNSAzNjYgNzcuNSA0MDYuMFE1MCA0NDYgNTAgNTEwUTUwIDU3NCA4MC41IDYxOS41UTExMSA2NjUgMTY2LjUgNjg5LjVRMjIyIDcxNCAyOTcgNzE0UTM3MiA3MTQgNDMwLjUgNjg4LjVRNDg5IDY2MyA1MjIuNSA2MTIuNVE1NTYgNTYyIDU1NiA0ODZWNDU2SDQyNlY0ODZRNDI2IDUyNiA0MTAuNSA1NTAuNVEzOTUgNTc1IDM2Ni4wIDU4Ni41UTMzNyA1OTggMjk3IDU5OFEyMzcgNTk4IDIwOC41IDU3NS41UTE4MCA1NTMgMTgwIDUxNFExODAgNDg4IDE5My41IDQ3MC4wUTIwNyA0NTIgMjM0LjAgNDQwLjBRMjYxIDQyOCAzMDMgNDE5TDMyNiA0MTRRNDAxIDM5OCA0NTYuNSAzNzMuMFE1MTIgMzQ4IDU0My4wIDMwNy4wUTU3NCAyNjYgNTc0IDIwMlE1NzQgMTM4IDU0MS41IDg5LjVRNTA5IDQxIDQ0OS41IDEzLjVRMzkwIC0xNCAzMDkgLTE0WiIgZmlsbD0iI0U0NTcyRSIvPjxwYXRoIHRyYW5zZm9ybT0idHJhbnNsYXRlKDYwOC43MiAxNTApIHNjYWxlKDAuMTIwMDAgLTAuMTIwMDApIiBkPSJNMzAzIC0xNFEyMzEgLTE0IDE3Mi41IDE2LjBRMTE0IDQ2IDgwLjAgMTAzLjBRNDYgMTYwIDQ2IDI0MVYyNTVRNDYgMzM2IDgwLjAgMzkzLjBRMTE0IDQ1MCAxNzIuNSA0ODAuMFEyMzEgNTEwIDMwMyA1MTBRMzc0IDUxMCA0MjUuMCA0ODUuMFE0NzYgNDYwIDUwNy41IDQxNi41UTUzOSAzNzMgNTQ5IDMxOEw0MjcgMjkyUTQyMyAzMjIgNDA5LjAgMzQ2LjBRMzk1IDM3MCAzNjkuNSAzODQuMFEzNDQgMzk4IDMwNiAzOThRMjY4IDM5OCAyMzcuNSAzODEuNVEyMDcgMzY1IDE4OS41IDMzMi41UTE3MiAzMDAgMTcyIDI1M1YyNDNRMTcyIDE5NiAxODkuNSAxNjMuNVEyMDcgMTMxIDIzNy41IDExNC41UTI2OCA5OCAzMDYgOThRMzYzIDk4IDM5Mi41IDEyNy41UTQyMiAxNTcgNDMwIDIwNUw1NTIgMTc2UTUzOSAxMjMgNTA3LjUgNzkuNVE0NzYgMzYgNDI1LjAgMTEuMFEzNzQgLTE0IDMwMyAtMTRaIiBmaWxsPSIjRTQ1NzJFIi8+PHBhdGggdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNjc5LjA0IDE1MCkgc2NhbGUoMC4xMjAwMCAtMC4xMjAwMCkiIGQ9Ik0yMjQgLTE0UTE3MSAtMTQgMTI5LjAgNC41UTg3IDIzIDYyLjUgNTguNVEzOCA5NCAzOCAxNDVRMzggMTk2IDYyLjUgMjMwLjVRODcgMjY1IDEzMC41IDI4Mi41UTE3NCAzMDAgMjMwIDMwMEgzNjZWMzI4UTM2NiAzNjMgMzQ0LjAgMzg1LjVRMzIyIDQwOCAyNzQgNDA4UTIyNyA0MDggMjA0LjAgMzg2LjVRMTgxIDM2NSAxNzQgMzMxTDU4IDM3MFE3MCA0MDggOTYuNSA0MzkuNVExMjMgNDcxIDE2Ny41IDQ5MC41UTIxMiA1MTAgMjc2IDUxMFEzNzQgNTEwIDQzMS4wIDQ2MS4wUTQ4OCA0MTIgNDg4IDMxOVYxMzRRNDg4IDEwNCA1MTYgMTA0SDU1NlYwSDQ3MlE0MzUgMCA0MTEuMCAxOC4wUTM4NyAzNiAzODcgNjZWNjdIMzY4UTM2NCA1NSAzNTAuMCAzNS41UTMzNiAxNiAzMDYuMCAxLjBRMjc2IC0xNCAyMjQgLTE0Wk0yNDYgODhRMjk5IDg4IDMzMi41IDExNy41UTM2NiAxNDcgMzY2IDE5NlYyMDZIMjM5UTIwNCAyMDYgMTg0LjAgMTkxLjBRMTY0IDE3NiAxNjQgMTQ5UTE2NCAxMjIgMTg1LjAgMTA1LjBRMjA2IDg4IDI0NiA4OFoiIGZpbGw9IiNFNDU3MkUiLz48cGF0aCB0cmFuc2Zvcm09InRyYW5zbGF0ZSg3NDguNDAgMTUwKSBzY2FsZSgwLjEyMDAwIC0wLjEyMDAwKSIgZD0iTTcwIDBWNDk2SDE5NFY0MzFIMjEyUTIyNCA0NTcgMjU3LjAgNDgwLjVRMjkwIDUwNCAzNTcgNTA0UTQxNSA1MDQgNDU4LjUgNDc3LjVRNTAyIDQ1MSA1MjYuMCA0MDQuNVE1NTAgMzU4IDU1MCAyOTZWMEg0MjRWMjg2UTQyNCAzNDIgMzk2LjUgMzcwLjBRMzY5IDM5OCAzMTggMzk4UTI2MCAzOTggMjI4LjAgMzU5LjVRMTk2IDMyMSAxOTYgMjUyVjBaIiBmaWxsPSIjRTQ1NzJFIi8+PC9zdmc+Cg==" alt="ImmaScan">
+  <nav aria-label="Ana menü">
+    <a href="#">Tara</a>
+    <a href="#1" aria-current="page">Disk</a>
+    <a href="#">İncele</a>
+    <a href="#">Galeri</a>
+    <a href="#">Albümler</a>
+    <a href="#">Kişiler</a>
+    <a href="#">Dışa aktar</a>
+    <a href="#">İşler</a>
+    <a href="#">Ayarlar</a>
+  </nav>
+  <div class="locale-switch" role="group" aria-label="Dil">
+    <button type="button" class="btn" aria-pressed="false" lang="en">EN</button>
+    <button type="button" class="btn" aria-pressed="true" lang="tr">TR</button>
+  </div>
+  <button type="button" class="btn">Çıkış yap</button>
+</header>
+
+<main>
+<h1>Disk</h1>
+<p>Eski yedek CD ve DVD'lerinizdeki fotoğraf ve videoları okuyun. Sunucuya ve eşleştirilmiş bilgisayarlara bağlı sürücüler burada görünür.</p>
+
+<div data-state="1">
+  <section>
+    <h2>Sürücüler</h2>
+    <div class="panel">
+      <div class="head"><h3>Sunucu – USB DVD</h3><span class="chip">Okunuyor</span></div>
+      <p><strong>TATIL_2008</strong> · 4,3 GB</p>
+      <div class="row"><button type="button" class="btn" data-go="2">İlerlemeyi gör</button></div>
+    </div>
+    <div class="panel">
+      <div class="head"><h3>Masaüstü PC – HL-DT-ST DVDRAM GP65</h3><span class="chip">Disk takılı</span></div>
+      <p><strong>FOTO_2006</strong> · 4,1 GB <span class="chip">Daha önce görüldü</span></p>
+      <span class="hint">14 Kasım 2026'da okundu: %99,6 sağlam.</span>
+      <div class="row"><button type="button" class="btn primary" data-go="3">Diski aç</button><button type="button" class="btn" data-go="2">Kötü bölümleri yeniden dene</button></div>
+    </div>
+    <div class="panel off">
+      <div class="head"><h3>Eski dizüstü – MATSHITA DVD-RAM</h3><span class="chip">Çevrimdışı</span></div>
+      <span class="hint">Son görülme: dün 21:40. Bilgisayarı açtığınızda sürücüsü yeniden görünür.</span>
+    </div>
+    <div class="panel off">
+      <div class="head"><h3>Atölye PC</h3><span class="chip">Ajanı güncelle</span></div>
+      <span class="hint">Bu bilgisayardaki ajan sunucuyla uyumlu değil. <a href="#">Yeni sürümü indirin</a>.</span>
+    </div>
+    <div class="row"><button type="button" class="btn" data-pair>Bilgisayar ekle</button></div>
+  </section>
+  <section>
+    <h2>Okunmuş diskler</h2>
+    <span class="hint">Disk takılı olmasa da dosyalarını buradan görebilirsiniz.</span>
+    <ul class="discs">
+      <li class="panel">
+        <div class="head"><h3><a href="#2">TATIL_2008</a> · 4,3 GB</h3><span class="chip">Okunuyor %42</span></div>
+        <div class="progress-bar" role="progressbar" aria-label="TATIL_2008" aria-valuenow="42" aria-valuemin="0" aria-valuemax="100"><div class="progress-fill" style="width:42%"></div></div>
+        <span class="hint">Sunucu – USB DVD · 2. geçiş / 3 · yaklaşık 18 dk</span>
+      </li>
+      <li class="panel">
+        <div class="head"><h3><a href="#3">FOTO_2006</a> · 4,1 GB</h3><span class="chip">Kötü sektör var</span></div>
+        <span class="hint">14 Kasım 2026 · %99,6 sağlam · 1.284 fotoğraf, 9 video, 37 diğer</span>
+      </li>
+      <li class="panel">
+        <div class="head"><h3><a href="#4">DOGUM_GUNU</a> · 650 MB</h3><span class="chip">Tam</span></div>
+        <span class="hint">2 Kasım 2026 · 212 fotoğraf</span>
+      </li>
+    </ul>
+    <span class="hint">Sunucuda boş alan: 112 GB · saklanan disk imajları: 9,1 GB</span>
+  </section>
+</div>
+
+<div data-state="2">
+  <p><a href="#1">← Tüm diskler</a></p>
+  <section>
+    <h2>Okunuyor</h2>
+    <div class="head"><h3>TATIL_2008 · 4,3 GB</h3></div>
+    <span class="hint">Sunucu – USB DVD</span>
+    <p><strong>2. geçiş / 3:</strong> atlanan alanlar küçük bloklarla okunuyor · %42</p>
+    <div class="progress-bar" role="progressbar" aria-label="2. geçiş" aria-valuenow="42" aria-valuemin="0" aria-valuemax="100"><div class="progress-fill" style="width:42%"></div></div>
+    <dl>
+      <dt>Hız</dt><dd>1,8 MB/sn</dd>
+      <dt>Kalan süre</dt><dd>yaklaşık 18 dk</dd>
+      <dt>Sağlam</dt><dd>%91,4</dd>
+    </dl>
+    <p><strong>Sektör haritası</strong></p>
+    <div class="map-strip" role="img" aria-label="Sektör haritası: büyük kısmı sağlam, birkaç küçük kötü bölüm, sona yakın okunmamış alanlar"></div>
+    <div class="legend"><span><i class="good"></i>Sağlam</span><span><i class="bad"></i>Kötü</span><span><i class="unread"></i>Okunmadı</span></div>
+    <div class="row">
+      <button type="button" class="btn">Durdur</button>
+    </div>
+    <span class="hint">Bu ekrandan çıkmak okumayı durdurmaz. Okunan kısım sunucuda saklanır; bağlantı kopsa da kaldığı yerden sürer.</span>
+  </section>
+</div>
+
+<div data-state="3">
+  <p><a href="#1">← Tüm diskler</a></p>
+  <section>
+    <h2>Okuma bitti</h2>
+    <div class="head"><h3>FOTO_2006 · 4,1 GB</h3><span class="chip">Kötü sektör var</span></div>
+    <span class="hint">Masaüstü PC – HL-DT-ST DVDRAM GP65</span>
+    <p><strong>%99,6 sağlam</strong> · 16,4 MB okunamadı</p>
+    <div class="map-strip" role="img" aria-label="Sektör haritası: %99,6 sağlam, üç küçük kötü bölüm"></div>
+    <div class="legend"><span><i class="good"></i>Sağlam</span><span><i class="bad"></i>Kötü</span></div>
+    <div class="row">
+      <button type="button" class="btn primary" data-go="4">Dosyaları gör</button>
+      <button type="button" class="btn" data-go="2">Kötü bölümleri yeniden dene</button>
+    </div>
+    <span class="hint">Yeniden denemeyi sonra, başka bir sürücüde de yapabilirsiniz.</span>
+  </section>
+</div>
+
+<div data-state="4">
+  <p><a href="#1">← Tüm diskler</a></p>
+  <section>
+    <h2>Çıkan dosyalar</h2>
+    <div class="head"><h3>FOTO_2006 · Masaüstü PC</h3><span class="chip">%99,6 sağlam</span></div>
+    <div class="counts">
+      <div><b>1.284</b>fotoğraf</div>
+      <div><b>9</b>video</div>
+      <div><b>37</b>diğer</div>
+    </div>
+    <div class="chips">
+      <span class="chip">1.301 tam</span>
+      <span class="chip">21 kısmen kurtarıldı</span>
+      <span class="chip">8 kazındı</span>
+    </div>
+    <span class="hint">Kazındı: dosya sisteminde bulunamadı, okunan veriden çıkarıldı (found_0001 gibi adlarla).</span>
+    <ul class="scans">
+      <li><div class="tile">Fotoğraf</div>IMG_0412.JPG<span class="chip">tam</span></li>
+      <li><div class="tile">Fotoğraf</div>IMG_0413.JPG<span class="chip">kısmen kurtarıldı</span></li>
+      <li><div class="tile">Fotoğraf</div>found_0001.JPG<span class="chip">kazındı</span></li>
+      <li><div class="tile">Video</div>VTS_01_1.VOB<span class="chip">tam</span></li>
+      <li><div class="tile">Video</div>MOV_0007.AVI<span class="chip">kısmen kurtarıldı</span></li>
+      <li><div class="tile">Diğer</div>notlar.doc<span class="chip">tam</span></li>
+    </ul>
+    <span class="hint">ve 1.324 dosya daha</span>
+  </section>
+  <section>
+    <h2>Fotoğrafları içe aktar</h2>
+    <p><strong>Taslak notu: bu bölüm, küçük resimler ve “kazındı” dosyalar ikinci sürümde (m36) gelir.</strong></p>
+    <p><strong>312 tanesi zaten ImmaScan'de</strong> ve atlanacak; 972 fotoğraf içe aktarılacak.</p>
+    <div class="row">
+      <label>Albüm
+        <select><option>FOTO_2006 (yeni albüm)</option><option>Varsayılan</option><option>Aile</option></select>
+      </label>
+    </div>
+    <div class="row">
+      <button type="button" class="btn primary">Hepsini kabul et (EXIF tarih ve yer)</button>
+      <button type="button" class="btn">Tek tek incele</button>
+    </div>
+    <span class="hint">Hepsini kabul et: EXIF'teki tarih, yer ve kamera alınır, fotoğraflar doğrudan Hazır olur. Yüzler ve kişiler sonra düzeltilebilir.</span>
+  </section>
+  <section>
+    <h2>Videolar, diğer dosyalar ve imaj</h2>
+    <p>9 video sunucuda saklanır; video desteği gelince içe aktarılabilecek. 37 diğer dosya yalnızca listelenir.</p>
+    <div class="row"><button type="button" class="btn">Diğer dosyaları indir (zip)</button></div>
+    <p>Disk imajı: <strong>4,1 GB</strong> (sunucuda)</p>
+    <div class="row">
+      <button type="button" class="btn">İmajı indir</button>
+      <button type="button" class="btn danger">Diski sil</button>
+    </div>
+    <span class="hint">Diski silmek imajı ve dosya listesini sunucudan kaldırır; önce onay sorulur. İçe aktarılmış fotoğraflar kalır.</span>
+  </section>
+</div>
+
+<div data-state="5">
+  <section>
+    <h2>Bağlı bilgisayar yok</h2>
+    <p>Disk okuyacak bir sürücü görünmüyor. Optik sürücüsü olan bir bilgisayarı ekleyin ya da sunucuya bir USB DVD sürücü bağlayın.</p>
+    <div class="row"><button type="button" class="btn primary" data-pair>Bilgisayar ekle</button></div>
+  </section>
+</div>
+  <dialog id="pair" aria-labelledby="pair-title">
+    <h2 id="pair-title">Bilgisayar ekle</h2>
+    <p>O bilgisayarda ImmaScan ajanını açın, sunucu adresini ve bu kodu girin.</p>
+    <p class="hint">Sunucu adresi: <strong>http://immascan.local:8480</strong></p>
+    <p class="code">4F7K-92QD</p>
+    <p class="hint">Kod 10 dk geçerlidir ve bir kez kullanılır.</p>
+    <p><a href="#">Ajanı indir</a></p>
+    <form method="dialog" class="row"><button class="btn">Kapat</button></form>
+  </dialog>
+</main>
+
+<script>
+// [class, share of the disc] per state
+const maps = {
+  2: [['good', 40], ['bad', 0.8], ['good', 23], ['bad', 1.4], ['good', 18.4], ['unread', 1.9], ['good', 10], ['unread', 4.5]],
+  3: [['good', 38], ['bad', 0.1], ['good', 40], ['bad', 0.2], ['good', 19], ['bad', 0.1], ['good', 2.6]],
+};
+for (const [n, parts] of Object.entries(maps))
+  for (const [cls, w] of parts) {
+    const i = document.createElement('i');
+    i.className = cls;
+    i.style.width = w + '%';
+    document.querySelector(`[data-state="${n}"] .map-strip`).append(i);
+  }
+function show() {
+  const n = /^#[1-5]$/.test(location.hash) ? location.hash[1] : '1';
+  for (const el of document.querySelectorAll('[data-state]')) el.hidden = el.dataset.state !== n;
+  for (const b of document.querySelectorAll('.mockbar [data-go]')) b.setAttribute('aria-pressed', b.dataset.go === n);
+  document.getElementById('pair').close();
+}
+for (const b of document.querySelectorAll('[data-go]')) b.addEventListener('click', () => { location.hash = b.dataset.go; });
+for (const a of document.querySelectorAll('a[href="#"]')) a.addEventListener('click', (e) => e.preventDefault());
+for (const b of document.querySelectorAll('[data-pair]')) b.addEventListener('click', () => document.getElementById('pair').showModal());
+addEventListener('hashchange', show);
+show();
+</script>
+</body>
+</html>

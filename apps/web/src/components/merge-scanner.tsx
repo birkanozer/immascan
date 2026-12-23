@@ -2,8 +2,8 @@
 import {useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useId, useRef, useState} from 'react';
+import {Err} from '@/components/err';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
 import {useApi} from '@/lib/geo';
 import type {Scanner} from '@/lib/scan';
 
@@ -65,7 +65,7 @@ export function MergeScanner({scanner, others}: {scanner: Scanner; others: Scann
               <input type="radio" name={`${id}-keep`} checked={keep === 'other'} onChange={() => setKeep('other')} /> {t('keepOther', {name: other?.name ?? ''})}
             </label>
           </fieldset>
-          {merge.isError && <p role="alert">{tr(errorKey(errorCode(merge.error)))}</p>}
+          <Err error={merge.error} />
           <div className="row">
             <button type="submit" className="btn primary" disabled={merge.isPending || !other}>
               {t('merge')}

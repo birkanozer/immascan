@@ -3,6 +3,7 @@ import {useQuery} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useEffect, useState} from 'react';
 import {AlbumPicker} from '@/components/album-picker';
+import {Err} from '@/components/err';
 import {ImportPanel} from '@/components/import-panel';
 import {JobLine} from '@/components/job-line';
 import {RecentScans} from '@/components/recent-scans';
@@ -10,7 +11,6 @@ import {ScannerPanel} from '@/components/scanner-panel';
 import {useRouter} from '@/i18n/navigation';
 import {autoSplit, DEFAULT, DEFAULT_ALBUM, useAlbums} from '@/lib/albums';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
 import {useJobList} from '@/lib/jobs';
 import {type Job, jobActive} from '@/lib/scan';
 
@@ -57,7 +57,7 @@ export default function Page() {
       <p>
         <small>{t('scan.colourHelp')}</small>
       </p>
-      {albums.isError && <p role="alert">{t(errorKey(errorCode(albums.error)))}</p>}
+      <Err error={albums.error} />
       <AlbumPicker albums={list.length ? list : [DEFAULT]} value={album.id} onChange={setAlbum} />
       <Resumed onScanned={onScanned} />
       <div className="cols">

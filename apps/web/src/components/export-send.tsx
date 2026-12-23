@@ -1,10 +1,10 @@
 'use client';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
-import {Button} from 'primereact/button';
 import {useState, useSyncExternalStore} from 'react';
+import {Err} from '@/components/err';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
+import {errorKey} from '@/lib/errors';
 import {ExportRow, inFlight, summary} from '@/lib/export';
 import {useTargets} from './export-targets';
 
@@ -149,15 +149,11 @@ export function ExportSend() {
           {t('export.stripFaces')}
         </span>
       </label>
-      {start.isError && <p role="alert">{t(errorKey(errorCode(start.error)))}</p>}
-      <Button
-        type="button"
-        label={t('export.send')}
-        loading={start.isPending}
-        disabled={!target || selected.size === 0}
-        onClick={() => start.mutate()}
-      />
-      {retry.isError && <p role="alert">{t(errorKey(errorCode(retry.error)))}</p>}
+      <Err error={start.error} />
+      <button type="button" className="btn primary" disabled={!target || selected.size === 0 || start.isPending} onClick={() => start.mutate()}>
+        {t('export.send')}
+      </button>
+      <Err error={retry.error} />
       {jobId && (
         <div>
           <h3>{t('export.progress')}</h3>
@@ -181,7 +177,9 @@ export function ExportSend() {
             </>
           )}
           {count.failed > 0 && !active && !inFlight(rows) && (
-            <Button type="button" label={t('export.retry')} loading={retry.isPending} onClick={() => retry.mutate(jobId)} />
+            <button type="button" className="btn" disabled={retry.isPending} onClick={() => retry.mutate(jobId)}>
+              {t('export.retry')}
+            </button>
           )}
         </div>
       )}

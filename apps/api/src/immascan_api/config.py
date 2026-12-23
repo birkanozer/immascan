@@ -16,6 +16,7 @@ class Settings:
     dispatch: str  # api: this process runs every job; worker: only scans, a worker the rest
     model_runner: str  # the compose runner, registered when it answers; empty: none
     model_runner_token: Path  # its token (its volume, read-only); sent to that URL only
+    ripper_bin: Path  # lists the files in a disc image (m35)
     orientation: str | None  # v1 or v2 forces the classifier; None: Settings decides (m31)
 
     @classmethod
@@ -49,5 +50,6 @@ class Settings:
                 env("IMMASCAN_MODEL_RUNNER_TOKEN", "/model-runner/runner-token")
             ),
             geonames_url=env("IMMASCAN_GEONAMES_URL", "https://download.geonames.org/export/dump"),
+            ripper_bin=Path(env("IMMASCAN_RIPPER_BIN", "/app/bin/immascan-ripper")),
             orientation=orientation,
         )

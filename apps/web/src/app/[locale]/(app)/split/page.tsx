@@ -3,9 +3,10 @@ import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {useSearchParams} from 'next/navigation';
 import {useTranslations} from 'next-intl';
 import {Suspense, useEffect, useRef, useState} from 'react';
+import {Err} from '@/components/err';
 import {useRouter} from '@/i18n/navigation';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
+import {errorCode} from '@/lib/errors';
 import {runJob} from '@/lib/jobs';
 import {angleTo, clamp, corners, type Point, type Rect, resizeCorner} from '@/lib/rect';
 
@@ -56,7 +57,7 @@ function Split() {
   }, [data.data]);
 
   if (!scan) return <p>{t('split.noScan')}</p>;
-  if (data.isError) return <p role="alert">{t(errorKey(errorCode(data.error)))}</p>;
+  if (data.isError) return <Err error={data.error} />;
   if (!data.data) return <p aria-busy="true">{t('app.loading')}</p>;
   const {width, height} = data.data;
   const working = busy || data.data.busy;
@@ -151,7 +152,7 @@ function Split() {
         >
           {t('split.add')}
         </button>
-        <button type="button" className="btn" disabled={working || selected === null} onClick={() => remove(selected!)}>
+        <button type="button" className="btn danger" disabled={working || selected === null} onClick={() => remove(selected!)}>
           {t('split.delete')}
         </button>
         <span className="spacer" />
@@ -167,7 +168,7 @@ function Split() {
           {t('split.accept')}
         </button>
       </div>
-      {error && <p role="alert">{t(errorKey(error))}</p>}
+      <Err error={error} />
       <p className="tip">{t('split.tip')}</p>
       <div className="split">
         <div className="split-stage">

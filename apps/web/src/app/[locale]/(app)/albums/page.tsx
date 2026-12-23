@@ -1,26 +1,21 @@
 'use client';
 import {useQuery} from '@tanstack/react-query';
 import {useLocale, useTranslations} from 'next-intl';
-import {ConfirmDialog, confirmDialog} from 'primereact/confirmdialog';
 import {useId, useState} from 'react';
 import {useAlbumName} from '@/components/album-picker';
+import {Err} from '@/components/err';
 import {ColourSelect, DefaultPresetSelect, KeepToneSelect} from '@/components/colour-select';
 import {PlaceField} from '@/components/place-field';
 import {Link} from '@/i18n/navigation';
 import {type Album, type AlbumPresets, useAlbums} from '@/lib/albums';
+import {useConfirm} from '@/components/confirm';
 import {api} from '@/lib/api';
 import {parseDate, previewDate} from '@/lib/dates';
-import {errorCode, errorKey} from '@/lib/errors';
 import {useApi} from '@/lib/geo';
 import type {PhotoPlace} from '@/lib/meta';
 import {colourChoice, colourValue, type Scanner} from '@/lib/scan';
 
 const MODES = ['color', 'gray', 'lineart'];
-
-function Err({error}: {error: unknown}) {
-  const t = useTranslations();
-  return error ? <p role="alert">{t(errorKey(errorCode(error)))}</p> : null;
-}
 
 /** Follow (null), on or off, for a yes/no preset. */
 function TriSelect({label, value, onChange}: {label: string; value: boolean | null; onChange: (v: boolean | null) => void}) {
@@ -40,6 +35,7 @@ function TriSelect({label, value, onChange}: {label: string; value: boolean | nu
 /** One album: name, the Scan page presets, and the bulk date and place for its photos' empty fields. */
 function AlbumCard({album, scanners}: {album: Album; scanners: Scanner[]}) {
   const t = useTranslations();
+  const confirm = useConfirm();
   const locale = useLocale() as 'en' | 'tr';
   const dateHelp = useId();
   const [name, setName] = useState(album.name ?? '');
@@ -68,6 +64,7 @@ function AlbumCard({album, scanners}: {album: Album; scanners: Scanner[]}) {
   return (
     <fieldset className="panel" aria-labelledby={`${id}-legend`}>
       <legend id={`${id}-legend`}>{album.name}</legend>
+      {confirm.dialog}
       <small>{t('albums.count', {count: album.photos})}</small>
       <form
         className="album-form"
@@ -139,7 +136,7 @@ function AlbumCard({album, scanners}: {album: Album; scanners: Scanner[]}) {
             }}
           />
         </label>
-        <p id={dateHelp} role={invalid ? 'alert' : undefined}>
+        <p id={dateHelp} className={invalid ? 'meta-field-error' : undefined} role={invalid ? 'alert' : undefined}>
           {invalid ? t('meta.dateInvalid') : parsed && parsed.kind !== 'none' ? previewDate(parsed, locale) : ''}
         </p>
         <PlaceField
@@ -156,17 +153,10 @@ function AlbumCard({album, scanners}: {album: Album; scanners: Scanner[]}) {
           <Link href={{pathname: '/gallery', query: {album: album.id}}}>{t('albums.inGallery')}</Link>
           <button
             type="button"
-            className="btn"
+            className="btn danger"
             disabled={remove.isPending}
             onClick={() =>
-              confirmDialog({
-                group: 'albums',
-                message: t('albums.confirmDelete', {name: album.name ?? ''}),
-                acceptLabel: t('app.confirm'),
-                rejectLabel: t('app.cancel'),
-                acceptClassName: 'p-button-danger',
-                accept: () => remove.mutate(undefined),
-              })
+              confirm.ask(t('albums.confirmDelete', {name: album.name ?? ''}), () => remove.mutate(undefined))
             }
           >
             {t('albums.delete')}
@@ -189,7 +179,6 @@ export default function Page() {
   const builtin = albums.data?.find((a) => a.builtin);
   return (
     <>
-      <ConfirmDialog group="albums" />
       <h1>{t('albums.title')}</h1>
       <p>{t('albums.intro')}</p>
       <form

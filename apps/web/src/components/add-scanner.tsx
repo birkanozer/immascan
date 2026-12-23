@@ -3,7 +3,8 @@ import {useMutation, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useId, useRef, useState} from 'react';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
+import {errorCode} from '@/lib/errors';
+import {Err} from '@/components/err';
 import type {Discovered, Scanner} from '@/lib/scan';
 import {Help} from '@/components/help';
 
@@ -70,7 +71,7 @@ export function AddScanner({onAdded, found}: {onAdded?: (id: string) => void; fo
           {untrusted ? (
             <p role="alert">{t('add.untrusted')}</p>
           ) : (
-            code && <p role="alert">{t(errorKey(code))}</p>
+            <Err error={add.error} />
           )}
           <div className="row">
             {untrusted ? (

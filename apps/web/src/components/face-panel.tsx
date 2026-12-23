@@ -2,9 +2,9 @@
 import {useQuery} from '@tanstack/react-query';
 import {useLocale, useTranslations} from 'next-intl';
 import {useRef, useState} from 'react';
+import {Err} from '@/components/err';
 import {api} from '@/lib/api';
 import {birthBody, emptyBirth, formatBirth} from '@/lib/birth-date';
-import {errorKey} from '@/lib/errors';
 import {type Face, type Person, percent, type Stage, stages, type Suggestion} from '@/lib/faces';
 import {BirthDateFields} from './birth-date-fields';
 
@@ -27,7 +27,6 @@ type Props = {
 
 export function FacePanel({faces, people, selected, onSelect, label, error, draw, onDraw, onAdd, onRedetect, onDelete, canUndo, onUndo, act}: Props) {
   const t = useTranslations('faces');
-  const te = useTranslations();
   const locale = useLocale();
   const face = faces.find((f) => f.id === selected);
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
@@ -76,7 +75,7 @@ export function FacePanel({faces, people, selected, onSelect, label, error, draw
           {t('undo')}
         </button>
       </div>
-      {error && <p role="alert">{te(errorKey(error))}</p>}
+      <Err error={error} />
       {faces.length === 0 ? (
         <p>{t('none')}</p>
       ) : (
@@ -187,7 +186,7 @@ export function FacePanel({faces, people, selected, onSelect, label, error, draw
           </label>
           <button
             type="button"
-            className="btn"
+            className="btn danger"
             onClick={() => onDelete(face.id)}
           >
             {t('delete')}

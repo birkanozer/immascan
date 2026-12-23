@@ -1,29 +1,25 @@
 'use client';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
-import {ConfirmDialog, confirmDialog} from 'primereact/confirmdialog';
 import {useState} from 'react';
 import {AddScanner} from '@/components/add-scanner';
 import {ColourSelect} from '@/components/colour-select';
+import {Err} from '@/components/err';
 import {MergeScanner} from '@/components/merge-scanner';
 import {SettingsNav} from '@/components/settings-nav';
+import {useConfirm} from '@/components/confirm';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
 import {useApi} from '@/lib/geo';
 import {colourChoice, colourValue, type Detected, type Discovered, type Options, type Presets, type Scanner} from '@/lib/scan';
 import {deviceLabels, mergeCandidates, movedPath, pathLabelKey} from '@/lib/scanner-paths';
 
 const MODES = ['color', 'gray', 'lineart'];
 
-function Err({error}: {error: unknown}) {
-  const t = useTranslations();
-  return error ? <p role="alert">{t(errorKey(errorCode(error)))}</p> : null;
-}
-
 /** One added scanner: its name and the Scan page's defaults. Choices come from the device when
  * it answers; when it is off, any dpi can be typed (a scan checks it against the device). */
 function ScannerCard({scanner, all}: {scanner: Scanner; all: Scanner[]}) {
   const t = useTranslations();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const options = useQuery({
     queryKey: ['options', scanner.id],
@@ -66,6 +62,7 @@ function ScannerCard({scanner, all}: {scanner: Scanner; all: Scanner[]}) {
   return (
     <fieldset className="panel" aria-labelledby={`${id}-legend`}>
       <legend id={`${id}-legend`}>{scanner.name}</legend>
+      {confirm.dialog}
       <small>{scanner.model}</small>
       <ul className="ways" aria-label={t('scanners.ways')}>
         {scanner.paths.map((p) => {
@@ -78,20 +75,13 @@ function ScannerCard({scanner, all}: {scanner: Scanner; all: Scanner[]}) {
               </span>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-sm danger"
                 disabled={removePath.isPending}
                 aria-label={t('scanners.removePath', {path: text, name: scanner.name})}
                 onClick={() =>
                   scanner.paths.length > 1
                     ? dropPath(p.id)
-                    : confirmDialog({
-                        group: 'scanners',
-                        message: t('scanners.confirmRemove', {name: scanner.name}),
-                        acceptLabel: t('app.confirm'),
-                        rejectLabel: t('app.cancel'),
-                        acceptClassName: 'p-button-danger',
-                        accept: () => dropPath(p.id),
-                      })
+                    : confirm.ask(t('scanners.confirmRemove', {name: scanner.name}), () => dropPath(p.id))
                 }
               >
                 {t('scanners.remove')}
@@ -158,17 +148,10 @@ function ScannerCard({scanner, all}: {scanner: Scanner; all: Scanner[]}) {
           </button>
           <button
             type="button"
-            className="btn"
+            className="btn danger"
             disabled={remove.isPending}
             onClick={() =>
-              confirmDialog({
-                group: 'scanners',
-                message: t('scanners.confirmRemove', {name: scanner.name}),
-                acceptLabel: t('app.confirm'),
-                rejectLabel: t('app.cancel'),
-                acceptClassName: 'p-button-danger',
-                accept: () => remove.mutate(undefined),
-              })
+              confirm.ask(t('scanners.confirmRemove', {name: scanner.name}), () => remove.mutate(undefined))
             }
           >
             {t('scanners.removeScanner')}
@@ -288,7 +271,6 @@ export default function Page() {
   return (
     <>
       <SettingsNav />
-      <ConfirmDialog group="scanners" />
       <h1>{t('scanners.title')}</h1>
       <p>{t('scanners.intro')}</p>
       <section aria-labelledby="added-h">

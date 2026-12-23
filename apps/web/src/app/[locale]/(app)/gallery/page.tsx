@@ -6,11 +6,12 @@ import {Dialog} from 'primereact/dialog';
 import {Suspense, useState} from 'react';
 import {AlbumMove} from '@/components/album-move';
 import {useAlbumName} from '@/components/album-picker';
+import {Err} from '@/components/err';
 import {PhotoDelete} from '@/components/photo-delete';
 import {useRouter} from '@/i18n/navigation';
 import {useAlbums} from '@/lib/albums';
 import {api, apiAll} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
+import {errorCode} from '@/lib/errors';
 
 type Finished = {id: string; status: 'ready' | 'exported'; album_id: string; rotation: number; updated_at: string};
 
@@ -68,7 +69,7 @@ function Gallery() {
           ))}
         </select>
       </label>
-      {(error || photos.isError) && <p role="alert">{te(errorKey(error ?? errorCode(photos.error)))}</p>}
+      <Err error={error ?? photos.error} />
       {photos.isPending ? (
         <p aria-busy="true">{te('app.loading')}</p>
       ) : items.length === 0 ? (

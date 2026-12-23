@@ -140,16 +140,7 @@ export function DownloadRow({
       {active ? (
         <>
           <div className="download-progress">
-            <div
-              className="progress-bar"
-              role="progressbar"
-              aria-valuenow={pct}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label={fullName}
-            >
-              <div className="progress-fill" style={{width: `${pct}%`}} />
-            </div>
+            <progress value={pct} max={100} aria-label={fullName} />
             <span className="download-meta">{job.status === 'queued' ? `${t('job.queued')} · ${text}` : text}</span>
           </div>
           <button

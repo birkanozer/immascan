@@ -1,9 +1,8 @@
 'use client';
 import {useTranslations} from 'next-intl';
-import {Button} from 'primereact/button';
-import {InputText} from 'primereact/inputtext';
 import {useId, useState} from 'react';
-import {errorCode, errorKey} from '@/lib/errors';
+import {Err} from '@/components/err';
+import {errorCode} from '@/lib/errors';
 
 type Props = {
   title: string;
@@ -42,7 +41,7 @@ export function PasswordForm({title, intro, hint, submit, autoComplete, onSubmit
       <h1>{title}</h1>
       {intro && <p>{intro}</p>}
       <label htmlFor={id}>{t('setup.password')}</label>
-      <InputText
+      <input
         id={id}
         type="password"
         value={password}
@@ -54,14 +53,10 @@ export function PasswordForm({title, intro, hint, submit, autoComplete, onSubmit
         aria-invalid={error ? true : undefined}
       />
       {hint && <small id={`${id}-hint`}>{hint}</small>}
-      {error && (
-        <div role="alert" className="error">
-          {t(errorKey(error))}
-        </div>
-      )}
-      <Button type="submit" disabled={busy}>
+      <Err error={error} />
+      <button type="submit" className="btn primary" disabled={busy}>
         {submit}
-      </Button>
+      </button>
     </form>
   );
 }

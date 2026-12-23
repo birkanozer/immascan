@@ -1,7 +1,7 @@
 'use client';
 import {useTranslations} from 'next-intl';
 import {useEffect, useId, useState} from 'react';
-import {errorCode, errorKey} from '@/lib/errors';
+import {Err} from '@/components/err';
 import {type Candidate, useApi, useGeoConfig, useGeocode} from '@/lib/geo';
 import type {PhotoPlace} from '@/lib/meta';
 import {api} from '@/lib/api';
@@ -10,7 +10,6 @@ import {MapPicker} from './map-picker';
 /** Type a name, pick a candidate (favourites first), star it to keep it as a favourite. */
 export function PlaceField({value, onChange}: {value: PhotoPlace | null; onChange: (p: PhotoPlace | null) => void}) {
   const t = useTranslations('meta');
-  const te = useTranslations();
   const id = useId();
   const [typed, setTyped] = useState('');
   const [q, setQ] = useState('');
@@ -69,7 +68,7 @@ export function PlaceField({value, onChange}: {value: PhotoPlace | null; onChang
           <button type="button" className="btn" aria-label={t('clearPlace')} onClick={() => onChange(null)}>
             ×
           </button>
-          {star.isError && <p role="alert">{te(errorKey(errorCode(star.error)))}</p>}
+          <Err error={star.error} />
         </div>
       ) : (
         <>

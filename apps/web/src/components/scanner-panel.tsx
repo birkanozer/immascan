@@ -3,11 +3,11 @@ import {useMutation, useQuery} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useState} from 'react';
 import {ColourSelect} from '@/components/colour-select';
+import {Err} from '@/components/err';
 import {JobLine} from '@/components/job-line';
 import {Link} from '@/i18n/navigation';
 import type {Album} from '@/lib/albums';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
 import {pathLabelKey, scanNote} from '@/lib/scanner-paths';
 import {
   type ColourChoice,
@@ -141,7 +141,7 @@ export function ScannerPanel({album, onScanned}: {album: Album; onScanned?: (job
       )}
       {opts && lossyOnly(opts.formats) && <p>{t('scan.lossy')}</p>}
       {opts && lowDpi(opts.resolutions) && <p>{t('scan.lowDpi')}</p>}
-      {error && <p role="alert">{t(errorKey(errorCode(error)))}</p>}
+      <Err error={error} />
       <ul className="jobs">
         {jobs.map((j) => (
           <JobLine key={j} id={j} label={t('scan.job')} onDone={onScanned} note={note} />

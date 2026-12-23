@@ -1,10 +1,9 @@
 'use client';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useFormatter, useTranslations} from 'next-intl';
-import {Button} from 'primereact/button';
 import {useId} from 'react';
+import {Err} from '@/components/err';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
 import {CHOICES, type Choice, decidedBy, formatMs, type OrientationState} from '@/lib/orientation';
 import {type Job} from '@/lib/scan';
 import {Help} from '@/components/help';
@@ -16,7 +15,6 @@ const KEY = ['orientation'];
  * re-run of that benchmark (a job). */
 export function OrientationSettings() {
   const t = useTranslations('orientation');
-  const te = useTranslations();
   const format = useFormatter();
   const qc = useQueryClient();
   const id = useId();
@@ -74,9 +72,11 @@ export function OrientationSettings() {
           <JobLine key={s.job_id} id={s.job_id} label={t('job')} />
         </ul>
       ) : (
-        <Button type="button" label={t(b ? 'again' : 'first')} loading={run.isPending} onClick={() => run.mutate()} />
+        <button type="button" className="btn primary" disabled={run.isPending} onClick={() => run.mutate()}>
+          {t(b ? 'again' : 'first')}
+        </button>
       )}
-      {error && <p role="alert">{te(errorKey(errorCode(error)))}</p>}
+      <Err error={error} />
     </section>
   );
 }

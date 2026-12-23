@@ -459,3 +459,74 @@ class OcrLog(Base):
     final_from: Mapped[str | None] = mapped_column(String, default=None)
     final_to: Mapped[str | None] = mapped_column(String, default=None)
     settled_at: Mapped[str | None] = mapped_column(String, default=None)
+
+
+class Agent(Base):
+    """A paired disc reader (m35): a computer, or the server's own sidecar (`builtin`). When it
+    polled last and what its drives hold is only in memory (`agents.Live`)."""
+
+    __tablename__ = "agents"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String)
+    host: Mapped[str] = mapped_column(String)
+    key_hash: Mapped[str] = mapped_column(String, unique=True)  # sha256; the key itself is not kept
+    builtin: Mapped[bool] = mapped_column(Boolean, default=False)
+    version: Mapped[str] = mapped_column(String)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class Disc(Base):
+    """A CD or DVD seen in a drive (m35). Its image and sector map are files in data/discs/<id>/
+    and what was read is only known from the map. `want` is what the user asked for; the agent
+    `want_agent` follows it."""
+
+    __tablename__ = "discs"
+    __table_args__ = (
+        CheckConstraint("media IN ('cd', 'dvd')", name="discs_media"),
+        CheckConstraint("want IN ('read', 'retry')", name="discs_want"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    # sha256 of the TOC and volume hash; other discs with an equal one get ":2", ":3"
+    identity: Mapped[str] = mapped_column(String, unique=True)
+    label: Mapped[str | None] = mapped_column(String, default=None)
+    media: Mapped[str] = mapped_column(String)
+    info: Mapped[dict[str, Any]] = mapped_column(JSON)  # DiscInfo
+    sector_bytes: Mapped[int] = mapped_column(Integer)
+    sectors: Mapped[int] = mapped_column(Integer)
+    want: Mapped[str | None] = mapped_column(String, default=None)
+    # these two stay after a read: the drive it was last in
+    want_agent: Mapped[str | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="SET NULL"), default=None
+    )
+    want_drive: Mapped[str | None] = mapped_column(String, default=None)
+    run: Mapped[str | None] = mapped_column(String, default=None)  # new for every read or retry
+    last_error: Mapped[str | None] = mapped_column(String, default=None)
+    last_read_at: Mapped[str | None] = mapped_column(String, default=None)  # when a read ended
+    indexed_at: Mapped[str | None] = mapped_column(String, default=None)
+    counts: Mapped[dict[str, int] | None] = mapped_column(JSON, default=None)  # of the index
+    # codes of the indexer: why the file list may be incomplete
+    warnings: Mapped[list[str] | None] = mapped_column(JSON, default=None)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class DiscFile(Base):
+    """One file of a disc's index: where its bytes lie in the image. Nothing is copied out."""
+
+    __tablename__ = "disc_files"
+    __table_args__ = (
+        CheckConstraint("kind IN ('photo', 'video', 'other')", name="disc_files_kind"),
+        Index("disc_files_disc_id_id", "disc_id", "id"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    disc_id: Mapped[str] = mapped_column(ForeignKey("discs.id", ondelete="CASCADE"))
+    path: Mapped[str] = mapped_column(String)  # as on the disc: never a path on this machine
+    size: Mapped[int] = mapped_column(Integer)
+    mtime: Mapped[str | None] = mapped_column(String, default=None)
+    kind: Mapped[str] = mapped_column(String)
+    # [image offset, length]; offset null: a hole, zeros that are not in the image
+    extents: Mapped[list[list[int | None]]] = mapped_column(JSON)
+    bad: Mapped[list[list[int]]] = mapped_column(JSON)  # [file offset, length]
+    damaged_bytes: Mapped[int] = mapped_column(Integer, default=0)

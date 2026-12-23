@@ -1,12 +1,12 @@
 'use client';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useLocale, useTranslations} from 'next-intl';
-import {ConfirmDialog, confirmDialog} from 'primereact/confirmdialog';
 import {useState} from 'react';
 import {Link, useRouter} from '@/i18n/navigation';
+import {useConfirm} from '@/components/confirm';
+import {Err} from '@/components/err';
 import {api} from '@/lib/api';
 import {birthBody, type BirthForm, birthForm, formatBirth} from '@/lib/birth-date';
-import {errorCode, errorKey} from '@/lib/errors';
 import {type Person, type Stage, stages} from '@/lib/faces';
 import {BirthDateFields} from './birth-date-fields';
 
@@ -16,6 +16,7 @@ export function PersonView({id}: {id: string}) {
   const t = useTranslations('people');
   const tf = useTranslations('faces');
   const te = useTranslations();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const router = useRouter();
   const locale = useLocale();
@@ -38,13 +39,13 @@ export function PersonView({id}: {id: string}) {
   const [draft, setDraft] = useState<({name: string; note: string} & BirthForm) | null>(null);
   const p = person.data;
   const error = person.error ?? samples.error ?? save.error ?? sample.error ?? remove.error;
-  if (error && !p) return <p role="alert">{te(errorKey(errorCode(error)))}</p>;
+  if (error && !p) return <Err error={error} />;
   if (!p) return <p aria-busy="true">{te('app.loading')}</p>;
   const form = draft ?? {name: p.name, ...birthForm(p), note: p.note ?? ''};
 
   return (
     <section>
-      <ConfirmDialog group="people" />
+      {confirm.dialog}
       <p>
         <Link href="/people">← {t('back')}</Link>
       </p>
@@ -71,22 +72,15 @@ export function PersonView({id}: {id: string}) {
         </button>
         <button
           type="button"
-          className="btn"
+          className="btn danger"
           onClick={() =>
-            confirmDialog({
-              group: 'people',
-              message: t('confirmDelete', {name: p.name}),
-              acceptLabel: te('app.confirm'),
-              rejectLabel: te('app.cancel'),
-              acceptClassName: 'p-button-danger',
-              accept: () => remove.mutate(),
-            })
+            confirm.ask(t('confirmDelete', {name: p.name}), () => remove.mutate())
           }
         >
           {t('delete')}
         </button>
       </form>
-      {error && <p role="alert">{te(errorKey(errorCode(error)))}</p>}
+      <Err error={error} />
       <h2>{t('samples')}</h2>
       {samples.data?.length === 0 && <p>{t('noSamples')}</p>}
       {stages.map((stage) => {
@@ -128,7 +122,7 @@ export function PersonView({id}: {id: string}) {
                           </option>
                         ))}
                     </select>
-                    <button type="button" className="btn" onClick={() => sample.mutate({id: s.id})}>
+                    <button type="button" className="btn danger" onClick={() => sample.mutate({id: s.id})}>
                       {t('deleteSample')}
                     </button>
                   </li>

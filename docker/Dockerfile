@@ -70,6 +70,17 @@ for url, name, sha in files:
     open("/weights/" + name, "wb").write(data)
 EOF
 
+# the disc reader's binary (m35): the app runs its `index` on disc images; see docker/build-ripper.sh
+FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS ripper
+ARG TARGETARCH
+ENV CARGO_TARGET_DIR=/target
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY apps/ripper apps/ripper
+COPY docker/build-ripper.sh /
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/target,sharing=locked \
+    /build-ripper.sh "$TARGETARCH"
+
 FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58
 # psmisc (killall) is for Epson Scan 2 (m12); libusb and libjbig come with sane-utils. Its files
 # are never in the image: the links below point where the driver expects its files to /drivers,
@@ -90,6 +101,7 @@ RUN apt-get update \
 COPY --from=venv /app/.venv /app/.venv
 COPY --from=web /web/out /app/web
 COPY --from=weights /weights /app/weights
+COPY --from=ripper /out /app/bin
 COPY apps/api/src/immascan_api/weights/SOURCES.md /app/weights/SOURCES.md
 # the host updater (deploy/immascan-update.sh) extracts this, so the compose file always matches the image
 COPY deploy/compose.yaml /app/deploy/compose.yaml

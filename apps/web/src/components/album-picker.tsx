@@ -1,10 +1,10 @@
 'use client';
 import {useTranslations} from 'next-intl';
 import {useState} from 'react';
+import {Err} from '@/components/err';
 import {Link} from '@/i18n/navigation';
 import {type Album, DEFAULT_ALBUM} from '@/lib/albums';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
 import {useApi} from '@/lib/geo';
 
 /** The album name as shown: the built-in one is named in the UI language. */
@@ -16,7 +16,6 @@ export function useAlbumName() {
 /** Pick the album the next scans and imports go to, or make a new one (it is picked). */
 export function AlbumPicker({albums, value, onChange}: {albums: Album[]; value: string; onChange: (id: string) => void}) {
   const t = useTranslations('albums');
-  const te = useTranslations();
   const name = useAlbumName();
   const [draft, setDraft] = useState('');
   const create = useApi((n: string) => api<Album>('/albums', 'POST', {name: n}), 'albums');
@@ -59,7 +58,7 @@ export function AlbumPicker({albums, value, onChange}: {albums: Album[]; value: 
       <p>
         <small>{t(value === DEFAULT_ALBUM ? 'defaultHelp' : 'presetsHelp')}</small>
       </p>
-      {create.isError && <p role="alert">{te(errorKey(errorCode(create.error)))}</p>}
+      <Err error={create.error} />
     </section>
   );
 }

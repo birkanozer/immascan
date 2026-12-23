@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [v1.27.0] - 2026-12-23
+
+### Added
+
+- **Disc page:** read old backup CDs and DVDs, damaged ones included, into an image on the server, then list and download their files (single files, a ZIP, or the image). Unreadable areas are skipped first and retried in smaller steps, a stopped or interrupted read continues where it was, and bad parts can be retried later in another drive. Files show as whole or partly recovered; a notice says when files may be missing from the list. Reads ISO9660 (Joliet, Rock Ridge, several sessions) and UDF 1.02 to 2.50.
+- **`immascan-ripper`:** the small program that reads the drive (Rust, no open port). As the new image `immascan-ripper` for a drive on the server (compose profile `ripper`, off by default), or as a `.deb` or `.tar.gz` for another Linux computer (amd64, arm64), paired with a one-time code under Settings > Disc readers. Set-up: `deploy/README.md`.
+
+### Changed
+
+- Buttons, confirmations, progress bars and error messages look and behave the same on every page.
+
+### Known limits
+
+- Tested on emulated drives only, not yet on a real one.
+- A healthy CD can show 4 KB of damage at its very end: the two empty sectors some writers leave there. No file is affected.
+- Photos and videos from discs cannot be imported yet, Video CD tracks are not read, and the program runs on Linux only.
+
 ## [v1.26.1] - 2026-12-22
 
 ### Fixed

@@ -77,6 +77,34 @@ services:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
 
+  # Optional (`ripper` profile): reads CDs and DVDs in the server's own drive when you press Read on
+  # the Disc page. Turn it on with COMPOSE_PROFILES=ripper in .env. It finds every CD/DVD drive, also
+  # one that is plugged in later. The container user needs the group that owns the drive: 24 (cdrom)
+  # on Debian and Ubuntu, else set IMMASCAN_CDROM_GID (`stat -c %g /dev/sr0`). It sees the names of
+  # the machine's devices, but the device rule lets it open optical drives only (11: sr). No
+  # `devices:`, or nothing would start while the drive is unplugged. No ports; it reads only its key
+  # and must run as the same user as the app, which writes that key.
+  ripper:
+    image: ghcr.io/birkanozer/immascan-ripper:${IMMASCAN_TAG:-latest}
+    profiles: [ripper]
+    restart: unless-stopped
+    init: true  # passes the stop signal on
+    device_cgroup_rules: ["b 11:* rw"]
+    group_add: ["${IMMASCAN_CDROM_GID:-24}"]
+    volumes: ["./data/ripper:/key:ro", "machine-dev:/drives:ro"]
+    environment:
+      IMMASCAN_DRIVES: /drives
+      IMMASCAN_URL: http://immascan:8470
+      IMMASCAN_RIPPER_KEY_FILE: /key/key
+    depends_on:
+      immascan: {condition: service_healthy}  # the app creates the key
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
   # Face recognition runner (InsightFace), on by default and idle (no weights) until you accept
   # InsightFace's non-commercial licence in Settings > Models; it then downloads the weights into
   # the `insightface` volume (never shipped in an image). No host port: only the app and the
@@ -103,3 +131,5 @@ services:
 volumes:
   drivers:  # the prepared scanner driver; holds Epson files: never copy or share it
   insightface:  # InsightFace weights (non-commercial licence), the acceptance record and the runner key
+  machine-dev:  # the machine's /dev without what is mounted below it, for `ripper`
+    driver_opts: {type: none, o: bind, device: /dev}

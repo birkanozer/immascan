@@ -2,9 +2,9 @@
 import {useQueryClient} from '@tanstack/react-query';
 import {useLocale, useTranslations} from 'next-intl';
 import {type ReactNode, type Ref, useEffect, useId, useImperativeHandle, useMemo, useRef, useState} from 'react';
+import {Err} from '@/components/err';
 import {Link} from '@/i18n/navigation';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
 import {
   type Candidate,
   fetchNearestPlace,
@@ -67,7 +67,6 @@ export function PlacePicker({
   error?: string | null;
 }) {
   const t = useTranslations('meta');
-  const te = useTranslations();
   const locale = useLocale();
   const qc = useQueryClient();
 
@@ -452,8 +451,8 @@ export function PlacePicker({
           </span>
         </div>
       )}
-      {star.isError && <p role="alert" className="meta-field-error">{te(errorKey(errorCode(star.error)))}</p>}
-      {error && <p role="alert" className="meta-field-error">{te(errorKey(error))}</p>}
+      <Err error={star.error} />
+      <Err error={error} />
 
       <div className="place-search-row">
         <input
@@ -566,9 +565,7 @@ export function PlacePicker({
         </p>
       )}
       {found.data?.failed.includes('nominatim') && (
-        <p role="alert" className="meta-field-error">
-          {t('nominatimFailed')}
-        </p>
+        <p role="alert">{t('nominatimFailed')}</p>
       )}
 
       {showMapNotice && (
@@ -631,11 +628,8 @@ export function PlacePicker({
           </button>
         </div>
       )}
-      {(packStatus === 'failed' || startPack.isError) && (
-        <p role="alert" className="meta-field-error">
-          {startPack.isError ? te(errorKey(errorCode(startPack.error))) : t('packFailed')}
-        </p>
-      )}
+      {packStatus === 'failed' && !startPack.isError && <p role="alert">{t('packFailed')}</p>}
+      <Err error={startPack.error} />
 
       <div
         className="place-coords"

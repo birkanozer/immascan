@@ -2,8 +2,9 @@
 import {useInfiniteQuery, useMutation, useQueryClient} from '@tanstack/react-query';
 import {useFormatter, useTranslations} from 'next-intl';
 import {useId, useState} from 'react';
+import {Err} from '@/components/err';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
+import {errorKey} from '@/lib/errors';
 import {type JobRow, jobsPath} from '@/lib/jobs';
 import {jobActive, type JobStatus, type WorkerState} from '@/lib/scan';
 
@@ -58,7 +59,7 @@ export default function Jobs() {
           </select>
         </div>
       </div>
-      {error && <p role="alert">{t(errorKey(errorCode(error)))}</p>}
+      <Err error={error} />
       {jobs.isSuccess && !items.length && <p>{t('jobs.empty')}</p>}
       {items.length > 0 && (
         <div className="scroll" role="region" tabIndex={0} aria-label={t('nav.jobs')}>

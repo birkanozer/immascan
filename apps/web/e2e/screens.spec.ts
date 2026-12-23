@@ -170,7 +170,7 @@ test('every screen passes axe, light and dark', async ({page}) => {
   await expect(page.getByRole('textbox', {name: 'Name', exact: true})).toHaveValue('Germany');
   await expect(page.getByLabel('Choose a country')).toHaveValue('DE'); // the pick stays shown
 
-  const screens = [split, '/en/scan/', '/en/review/', '/en/people/', '/en/export/', '/en/jobs/', '/en/settings/', '/en/settings/scanners/', '/en/settings/places/', '/en/settings/drivers/', '/en/albums/', '/en/gallery/'];
+  const screens = [split, '/en/scan/', '/en/discs/', '/en/review/', '/en/people/', '/en/export/', '/en/jobs/', '/en/settings/', '/en/settings/scanners/', '/en/settings/places/', '/en/settings/drivers/', '/en/settings/disc-readers/', '/en/albums/', '/en/gallery/'];
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({colorScheme: scheme});
     for (const url of screens) {
@@ -506,13 +506,13 @@ test('settings/platform redirects to settings/drivers in EN and TR and passes ax
       lang: 'en',
       title: 'Drivers & platform',
       nav: 'Settings',
-      tabs: ['General', 'Scanners', 'Drivers & platform', 'Places & maps'],
+      tabs: ['General', 'Scanners', 'Drivers & platform', 'Disc readers', 'Places & maps'],
     },
     {
       lang: 'tr',
       title: 'Sürücüler ve platform',
       nav: 'Ayarlar',
-      tabs: ['Genel', 'Tarayıcılar', 'Sürücüler ve platform', 'Yerler ve haritalar'],
+      tabs: ['Genel', 'Tarayıcılar', 'Sürücüler ve platform', 'Disk okuyucular', 'Yerler ve haritalar'],
     },
   ] as const;
 
@@ -625,6 +625,7 @@ test('settings/maps redirects to settings/places#maps in EN and TR and passes ax
 // tooltip only (m27): no hint lines, each tooltip describes its field, opens on focus, hover and tap,
 // Escape closes it, and axe runs with one open.
 test('all four settings pages pass axe, fit 390px without overflow, and wire help tooltips', async ({page}) => {
+  test.setTimeout(600_000); // 32 page visits with axe: over 5 minutes on a busy host
   await login(page);
 
   const locales = [
@@ -747,14 +748,13 @@ test('theme switch forces dark or light over the OS scheme and survives a reload
   await page.getByRole('button', {name: 'Delete all face data'}).click(); // a PrimeReact dialog in the forced theme
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('button', {name: 'Cancel'})).toHaveCSS('color', 'rgb(236, 230, 255)'); // brand text on lara-dark
+  await expect(dialog.getByRole('button', {name: 'Cancel'})).toHaveCSS('color', 'rgb(236, 230, 255)'); // brand text, not lara-dark's
   await dialog.getByRole('button', {name: 'Cancel'}).click();
   await expect(dialog).toBeHidden();
   await page.emulateMedia({colorScheme: 'dark'});
   await theme.selectOption('light');
   await expect.poll(look).toEqual(LIGHT);
-  // PrimeReact buttons fade their colours (0.2 s): axe once the danger button is light-themed
-  await expect(page.getByRole('button', {name: 'Delete all face data'})).toHaveCSS('background-color', 'rgb(185, 28, 28)');
+  await expect(page.getByRole('button', {name: 'Delete all face data'})).toHaveCSS('color', 'rgb(185, 28, 28)');
   await expectAccessible(page);
   await theme.selectOption('system');
   await expect.poll(look).toEqual(DARK);

@@ -1,0 +1,50 @@
+#!/bin/busybox sh
+# PID 1 of the bench. run.sh: reads the drives as an ordinary user and hands the results back on /dev/vda.
+# agent.py gives address= and code= on the kernel command line, which arrive here as variables: runs the agent on one drive.
+/bin/busybox --install -s /bin
+export PATH=/bin
+mkdir -p /proc /sys /dev /tmp /etc
+mount -t proc none /proc
+mount -t sysfs none /sys
+mount -t devtmpfs none /dev
+mount -t tmpfs none /tmp
+while read -r m; do insmod "$m"; done </lib/order
+echo 'root:x:0:0::/:/bin/sh
+immascan:x:10001:10001::/tmp:/bin/sh' >/etc/passwd
+echo 'root:x:0:
+cdrom:x:24:immascan
+immascan:x:10001:' >/etc/group
+n=0
+last=${code:+0}
+while [ ! -b /dev/sr${last:-2} ] && [ $n -lt 20 ]; do sleep 1; n=$((n + 1)); done
+
+# as udev does on Debian
+chown root:cdrom /dev/sr*
+chmod 0660 /dev/sr*
+as_user() { su -s /bin/sh immascan -c "$1"; }
+
+exec >/dev/ttyS0 2>&1
+as_user 'id; grep Cap /proc/self/status'
+if [ -n "$code" ]; then
+    # as udev sets it on every desktop: the kernel then takes the drive's notices of a disc change itself
+    echo 2000 >/sys/module/block/parameters/events_dfl_poll_msecs
+    ifconfig eth0 10.0.2.15 up # leak-scan: allow (QEMU's own network)
+    as_user "HOME=/tmp; export HOME; immascan-ripper pair $address $code && immascan-ripper run"
+    poweroff -f
+fi
+echo "== damaged"
+as_user 'read_disc /dev/sr0 /tmp/out/damaged'
+echo "== eject"
+as_user 'read_disc /dev/sr1 /tmp/out/eject'
+echo "== empty"
+as_user 'read_disc /dev/sr1 /tmp/out/empty'
+echo "== unplug"
+as_user 'read_disc /dev/sr2 /tmp/out/unplug'
+echo "== readonly"
+chmod 0440 /dev/sr0
+as_user 'cp -r /tmp/out/damaged /tmp/out/readonly; read_disc /dev/sr0 /tmp/out/readonly retry'
+truncate -s 64M /tmp/out/eject/image.bin /tmp/out/unplug/image.bin # the start is enough, and tar writes the zeros out
+tar cf /dev/vda -C /tmp out
+sync
+echo "== done"
+poweroff -f

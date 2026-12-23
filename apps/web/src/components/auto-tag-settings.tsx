@@ -2,8 +2,8 @@
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useId, useState} from 'react';
+import {Err} from '@/components/err';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
 import {percent} from '@/lib/faces';
 import {Help} from '@/components/help';
 
@@ -13,7 +13,6 @@ type AutoTag = {enabled: boolean; bar: number; default_bar: number; min_bar: num
  * like the suggestions); the default is the "likely" bar. */
 export function AutoTagSettings() {
   const t = useTranslations('autoTag');
-  const te = useTranslations();
   const qc = useQueryClient();
   const id = useId();
   const barId = `${id}-bar`;
@@ -27,7 +26,7 @@ export function AutoTagSettings() {
       setDraft(null);
     },
   });
-  if (!saved.data) return saved.error ? <p role="alert">{te(errorKey(errorCode(saved.error)))}</p> : null;
+  if (!saved.data) return <Err error={saved.error} />;
   const s = saved.data;
   const min = Math.ceil(s.min_bar * 100);
   return (
@@ -66,7 +65,7 @@ export function AutoTagSettings() {
         </button>
       </form>
       {save.isSuccess && <p role="status">{t('saved')}</p>}
-      {save.error && <p role="alert">{te(errorKey(errorCode(save.error)))}</p>}
+      <Err error={save.error} />
     </section>
   );
 }

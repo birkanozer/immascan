@@ -2,10 +2,10 @@
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useLocale, useTranslations} from 'next-intl';
 import {useState} from 'react';
+import {Err} from '@/components/err';
 import {Link} from '@/i18n/navigation';
 import {api} from '@/lib/api';
 import {birthBody, emptyBirth, formatBirth} from '@/lib/birth-date';
-import {errorCode, errorKey} from '@/lib/errors';
 import {type Person, stages} from '@/lib/faces';
 import {BirthDateFields} from './birth-date-fields';
 
@@ -14,7 +14,6 @@ export function PeopleList() {
   const tf = useTranslations('faces');
   const tb = useTranslations('birthDate');
   const locale = useLocale();
-  const te = useTranslations();
   const qc = useQueryClient();
   const people = useQuery({queryKey: ['people'], queryFn: () => api<Person[]>('/people')});
   const [name, setName] = useState('');
@@ -47,7 +46,7 @@ export function PeopleList() {
           {t('add')}
         </button>
       </form>
-      {error && <p role="alert">{te(errorKey(errorCode(error)))}</p>}
+      <Err error={error} />
       {people.data && people.data.length === 0 && <p>{t('empty')}</p>}
       {people.data && people.data.length > 0 && (
         <div className="scroll" role="region" tabIndex={0} aria-label={t('title')}>

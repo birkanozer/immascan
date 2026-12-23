@@ -2,10 +2,11 @@
 import {useQuery} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useId, useState} from 'react';
+import {Err} from '@/components/err';
 import {Help} from '@/components/help';
 import {SettingsNav} from '@/components/settings-nav';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
+import {errorKey} from '@/lib/errors';
 import {useApi} from '@/lib/geo';
 import {
   commonFile,
@@ -17,11 +18,6 @@ import {
   type DriverUpload,
   type Platform,
 } from '@/lib/scan';
-
-function Err({error}: {error: unknown}) {
-  const t = useTranslations();
-  return error ? <p role="alert">{t(errorKey(errorCode(error)))}</p> : null;
-}
 
 /** R1: a release that lacks a connected scanner is kept (it may suit others), with this note. */
 function Lacks({version, d}: {version: string | null; d: Drivers}) {
@@ -87,7 +83,7 @@ export default function Page() {
 
       <section aria-labelledby="inst-h">
         <h2 id="inst-h">{tr('platform.thisInstall')}</h2>
-        {platform.isError && <p role="alert">{tr(errorKey(errorCode(platform.error)))}</p>}
+        <Err error={platform.error} />
         {platform.isPending && <p aria-busy="true">{tr('app.loading')}</p>}
         {p && (
           <dl>

@@ -26,6 +26,11 @@ export default defineConfig({
   expect: {timeout: 10_000},
   workers: 1,
   reporter: 'list',
+  // flow.spec.ts sets up the password the others log in with (shots.spec.ts makes its own start)
+  projects: [
+    {name: 'flow', testMatch: 'flow.spec.ts'},
+    {name: 'screens', testIgnore: 'flow.spec.ts', dependencies: process.env.E2E_SHOTS ? [] : ['flow']},
+  ],
   use: {actionTimeout: 15_000, baseURL: `http://127.0.0.1:${port}`, channel: 'chrome', locale: 'en-US'},
   webServer: {
     command: `uv run python e2e/make_page.py ${work}/in ${process.env.E2E_FACES ?? ''} && uv run uvicorn immascan_api.main:app --port ${port}`,
@@ -37,6 +42,7 @@ export default defineConfig({
       IMMASCAN_WEB_DIR: join(process.cwd(), 'out'),
       IMMASCAN_EXPORT_ROOT: `${work}/export`,
       IMMASCAN_WEIGHTS_DIR: weights,
+      IMMASCAN_RIPPER_BIN: join(process.cwd(), 'e2e', 'fake_indexer.py'),
     },
   },
 });

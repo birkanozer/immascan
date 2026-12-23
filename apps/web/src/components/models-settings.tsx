@@ -1,10 +1,11 @@
 'use client';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
-import {ConfirmDialog, confirmDialog} from 'primereact/confirmdialog';
 import {useId, useState} from 'react';
+import {useConfirm} from '@/components/confirm';
+import {Err} from '@/components/err';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
+import {errorKey} from '@/lib/errors';
 import {canDownloadAgain, showLicence} from '@/lib/models';
 import {Help} from '@/components/help';
 
@@ -37,6 +38,7 @@ const busy = (m: Model) => m.state === 'starting' || m.state === 'downloading';
 export function ModelsSettings() {
   const t = useTranslations('models');
   const te = useTranslations();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const id = useId();
   const urlId = `${id}-url`;
@@ -78,7 +80,7 @@ export function ModelsSettings() {
 
   return (
     <section>
-      <ConfirmDialog group="models" />
+      {confirm.dialog}
       <h2>{t('title')}</h2>
       {data.data && (
         <div className="scroll" role="region" tabIndex={0} aria-label={t('title')}>
@@ -144,25 +146,18 @@ export function ModelsSettings() {
                     {m.compose && m.healthy && (m.ready || m.state === 'error') && (
                       <button
                         type="button"
-                        className="btn"
+                        className="btn danger"
                         disabled={m.active || drop.isPending}
                         title={m.active ? t('removeWeightsActive') : undefined}
                         onClick={() =>
-                          confirmDialog({
-                            group: 'models',
-                            message: t('removeWeightsConfirm', {model: m.id}),
-                            acceptLabel: te('app.confirm'),
-                            rejectLabel: te('app.cancel'),
-                            acceptClassName: 'p-button-danger',
-                            accept: () => drop.mutate(m),
-                          })
+                          confirm.ask(t('removeWeightsConfirm', {model: m.id}), () => drop.mutate(m))
                         }
                       >
                         {t('removeWeights')}
                       </button>
                     )}
                     {m.location === 'runner' && !m.compose && (
-                      <button type="button" className="btn" disabled={m.active} onClick={() => remove.mutate(m.id)}>
+                      <button type="button" className="btn danger" disabled={m.active} onClick={() => remove.mutate(m.id)}>
                         {t('remove')}
                       </button>
                     )}
@@ -244,7 +239,7 @@ export function ModelsSettings() {
           {t('addRunner')}
         </button>
       </form>
-      {error && <p role="alert">{te(errorKey(errorCode(error)))}</p>}
+      <Err error={error} />
     </section>
   );
 }

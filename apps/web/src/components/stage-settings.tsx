@@ -2,8 +2,8 @@
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useId, useState} from 'react';
+import {Err} from '@/components/err';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
 import {Help} from '@/components/help';
 
 type Thresholds = {youth_from: number; adult_from: number};
@@ -11,7 +11,6 @@ type Thresholds = {youth_from: number; adult_from: number};
 /** Settings > General: the ages that split childhood, youth and adulthood (FR-32). */
 export function StageSettings() {
   const t = useTranslations('stageSettings');
-  const te = useTranslations();
   const qc = useQueryClient();
   const helpId = useId();
   const saved = useQuery({queryKey: ['stage-thresholds'], queryFn: () => api<Thresholds>('/settings/stage_thresholds')});
@@ -68,7 +67,7 @@ export function StageSettings() {
         </button>
       </form>
       {save.isSuccess && <p role="status">{t('saved')}</p>}
-      {error && <p role="alert">{te(errorKey(errorCode(error)))}</p>}
+      <Err error={error} />
     </section>
   );
 }

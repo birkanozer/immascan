@@ -3,9 +3,10 @@ import {useMutation} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useState} from 'react';
 import {ColourSelect} from '@/components/colour-select';
+import {Err} from '@/components/err';
 import {JobLine} from '@/components/job-line';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
+import {errorKey} from '@/lib/errors';
 import type {Album} from '@/lib/albums';
 import {type ColourChoice, colourChoice, colourValue, type ImportResult, importable} from '@/lib/scan';
 
@@ -73,7 +74,7 @@ export function ImportPanel({album}: {album: Album}) {
         {upload.isPending && <p aria-busy="true">{t('import.uploading')}</p>}
       </div>
       {skipped.length > 0 && <p role="alert">{t('import.skipped', {names: skipped.join(', ')})}</p>}
-      {upload.isError && <p role="alert">{t(errorKey(errorCode(upload.error)))}</p>}
+      <Err error={upload.error} />
       {refused.map((r, i) => (
         <p key={i} role="alert">
           {r.name}: {t(errorKey(r.error))}

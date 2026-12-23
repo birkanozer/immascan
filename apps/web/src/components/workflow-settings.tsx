@@ -2,15 +2,14 @@
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useId} from 'react';
+import {Err} from '@/components/err';
 import {api} from '@/lib/api';
-import {errorCode, errorKey} from '@/lib/errors';
 import {Help} from '@/components/help';
 
 /** Settings: open Split when a scan is done (default on); how long a finished photo keeps its
  * earlier render versions (default 5 days). */
 export function WorkflowSettings() {
   const t = useTranslations('workflow');
-  const te = useTranslations();
   const qc = useQueryClient();
   const id = useId();
   const splitHelp = `${id}-split-help`;
@@ -64,7 +63,7 @@ export function WorkflowSettings() {
           />
         </div>
       )}
-      {error && <p role="alert">{te(errorKey(errorCode(error)))}</p>}
+      <Err error={error} />
     </section>
   );
 }

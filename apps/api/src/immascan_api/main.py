@@ -14,9 +14,12 @@ from starlette.exceptions import HTTPException
 from starlette.staticfiles import StaticFiles
 
 from immascan_api import (
+    agents,
     albums,
     auth,
     cleanup,
+    disc_files,
+    discs,
     drivers,
     exports,
     faces,
@@ -87,6 +90,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.engine = engine = make_engine(settings.data / "immascan.db")
     migrate(engine)
     exports.provision(engine, app.state.secret_key)  # IMMASCAN_TARGET_<ID> declarations
+    agents.provision(engine, settings.data)  # the server's own disc reader
     # skips running renders; the dispatcher re-queues this role's crash leftovers when it starts
     restore.queue_missing_renders(engine)
     restore.queue_retile(engine)  # masters cut before v0.8.0 (strip TIFFs), once
@@ -117,6 +121,8 @@ def create_app() -> FastAPI:
         openapi_url=None,
     )
     app.state.limiter = auth.RateLimiter()
+    app.state.agents = {}  # agent id -> agents.Live
+    app.state.pairing = agents.Pairing()
     app.include_router(auth.router)
     app.include_router(jobs.router)
     app.include_router(exports.router)
@@ -141,6 +147,12 @@ def create_app() -> FastAPI:
     app.include_router(geo.router)
     app.include_router(tiles.router)
     app.include_router(drivers.router)
+    app.include_router(agents.pair_router)
+    app.include_router(agents.agent_router)
+    app.include_router(agents.router)
+    app.include_router(discs.agent_router)
+    app.include_router(discs.router)
+    app.include_router(disc_files.router)
 
     @app.exception_handler(HTTPException)
     async def http_problem(_: Request, exc: HTTPException) -> JSONResponse:

@@ -1,0 +1,63 @@
+# The disc reader (m35): one static binary, no shell, no packages. Runs next to the app with the
+# server's own CD/DVD drive (compose profile `ripper`).
+# Build from the repo root: docker buildx bake ripper
+# Files for a Linux computer (.deb, .tar.gz):
+#   docker buildx build -f docker/Dockerfile.ripper --target packages --platform linux/amd64,linux/arm64 -o out .
+FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS build
+ARG TARGETARCH
+ARG IMMASCAN_VERSION=dev
+ENV CARGO_TARGET_DIR=/target
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY apps/ripper apps/ripper
+COPY docker/build-ripper.sh /
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/target,sharing=locked \
+    /build-ripper.sh "$TARGETARCH"
+
+FROM build AS pack
+COPY LICENSE.md ./
+RUN <<'EOF'
+set -eu
+unit=apps/ripper/agent/packaging/immascan-ripper.service
+v=$IMMASCAN_VERSION
+mkdir -p /packages
+
+dir=/tmp/immascan-ripper
+mkdir $dir
+cp /out/* LICENSE.md $dir/
+sed 's#/usr/bin/#%h/.local/bin/#' $unit > $dir/immascan-ripper.service
+tar -czf "/packages/immascan-ripper_${v}_linux_$TARGETARCH.tar.gz" --owner=0 --group=0 -C /tmp immascan-ripper
+
+deb=/tmp/deb
+install -D /out/immascan-ripper $deb/usr/bin/immascan-ripper
+install -Dm644 $unit $deb/usr/lib/systemd/user/immascan-ripper.service
+install -Dm644 LICENSE.md $deb/usr/share/doc/immascan-ripper/copyright
+install -m644 /out/*LICENSES* $deb/usr/share/doc/immascan-ripper/
+mkdir $deb/DEBIAN
+case $v in [0-9]*) ;; *) v="0~$v" ;; esac  # a Debian version starts with a digit
+cat > $deb/DEBIAN/control <<CONTROL
+Package: immascan-ripper
+Version: $v
+Architecture: $TARGETARCH
+Maintainer: ImmaScan <https://github.com/birkanozer/immascan>
+Homepage: https://github.com/birkanozer/immascan
+Section: utils
+Priority: optional
+Description: CD and DVD reader for ImmaScan
+ Reads discs, damaged ones too, in this computer's drive and sends them to
+ the ImmaScan server it is paired with.
+CONTROL
+dpkg-deb --root-owner-group --build $deb "/packages/immascan-ripper_${IMMASCAN_VERSION}_linux_$TARGETARCH.deb"
+EOF
+
+FROM scratch AS packages
+COPY --from=pack /packages /
+
+FROM scratch
+ARG IMMASCAN_VERSION=dev
+LABEL org.opencontainers.image.version=$IMMASCAN_VERSION
+COPY --from=build /out /
+COPY LICENSE.md /
+USER 10001
+ENTRYPOINT ["/immascan-ripper"]
+CMD ["run"]

@@ -1,6 +1,6 @@
 # ImmaScan
 
-Self-hosted, container-only web app for digitizing old printed photos: scan several prints at once (SANE) or import scans, auto split/crop/deskew/orient, restore colour and dust, add fuzzy dates, places and people (face recognition with life stages), write EXIF/XMP, export to folder/SMB/FTP/SFTP/Immich. Single user, LAN only; a staging area, not an archive. Runs on Linux amd64/arm64 (incl. Raspberry Pi) and Docker Desktop. Type: web app. Specs: `plans/archive/20261209_2057_initial-specs/`. Decisions: `docs/DECISIONS.md`. Long-lived reference: `docs/`. Reports: `reports/`. Components, each with its own CLAUDE.md: `apps/api` (FastAPI core), `apps/web` (Next.js static export), `apps/model-runner` (model container); images in `docker/`, compose example in `compose.yaml`.
+Self-hosted, container-only web app for digitizing old printed photos: scan several prints at once (SANE) or import scans, auto split/crop/deskew/orient, read old backup CDs/DVDs (damaged ones too), restore colour and dust, add fuzzy dates, places and people (face recognition with life stages), write EXIF/XMP, export to folder/SMB/FTP/SFTP/Immich. Single user, LAN only; a staging area, not an archive. Runs on Linux amd64/arm64 (incl. Raspberry Pi) and Docker Desktop. Type: web app. Specs: `plans/archive/20261209_2057_initial-specs/`. Decisions: `docs/DECISIONS.md`. Long-lived reference: `docs/`. Reports: `reports/`. Components, each with its own CLAUDE.md: `apps/api` (FastAPI core), `apps/web` (Next.js static export), `apps/model-runner` (model container), `apps/ripper` (Rust program that reads CDs/DVDs); images in `docker/`, compose example in `compose.yaml`.
 
 ## Hard rules
 
@@ -16,8 +16,9 @@ Self-hosted, container-only web app for digitizing old printed photos: scan seve
 ## Stack and commands
 
 - Python (uv workspace: `apps/api`, `apps/model-runner`), FastAPI, SQLAlchemy 2, Alembic, SQLite WAL, pyvips, OpenCV headless, onnxruntime CPU; Next.js static export on Bun with next-intl EN/TR, PrimeReact, TanStack Query, MapLibre. Versions pinned at m0 (`.python-version`, `.bun-version`).
+- Rust (`apps/ripper`): no host toolchain, `scripts/cargo.sh <args>` runs the pinned container; permissive crates only (`deny.toml`).
 - Tests: SQLite in pytest tmp dirs (no shared DB); frontend logic via `bun test`; Playwright e2e and export integration tests outside the gate. No Makefile.
-- Images: core multi-arch (amd64/arm64, Debian slim), model runner, and `immascan-drivers` (a watcher next to the app that prepares Epson Scan 2 from the user's own uploaded files within seconds; holds no Epson files, so it is published like the others).
+- Images: core multi-arch (amd64/arm64, Debian slim), model runner, and `immascan-drivers` (a watcher next to the app that prepares Epson Scan 2 from the user's own uploaded files within seconds; holds no Epson files, so it is published like the others), and `immascan-ripper` (reads a CD/DVD drive on the server; optional compose profile `ripper`, off by default).
 
 - Dev server = `docker compose -f compose.dev.yaml up -d --build` (project `immascan-dev`, port 8480, data under `${IMMASCAN_DEV_DIR:-/data/immascan-dev}`, includes the model runner; production is `deploy/compose.yaml`, never edited for dev).
 
@@ -32,7 +33,7 @@ Self-hosted, container-only web app for digitizing old printed photos: scan seve
 
 Feature work follows the global **`feature-workflow`** skill (`~/.claude/skills/`). Keys it reads:
 
-- gate: uv run ruff check . && uv run ruff format --check . ::: uv run mypy ::: uv run pytest -q -n 6 --dist load ::: (cd apps/web && bun run lint && bun run typecheck && bun test) ::: uv run python scripts/check_fixtures.py && uv run python scripts/leak_scan.py
+- gate: uv run ruff check . && uv run ruff format --check . ::: uv run mypy ::: uv run pytest -q -n 6 --dist load ::: (cd apps/web && bun run lint && bun run typecheck && bun test) ::: uv run python scripts/check_fixtures.py && uv run python scripts/leak_scan.py ::: scripts/cargo.sh fmt --check && scripts/cargo.sh clippy --all-targets -- -D warnings && scripts/cargo.sh test && scripts/cargo.sh deny check licenses
 - quick: uv run ruff check {files} ::: uv run pytest -q -x {tests}   # web tasks: (cd apps/web && bun test <file>)
 - version-files: none
 - plan-naming: stamped             # plans/<STAMP>_<slug>/, STAMP = date -u +%Y%m%d_%H%M at creation

@@ -2,14 +2,15 @@
 import {useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useEffect, useState} from 'react';
+import {Err} from '@/components/err';
 import {HeaderJobs} from '@/components/header-jobs';
 import {LocaleSwitch} from '@/components/locale-switch';
 import {Link, usePathname, useRouter} from '@/i18n/navigation';
 import {api, ApiError} from '@/lib/api';
 import {useSession, useSetup} from '@/lib/auth';
-import {errorCode, errorKey, loggedOut} from '@/lib/errors';
+import {errorCode, loggedOut} from '@/lib/errors';
 
-const sections = ['scan', 'review', 'gallery', 'albums', 'people', 'export', 'jobs', 'settings'] as const;
+const sections = ['scan', 'discs', 'review', 'gallery', 'albums', 'people', 'export', 'jobs', 'settings'] as const;
 
 export default function AppLayout({children}: {children: React.ReactNode}) {
   const t = useTranslations();
@@ -33,7 +34,7 @@ export default function AppLayout({children}: {children: React.ReactNode}) {
   if (failure)
     return (
       <main>
-        <p role="alert">{t(errorKey(errorCode(failure.error)))}</p>
+        <Err error={failure.error} />
         <button type="button" className="btn" onClick={() => failure.refetch()}>
           {t('app.retry')}
         </button>
@@ -73,7 +74,7 @@ export default function AppLayout({children}: {children: React.ReactNode}) {
           {t('header.logout')}
         </button>
       </header>
-      {logoutError && <p role="alert">{t(errorKey(logoutError))}</p>}
+      <Err error={logoutError} />
       <main className={wide ? 'wide' : undefined}>{children}</main>
     </>
   );
