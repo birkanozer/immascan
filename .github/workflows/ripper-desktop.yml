@@ -9,6 +9,7 @@ on:
       - "apps/ripper/**"
       - "Cargo.*"
       - "scripts/cargo.sh"
+      - "docker/*ripper*"
       - ".github/workflows/ripper-desktop.yml"
 
 permissions:
@@ -37,6 +38,8 @@ jobs:
           scripts/cargo.sh build --locked --release --target $target -p immascan-ripper
           scripts/cargo.sh build --locked --release --target $target -p ripper-core --example read_disc
           cp target/$target/release/immascan-ripper.exe target/$target/release/examples/read_disc.exe out/
+      - name: Build the installer
+        run: docker buildx build -f docker/Dockerfile.ripper --target setup --build-arg IMMASCAN_VERSION=0.0.0-test -o out .
       - name: Make a disc
         run: |
           sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends genisoimage
@@ -69,6 +72,10 @@ jobs:
           for exe in out/tests/*.exe; do echo "== $exe"; "$exe" --test-threads=2 || failed=1; done
           out/immascan-ripper.exe --version || failed=1
           exit $failed
+      - name: Install, update, uninstall
+        if: always()
+        shell: bash
+        run: apps/ripper/wintest/setup.sh out/immascan-ripper_*_setup.exe
       # Windows PowerShell: its New-LocalUser works, that of PowerShell 7 does not everywhere
       - name: A virtual DVD drive, as administrator and as an ordinary user
         if: always()
