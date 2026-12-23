@@ -1,6 +1,6 @@
 # apps/ripper
 
-Optical disc reader in Rust. `core` (`ripper-core`, library): sector map, recovery engine, drives, disc description, ISO 9660 and UDF, file index. `agent` (binary `immascan-ripper`): `pair`, `run`, `index`. `desktop` (library `ripper-desktop`): what the window and tray icon of the Windows program show and ask for; no HTTP, no discs. In `core/src/drive`, `mmc.rs` holds the commands, recovery and sense handling for all systems; `linux.rs` (SG_IO) and `windows.rs` (SPTI, needs a handle for reading and writing) only find drives and send commands. The core API owns image and map; the agent only polls and sends sectors.
+Optical disc reader in Rust. `core` (`ripper-core`, library): sector map, recovery engine, drives, disc description, ISO 9660 and UDF, file index. `agent` (binary `immascan-ripper`): `pair`, `run`, `index`. `desktop` (library `ripper-desktop`): what the window and tray icon of the Windows program show and ask for; no HTTP, no discs. All Win32 of the window is in its `windows.rs`, every text (English and Turkish) in `text.rs`; errors cross as codes (`text::reason`). `agent/src/tray.rs` joins the two: on Windows the program without arguments is the tray program, with arguments the command line. In `core/src/drive`, `mmc.rs` holds the commands, recovery and sense handling for all systems; `linux.rs` (SG_IO) and `windows.rs` (SPTI, needs a handle for reading and writing) only find drives and send commands. The core API owns image and map; the agent only polls and sends sectors.
 
 ## Commands (repo root, no Rust on the host)
 
@@ -9,7 +9,8 @@ Optical disc reader in Rust. `core` (`ripper-core`, library): sector map, recove
 - Windows: target `x86_64-pc-windows-gnullvm` (LLVM's mingw-w64, no GPL runtime), in the gate as `clippy --target … --workspace --lib --bins --examples`; not `--all-targets`, since `core/tests` uses Unix calls; a second line with `-p ripper-core --lib --profile test` covers the Windows-only tests. `docker/build-ripper.sh windows` in the pinned Rust image makes the release program and its licence file.
 - Virtual-drive bench (outside the gate): `apps/ripper/vmtest/run.sh` boots QEMU with an IDE and two SCSI CD drives, injected read errors, an eject and an unplugged drive; prints `VMTEST PASS`.
 - The whole path in the same machine: `uv run python apps/ripper/vmtest/agent.py` runs `immascan-ripper run` as an ordinary user against the API of the checkout (insert, stop, resume, bad sectors, download, eject, another disc); prints `VMTEST AGENT PASS`. Without a machine, on an image file: `scripts/tests/test_ripper_e2e.py` (binary built with `--features test-drive`, which no release has).
-- Real Windows: `.github/workflows/ripper-desktop.yml` runs the unit tests and `wintest/drive.ps1` on a runner when `feature/m38-*` or `feature/m39-*` is pushed with changes here. The script prints what Windows and its virtual DVD drive answer, to an administrator and to an ordinary user; it checks nothing. The same facts from a real drive: the ignored tests `probe*` in `core/src/drive/windows.rs`.
+- Real Windows: `.github/workflows/ripper-desktop.yml` runs the unit tests and `wintest/drive.ps1` on a runner when `feature/m38-*` or `feature/m39-*` is pushed with changes here. As an administrator and as an ordinary user it prints what Windows' virtual DVD drive answers, reads its disc, and checks what is listed under "Windows" below. The same facts from a real drive: the ignored tests `probe*` in `core/src/drive/windows.rs`.
+- The window under Wine: `wintest/ui.sh` in the image of `wintest/Dockerfile` types a wrong and a right code against `server.py` and leaves pictures; `LANG=tr_TR.UTF-8` for Turkish, `DPI=192` for 200 %.
 - A real drive without a server: build `--example read_disc -p ripper-core` for the musl target, then `read_disc /dev/sr0 FOLDER [retry]`. An interrupted read goes on when run again. It prints the disc description and every fault by command and sense code.
 
 ## Rights on Linux (measured in the bench, kernel 6.12, uid 10001, no capabilities)
@@ -19,9 +20,19 @@ Optical disc reader in Rust. `core` (`ripper-core`, library): sector map, recove
 - Not sent in the bench: READ TRACK INFORMATION (only for DVDs with several sessions).
 - In the container the machine's /dev is mounted at `/drives` (`IMMASCAN_DRIVES`) with the device rule `b 11:* rw` instead of `devices:`: it starts without a drive and finds one plugged in later; every other block device is refused, also for root.
 
+## Windows (measured 2026-12-23 on `windows-2025`, `Msft Virtual DVD-ROM`; real drives not yet)
+
+- An ordinary user (medium integrity, INTERACTIVE in the token) opens the volume and sends commands; no administrator needed. Only a handle for reading and writing may: with any other the open works and the command gets `ERROR_ACCESS_DENIED` (5). Remote Desktop is not tried.
+- An open handle, even idle, makes `FSCTL_LOCK_VOLUME` of another program fail (5); dismount and eject still work. So `MmcDrive::release` closes it between two looks (every 2 s, one TEST UNIT READY); Linux keeps its handle.
+- While another program has the drive locked, our open fails with 5 as well, the same as missing rights: `no_permission` names both causes and is tried again. The name query (no access rights) still answers.
+- Ejected: sense 2/3A/02. The drive itself gone: for some ms status 2 without sense data, then `ERROR_DEV_NOT_EXIST` (55) on that handle for good, also when the drive is back under the same letter; a new handle works.
+- Status 2 without sense data is also its answer to commands it does not know (SET CD SPEED, READ CD). READ(10) works up to 4 MiB; past the end 5/21; no size was refused, so the codes for that are still from documents.
+
 ## Conventions
 
 - Permissive crates only (`deny.toml`); never read or copy GPL code (ddrescue, libcdio, libdvdread, kernel).
+- Never log or quote what was typed for pairing: the code may be in the address field.
+- After a pause or unpairing a drive thread sends no `finish` (`Watcher::left`): that would end the user's wish. A new pause is a new epoch.
 - At most 4 MiB in memory per chunk or buffer, never an image or a file.
 - `SectorMap::mark` only raises a state (`unread < skipped < bad < good`); `retry` alone lowers `bad`. The sink accepts first, then the local map changes.
 - `ReadError`: `Medium` for anything a scratch can cause (a wrong `Device` would make a damaged disc unfinishable), `Device` only for a dead drive or bus. "No medium" on a read counts only after TEST UNIT READY says it too.

@@ -70,7 +70,7 @@ jobs:
           out/immascan-ripper.exe --version || failed=1
           exit $failed
       # Windows PowerShell: its New-LocalUser works, that of PowerShell 7 does not everywhere
-      - name: What Windows and a virtual DVD drive answer
+      - name: A virtual DVD drive, as administrator and as an ordinary user
         if: always()
         shell: powershell
         run: apps/ripper/wintest/drive.ps1 -Files out

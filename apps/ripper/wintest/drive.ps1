@@ -1,6 +1,6 @@
-# Prints what Windows and its virtual DVD drive answer to the disc reader, first to this account (an administrator on a
-# runner), then to a new ordinary user. Checks nothing: the output is for reading. Needs an administrator, and makes and
-# removes a user, so only for a throwaway machine. Windows PowerShell 5.1.
+# The disc reader against Windows' virtual DVD drive, as this account (an administrator on a runner) and as a new ordinary
+# user: prints what the drive answers (the probe), then checks what the program rests on. Ends with 1 if a check failed. Needs
+# an administrator, and makes and removes a user, so only for a throwaway machine. Windows PowerShell 5.1.
 #   drive.ps1 -Files FOLDER      with disc.iso, read_disc.exe and tests\ripper_core-*.exe
 param([Parameter(Mandatory)][string]$Files)
 
@@ -15,6 +15,14 @@ Copy-Item (Get-Item "$Files\tests\ripper_core-*.exe")[0] "$work\probe.exe"
 icacls $work /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
 
 $probe = 'probe.exe --ignored --nocapture --exact drive::windows::tests'
+
+$script:failed = 0
+function Check([string]$what, $ok) {
+    if ($ok) { Write-Output "ok: $what"; return }
+    Write-Output "::error::failed: $what"
+    $script:failed++
+}
+function Said([string]$name, [string]$pattern) { Select-String -Quiet -Path "$work\$name.txt" -Pattern $pattern }
 
 # Starts a command line, as $as if given; `Show` waits for it and prints what it said.
 function Start-Line([string]$name, [string]$line, $as) {
@@ -35,25 +43,25 @@ function Show([string]$name, $process, [int]$seconds = 120) {
     Get-Content "$work\$name.txt" -ErrorAction SilentlyContinue
     Write-Output '::endgroup::'
 }
-function Mount-Disc {
-    $image = Mount-DiskImage -ImagePath "$work\disc.iso" -PassThru
+# Mounts it as the drive $letter, instead of what was there.
+function Mount-Disc([string]$iso) {
+    Get-ChildItem "$work\*.iso" | ForEach-Object { Dismount-DiskImage -ImagePath $_.FullName -ErrorAction SilentlyContinue | Out-Null }
+    $image = Mount-DiskImage -ImagePath "$work\$iso" -PassThru
     foreach ($i in 1..20) {
-        $letter = ($image | Get-Volume -ErrorAction SilentlyContinue).DriveLetter
-        if ($letter) { return $letter }
+        $script:letter = ($image | Get-Volume -ErrorAction SilentlyContinue).DriveLetter
+        if ($script:letter) { break }
         Start-Sleep -Milliseconds 500
     }
+    Write-Output "$iso is ${letter}:"
 }
-function Read-Disc([string]$name, $as) {
-    Show $name (Start-Line $name "read_disc.exe \\.\${letter}: $work\$name" $as)
-    $image = "$work\$name\image.bin"
-    if (-not (Test-Path $image)) { Write-Output "$name - no image"; return }
-    $same = (Get-FileHash $image).Hash -eq (Get-FileHash "$work\disc.iso").Hash
-    Write-Output "$name - the image equals the disc: $same ($((Get-Item $image).Length) of $((Get-Item "$work\disc.iso").Length) bytes)"
+# one of the tests of the probe on the mounted drive, with its variables
+function Start-Probe([string]$name, [string]$test, [string]$variables, $as) {
+    $set = "PROBE_DRIVE=\\.\${letter}: $variables".Trim().Split(' ') | ForEach-Object { "set `"$_`"&& " }
+    Start-Line $name "$(-join $set)${probe}::$test" $as
 }
 
 Get-CimInstance Win32_CDROMDrive | Format-List Drive, Name, MediaLoaded, SCSIBus
-$letter = Mount-Disc
-Write-Output "mounted as ${letter}:"
+Mount-Disc 'disc.iso'
 
 $password = ConvertTo-SecureString ('aA1!' + [guid]::NewGuid()) -AsPlainText -Force
 New-LocalUser $user -Password $password | Out-Null
@@ -64,46 +72,48 @@ foreach ($who in @(@('admin', $null), @('user', $ordinary))) {
     $name, $as = $who
     Show "$name-groups" (Start-Line "$name-groups" 'whoami /groups /fo list' $as)
     Show "$name-probe" (Start-Line "$name-probe" "${probe}::probe" $as)
-    Read-Disc "$name-read" $as
+    Show "$name-read" (Start-Line "$name-read" "read_disc.exe \\.\${letter}: $work\$name-read" $as)
+    $image = Get-FileHash "$work\$name-read\image.bin" -ErrorAction SilentlyContinue
+    Check "$name reads the disc" ($image.Hash -eq (Get-FileHash "$work\disc.iso").Hash)
+    Check "$name finds the drive by itself" (Said "$name-read" '^drives \[DriveId')
 }
+# S-1-5-4: signed in at the computer itself; S-1-5-32-544: administrators
+Check 'the user is an ordinary one' ((Said 'user-groups' 'S-1-5-4\s*$') -and -not (Said 'user-groups' 'S-1-5-32-544'))
 
-# one of the tests of the probe on the mounted drive, with its variables
-function Start-Probe([string]$name, [string]$test, [string]$variables, $as) {
-    $set = "PROBE_DRIVE=\\.\${letter}: $variables".Trim().Split(' ') | ForEach-Object { "set `"$_`"&& " }
-    Start-Line $name "$(-join $set)${probe}::$test" $as
-}
-function Mount-Again {
-    Dismount-DiskImage -ImagePath "$work\disc.iso" -ErrorAction SilentlyContinue | Out-Null
-    $script:letter = Mount-Disc
-    Write-Output "mounted as ${letter}:"
-}
-
-# may another program lock or eject the disc: nobody holds the drive, then the user's agent does, idle
-Show 'alone-lock' (Start-Probe 'alone-lock' 'probe_lock' '')
-Show 'alone-eject' (Start-Probe 'alone-eject' 'probe_lock' 'PROBE_EJECT=1')
-Mount-Again
-$holder = Start-Probe 'idle' 'probe_watch' 'PROBE_SECONDS=25 PROBE_PAUSE=500' $ordinary
+# the user's agent has nothing to read: another program may lock and eject the disc
+$idle = Start-Probe 'idle' 'probe_idle' 'PROBE_SECONDS=30' $ordinary
 Start-Sleep 4
-Show 'idle-lock' (Start-Probe 'idle-lock' 'probe_lock' 'PROBE_SECONDS=3')
-Show 'idle-eject' (Start-Probe 'idle-eject' 'probe_lock' 'PROBE_EJECT=1')
+foreach ($i in 1..3) { # the agent asks the drive now and then, for a millisecond
+    Show 'lock' (Start-Probe 'lock' 'probe_lock' 'PROBE_SECONDS=4')
+    if (Said 'lock' 'lock: ok') { break }
+}
+Check 'a program can lock the drive while the agent is idle' (Said 'lock' '^lock: ok')
+Start-Sleep 2
+Show 'eject' (Start-Probe 'eject' 'probe_lock' 'PROBE_EJECT=1')
+Check 'and eject the disc' (Said 'eject' '^eject: ok')
 Start-Sleep 3
-Mount-Again
-Show 'idle' $holder
+Mount-Disc 'disc.iso'
+Show 'idle' $idle
+$states = (Select-String -Path "$work\idle.txt" -Pattern ' ms: (state \w+|open: .*os error 5\b)').Matches | ForEach-Object { $_.Groups[1].Value -replace '^open.*', 'locked' }
+Write-Output "the agent saw: $($states -join ', ')"
+Check 'the agent sees the lock, waits for it, and sees the disc go and come' (($states -join ',') -match 'state Ready,.*locked,.*state Ready,.*state Empty,.*state Ready$')
 
-# another program has the drive locked: what does the user's agent see
-$locker = Start-Probe 'locked' 'probe_lock' 'PROBE_SECONDS=8'
-Start-Sleep 3
-Show 'locked-probe' (Start-Probe 'locked-probe' 'probe' '' $ordinary)
-Show 'locked' $locker
+# A disc that goes away during a read ends it, and marks no sector bad. It has to be large: this drive is fast.
+Copy-Item "$work\disc.iso" "$work\large.iso"
+$file = [IO.File]::OpenWrite("$work\large.iso"); $file.SetLength(4GB); $file.Close()
+foreach ($how in 'ejected', 'dismounted') {
+    Mount-Disc 'large.iso'
+    $reader = Start-Line $how "read_disc.exe \\.\${letter}: $work\$how" $ordinary
+    Start-Sleep 4
+    if ($how -eq 'ejected') { Show 'eject' (Start-Probe 'eject' 'probe_lock' 'PROBE_EJECT=1') }
+    else { Dismount-DiskImage -ImagePath "$work\large.iso" | Out-Null }
+    Show $how $reader
+    Check "$how during a read: the read ends" (Said $how '^outcome (NoMedium|Device)')
+    $map = Get-Content "$work\$how\map.json" -ErrorAction SilentlyContinue
+    Check "$how during a read: nothing is bad" ($map -match 'good' -and $map -match 'unread' -and $map -notmatch 'bad')
+    Remove-Item -Recurse "$work\$how"
+}
 
-# the disc, here with its drive, goes away during a read, and comes back
-$reader = Start-Probe 'reading' 'probe_watch' 'PROBE_SECONDS=15' $ordinary
-Start-Sleep 5
-Dismount-DiskImage -ImagePath "$work\disc.iso" | Out-Null
-Start-Sleep 3
-Mount-Again
-Show 'reading' $reader
-
-Dismount-DiskImage -ImagePath "$work\disc.iso" | Out-Null
+Get-ChildItem "$work\*.iso" | ForEach-Object { Dismount-DiskImage -ImagePath $_.FullName -ErrorAction SilentlyContinue | Out-Null }
 Remove-LocalUser $user
-exit 0
+exit [int]($script:failed -gt 0)
