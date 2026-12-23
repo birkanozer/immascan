@@ -3,6 +3,8 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
+#[cfg(not(windows))]
+use std::sync::LazyLock;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -700,6 +702,7 @@ impl Watcher<'_> {
         let paused = Cell::new(false);
         let mut drive = Watched {
             drive: &mut **drive,
+            clock: &clock,
             seen: SystemTime::now(),
             paused: &paused,
             strikes,
@@ -990,6 +993,8 @@ fn same_disc(
 /// any more: the attempt ends with `Changed`, and the next one looks at the disc.
 struct Watched<'a> {
     drive: &'a mut dyn Drive,
+    /// `clock`, but for the tests.
+    clock: &'a dyn Fn() -> (SystemTime, Duration),
     /// The last time it answered, by the clock that goes on while the computer sleeps.
     seen: SystemTime,
     paused: &'a Cell<bool>,
@@ -999,23 +1004,36 @@ struct Watched<'a> {
     log: &'a dyn Fn(&str),
 }
 
+/// The clock that goes on while the computer sleeps, and how long the computer was awake since some start.
+fn clock() -> (SystemTime, Duration) {
+    #[cfg(windows)]
+    let awake = ripper_desktop::awake(); // `Instant` goes on in its sleep there, unlike on Linux
+    #[cfg(not(windows))]
+    let awake = {
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        START.elapsed()
+    };
+    (SystemTime::now(), awake)
+}
+
 impl Watched<'_> {
     /// None after a pause. Setting the speed counts as an answer too: on some drives it takes seconds.
     fn ask<T>(&mut self, command: impl FnOnce(&mut dyn Drive) -> T) -> Option<T> {
         // a clock that was set back says nothing
-        let since = |t: SystemTime| t.elapsed().unwrap_or(PAUSE);
-        if self.paused.get() || since(self.seen) >= PAUSE {
+        let between = |a: SystemTime, b: SystemTime| b.duration_since(a).unwrap_or(PAUSE);
+        let (start, awake) = (self.clock)();
+        if self.paused.get() || between(self.seen, start) >= PAUSE {
             self.paused.set(true);
             return None;
         }
-        let (wall, awake) = (SystemTime::now(), Instant::now());
         let answer = command(self.drive);
+        let (end, awake_then) = (self.clock)();
         // a damaged spot takes long too, but only a computer that slept makes the clocks differ
-        if since(wall).saturating_sub(awake.elapsed()) >= PAUSE {
+        if between(start, end).saturating_sub(awake_then.saturating_sub(awake)) >= PAUSE {
             self.paused.set(true);
             return None;
         }
-        self.seen = SystemTime::now();
+        self.seen = end;
         Some(answer)
     }
 }

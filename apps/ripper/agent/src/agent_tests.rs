@@ -490,6 +490,7 @@ fn nothing_is_read_after_the_computer_slept() {
     });
     let mut drive = Watched {
         drive: &mut disc,
+        clock: &clock,
         seen: SystemTime::now(),
         paused: &paused,
         strikes: &mut strikes,
@@ -503,6 +504,45 @@ fn nothing_is_read_after_the_computer_slept() {
     assert_eq!(drive.read(0, &mut buf), Err(ReadError::Changed));
     assert_eq!(drive.read(0, &mut buf), Err(ReadError::Changed)); // and it stays so
     assert!(paused.get());
+}
+
+#[test]
+fn only_a_command_that_the_computer_slept_through_is_a_pause() {
+    let hour = Duration::from_secs(3600);
+    // how long a command takes on the wall, and how long the computer was awake
+    for (wall, awake, slept) in [
+        (hour, Duration::ZERO, true),
+        (hour, Duration::from_secs(20), true),
+        (hour, hour, false), // a damaged spot
+        (Duration::ZERO, Duration::ZERO, false),
+    ] {
+        let now = Cell::new((SystemTime::now(), Duration::ZERO));
+        let (paused, mut strikes) = (Cell::new(false), Strikes::new());
+        let mut drive = Watched {
+            drive: &mut Touchy(false),
+            clock: &|| now.get(),
+            seen: now.get().0,
+            paused: &paused,
+            strikes: &mut strikes,
+            suspect: None,
+            log: &|_| {},
+        };
+        let answer = drive.ask(|_| now.set((now.get().0 + wall, awake)));
+        assert_eq!(
+            (answer.is_none(), paused.get()),
+            (slept, slept),
+            "{wall:?} {awake:?}"
+        );
+    }
+}
+
+#[test]
+fn the_clock_counts_the_time_awake() {
+    let (wall, awake) = clock();
+    thread::sleep(Duration::from_millis(200));
+    let (end, awake_then) = clock();
+    let (wall, awake) = (end.duration_since(wall).unwrap(), awake_then - awake);
+    assert!(awake > Duration::from_millis(150) && wall.abs_diff(awake) < PAUSE);
 }
 
 #[test]
@@ -676,6 +716,7 @@ fn a_read_after_the_speed_was_set_is_not_to_blame() {
     for _ in 0..2 {
         let mut drive = Watched {
             drive: &mut Touchy(false),
+            clock: &clock,
             seen: SystemTime::now(),
             paused: &Cell::new(false),
             strikes: &mut strikes,
