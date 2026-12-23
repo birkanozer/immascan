@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::{env, fs};
 
-use ripper_core::drive::linux;
+use ripper_core::drive;
 use serde_json::json;
 
 mod agent;
@@ -107,13 +107,13 @@ fn run() -> Result<(), String> {
     let list = || {
         #[cfg(feature = "test-drive")]
         if let Some(file) = env::var_os("IMMASCAN_RIPPER_TEST_IMAGE") {
-            return vec![linux::DriveId {
+            return vec![drive::DriveId {
                 id: "test-image".into(),
                 model: "Test image".into(),
                 dev: file.into(),
             }];
         }
-        linux::list(&dir)
+        drive::list(&dir)
     };
     agent::run(
         config::load,

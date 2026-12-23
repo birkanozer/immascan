@@ -8,8 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use ripper_core::SECTOR;
-use ripper_core::drive::linux::{DriveId, LinuxDrive};
-use ripper_core::drive::{Drive, DriveState, ReadError};
+use ripper_core::drive::mmc::MmcDrive;
+use ripper_core::drive::{self, Drive, DriveId, DriveState, ReadError};
 use ripper_core::info::{DiscInfo, Track, TrackKind};
 use ripper_core::map::{SectorMap, State};
 use ripper_core::recover::{Control, Outcome, Progress, Sink, SinkError, recover};
@@ -44,13 +44,13 @@ pub trait Device: Drive {
     fn faults(&mut self) -> Faults;
 }
 
-impl Device for LinuxDrive {
+impl Device for MmcDrive {
     fn state(&mut self) -> DriveState {
-        LinuxDrive::state(self)
+        MmcDrive::state(self)
     }
 
     fn info(&mut self) -> Result<DiscInfo, ReadError> {
-        LinuxDrive::info(self)
+        MmcDrive::info(self)
     }
 
     fn faults(&mut self) -> Faults {
@@ -63,7 +63,7 @@ fn open(id: &DriveId) -> io::Result<Box<dyn Device>> {
     if id.dev.is_file() {
         return Ok(Box::new(FileDrive::open(id.dev.clone())));
     }
-    Ok(Box::new(LinuxDrive::open(id)?))
+    Ok(Box::new(drive::open(id)?))
 }
 
 /// A drive as `poll` reports it.

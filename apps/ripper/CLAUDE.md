@@ -23,5 +23,5 @@ Optical disc reader in Rust. `core` (`ripper-core`, library): sector map, recove
 - At most 4 MiB in memory per chunk or buffer, never an image or a file.
 - `SectorMap::mark` only raises a state (`unread < skipped < bad < good`); `retry` alone lowers `bad`. The sink accepts first, then the local map changes.
 - `ReadError`: `Medium` for anything a scratch can cause (a wrong `Device` would make a damaged disc unfinishable), `Device` only for a dead drive or bus. "No medium" on a read counts only after TEST UNIT READY says it too.
-- Sectors outside data tracks are zeros without a read (`LinuxDrive::read`), so the layout must never leave data out: a cut or contradictory table of contents is refused, and an open session that cannot be located leaves one sector that always reads as bad.
+- Sectors outside data tracks are zeros without a read (`MmcDrive::read`), so the layout must never leave data out: a cut or contradictory table of contents is refused, and an open session that cannot be located leaves one sector that always reads as bad.
 - Tests use `drive::fake::FakeDrive`; test discs are generated, never real ones.

@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ripper_core::SECTOR;
-use ripper_core::drive::linux::{LinuxDrive, list};
-use ripper_core::drive::{Drive, DriveState};
+use ripper_core::drive::{self, Drive, DriveState};
 use ripper_core::info::DiscInfo;
 use ripper_core::map::{SectorMap, State};
 use ripper_core::recover::{Control, Progress, Sink, SinkError, recover};
@@ -73,10 +72,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("usage: read_disc DEVICE FOLDER [retry]".into());
     };
     let folder = Path::new(folder);
-    let drives = list(Path::new("/dev"));
+    let drives = drive::list(Path::new("/dev"));
     println!("drives {drives:?}");
     let id = drives.iter().find(|d| d.dev == Path::new(dev));
-    let mut drive = LinuxDrive::open(id.ok_or("no such drive")?)?;
+    let mut drive = drive::open(id.ok_or("no such drive")?)?;
     let started = Instant::now();
     let mut state = drive.state();
     while state == DriveState::Loading && started.elapsed() < Duration::from_secs(60) {
