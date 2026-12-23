@@ -63,8 +63,9 @@ mod mac {
                 checks(&mut report, args.get(1).map(String::as_str));
             } else {
                 drive(&mut report);
-                notifications(&mut report);
                 network(&mut report);
+                // last: an Objective-C exception in there would end the program
+                notifications(&mut report);
             }
         });
         let failed = catch_unwind(run).is_err();
@@ -865,7 +866,7 @@ mod mac {
         report.line("");
         report.line("== 4. The local network");
         let typed = ask_text(
-            "Last question. Which address do you type into the browser to open ImmaScan? Example: 192.0.2.10:8480\n\n\
+            "Which address do you type into the browser to open ImmaScan? Example: 192.0.2.10:8480\n\n\
              The program connects to it for a moment and sends nothing. The address is not written into the answers. \
              macOS may ask about devices on your local network: choose Allow.\n\nLeave the field empty to skip this.",
             "",
@@ -942,14 +943,14 @@ mod mac {
     fn checks(report: &mut Report, disk: Option<&str>) {
         report.line(&format!("drives found: {}", drives().len()));
         report.line(&format!("IOMedia: {}", of_class(c"IOMedia")));
-        if in_bundle(report) {
-            notification_state(report);
-        }
         connect(report, "localhost", 9, Duration::ZERO);
         if let Some(disk) = disk {
             report.line(&format!("in Finder before: {}", yes(mounted(disk))));
             report.line(&format!("unmount: {}", unmount(disk)));
             report.line(&format!("in Finder after: {}", yes(mounted(disk))));
+        }
+        if in_bundle(report) {
+            notification_state(report);
         }
     }
 

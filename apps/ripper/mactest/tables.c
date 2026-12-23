@@ -91,6 +91,15 @@ int main(void) {
     FIELD(MMCDeviceInterface, GetPerformanceV2);
     FIELD(MMCDeviceInterface, SetCDSpeed);
     FIELD(MMCDeviceInterface, ReadFormatCapacities);
+    const size_t later[] = {
+        offsetof(MMCDeviceInterface, ReadDiscInformationV2),
+        offsetof(MMCDeviceInterface, ReadDiscStructure),
+        offsetof(MMCDeviceInterface, ReadTrackInformationV2),
+        offsetof(MMCDeviceInterface, SetStreaming),
+    };
+    size_t first = later[0];
+    for (size_t i = 1; i < sizeof later / sizeof *later; i++) if (later[i] < first) first = later[i];
+    printf("MMCDeviceInterface.later %zu\n", first);
 
     SIZE(SCSITaskDeviceInterface);
     FIELD(SCSITaskDeviceInterface, _reserved);
@@ -132,5 +141,6 @@ int main(void) {
     FIELD(SCSITaskInterface, GetRealizedDataTransferCount);
     FIELD(SCSITaskInterface, GetAutoSenseData);
     FIELD(SCSITaskInterface, SetAutoSenseDataBuffer);
+    FIELD(SCSITaskInterface, ResetForNewTask);
     return 0;
 }

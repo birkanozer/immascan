@@ -35,9 +35,10 @@ You need: the Mac, the drive (connected directly, not through a hub, if possible
 | "Next, the disc leaves Finder" | **Go on**, then wait about 2 minutes. Leave the drive alone. |
 | "macOS could not take the disc out of Finder" | Close what uses the disc, then **Go on**. If it does not help: **Leave this out**. |
 | "The disc did not come back to Finder" | **OK**, then unplug the drive and connect it again |
-| macOS, upper right corner: may it send notifications? | **Allow** (move the mouse over it if you see no button) |
 | "Which address do you type into the browser" | The address of your ImmaScan, then **OK**. Empty skips it. |
 | macOS: may it find devices on your local network? | **Allow** |
+| "Did macOS ask whether this program may find devices" | What really happened |
+| macOS, upper right corner: may it send notifications? | **Allow** (move the mouse over it if you see no button) |
 | "Done, thank you" | **OK** |
 
 If no window comes for more than 5 minutes, look behind the other windows. If there is none, unplug the drive and send the text file as it is.

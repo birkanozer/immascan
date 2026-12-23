@@ -59,6 +59,9 @@ tables! {
         GetPerformanceV2: Unused,
         SetCDSpeed: Unused,
         ReadFormatCapacities: Unused,
+        // ReadDiscInformationV2, ReadDiscStructure, ReadTrackInformationV2, SetStreaming, in whatever order: newer than
+        // Apple's published source, so an older macOS may not have them
+        later: [Unused; 4],
     }
 
     /// Exclusive access: refused with `kIOReturnBusy` while the disc is mounted.
@@ -104,6 +107,8 @@ tables! {
         GetRealizedDataTransferCount: Unused,
         GetAutoSenseData: Unused,
         SetAutoSenseDataBuffer: Unused,
+        // newer than Apple's published source, like `later` above
+        ResetForNewTask: Unused,
     }
 }
 
