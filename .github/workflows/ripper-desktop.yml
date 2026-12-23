@@ -1,0 +1,76 @@
+# The disc reader on a real Windows: what the local gate and Wine cannot show (ADR 0008, amended). Reads the repo, publishes
+# nothing, has no secrets. The logs are public.
+name: ripper-desktop
+
+on:
+  push:
+    branches: ["feature/m38-*", "feature/m39-*"]
+    paths:
+      - "apps/ripper/**"
+      - "Cargo.*"
+      - "scripts/cargo.sh"
+      - ".github/workflows/ripper-desktop.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # with the toolchain of the release, not the runner's own Rust
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the programs and their unit tests
+        run: |
+          target=x86_64-pc-windows-gnullvm
+          mkdir -p out/tests
+          scripts/cargo.sh test --locked --no-run --target $target --workspace --lib --bins --message-format=json > built.json
+          jq -r 'select(.executable != null and .profile.test) | .executable' built.json | xargs -I{} cp -v {} out/tests/
+          [ -n "$(ls out/tests)" ]
+          scripts/cargo.sh build --locked --release --target $target -p immascan-ripper
+          scripts/cargo.sh build --locked --release --target $target -p ripper-core --example read_disc
+          cp target/$target/release/immascan-ripper.exe target/$target/release/examples/read_disc.exe out/
+      - name: Make a disc
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends genisoimage
+          mkdir files
+          for i in 1 2 3; do head -c 10000000 /dev/urandom > "files/photo $i.jpg"; done
+          genisoimage -quiet -J -R -V BENCH_DISC -o out/disc.iso files
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: out
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: out
+      - name: Unit tests
+        shell: bash
+        run: |
+          failed=0
+          for exe in out/tests/*.exe; do echo "== $exe"; "$exe" --test-threads=2 || failed=1; done
+          out/immascan-ripper.exe --version || failed=1
+          exit $failed
+      # Windows PowerShell: its New-LocalUser works, that of PowerShell 7 does not everywhere
+      - name: What Windows and a virtual DVD drive answer
+        if: always()
+        shell: powershell
+        run: apps/ripper/wintest/drive.ps1 -Files out
