@@ -849,6 +849,13 @@ mod tests {
     }
 
     #[test]
+    fn a_read_that_brings_less_than_asked_is_a_bad_spot() {
+        let short = Box::new(|_: &[u8], buf: &mut [u8]| Ok(buf.len().saturating_sub(1)));
+        let read = MmcDrive::new(short).read_sectors(0, &mut [0; SECTOR]);
+        assert_eq!(read, Err(ReadError::Medium));
+    }
+
+    #[test]
     fn adapter_with_small_transfers() {
         let mut fake = mixed();
         fake.largest = 10;
