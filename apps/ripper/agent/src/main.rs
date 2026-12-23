@@ -105,6 +105,14 @@ fn pair(address: &str, code: &str, ca_file: Option<&str>) -> Result<(), String> 
     Ok(())
 }
 
+struct Terminal;
+
+impl agent::Host for Terminal {
+    fn log(&self, line: &str) {
+        eprintln!("{line}");
+    }
+}
+
 fn run() -> Result<(), String> {
     // in the container the machine's /dev is somewhere else
     let dir = env::var_os("IMMASCAN_DRIVES").map_or("/dev".into(), PathBuf::from);
@@ -119,10 +127,5 @@ fn run() -> Result<(), String> {
         }
         drive::list(&dir)
     };
-    agent::run(
-        config::load,
-        list,
-        &|line| eprintln!("{line}"),
-        agent::REFUSED_PAUSE,
-    )
+    agent::run(config::load, list, &Terminal, agent::REFUSED_PAUSE)
 }

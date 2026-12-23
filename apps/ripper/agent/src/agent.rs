@@ -13,6 +13,7 @@ use ripper_core::drive::{self, Drive, DriveId, DriveState, ReadError};
 use ripper_core::info::{DiscInfo, Track, TrackKind};
 use ripper_core::map::{SectorMap, State};
 use ripper_core::recover::{Control, Outcome, Progress, Sink, SinkError, recover};
+use ripper_desktop::{DriveLine, Link, Notice, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -27,15 +28,34 @@ const TICK: Duration = Duration::from_secs(2);
 /// After a no that only a person can change: key revoked, agent too old, a disc description the server refused.
 pub const REFUSED_PAUSE: Duration = Duration::from_secs(60);
 const MAX_AWAY_PAUSE: Duration = Duration::from_secs(30);
+/// A pause or another pairing is noticed after this long at most.
+const LOOK: Duration = Duration::from_secs(1);
 /// Between two reads this is long enough to put another disc into the drive.
 const PAUSE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
-/// Outcome of a run that was stopped: the server takes what is still sent until it hears `finish`, and ignores the outcome of a
+/// Outcome of a run that was stopped, but not for a pause or the end of the session: the server takes what is still sent until it hears `finish`, and ignores the outcome of a
 /// run that it stopped itself. That leaves a drive that was unplugged.
 const STOPPED: &str = "drive_error";
+const DONE: &str = "done";
 /// Failed commands by operation code and reason, and how often.
 pub type Faults = BTreeMap<String, u32>;
 /// The server's limit.
 const MAX_DRIVES: usize = 16;
+
+/// What the agent runs in: a terminal, or the window of the desktop program. Nothing it is told holds the key.
+pub trait Host: Sync {
+    fn log(&self, line: &str);
+    /// The user wants the drives left alone for now.
+    fn paused(&self) -> bool {
+        false
+    }
+    /// About once a second while a disc is read, and whenever something changed.
+    fn status(&self, _: Status) {}
+    fn notice(&self, _: Notice) {}
+    /// Before the next try after a no, or while this computer is not paired. The window ends it early after pairing.
+    fn rest(&self, d: Duration) {
+        thread::sleep(d);
+    }
+}
 
 pub trait Device: Drive {
     fn state(&mut self) -> DriveState;
@@ -79,8 +99,23 @@ struct Report {
     pass: Option<u8>,
     lba: Option<u64>,
     bytes_per_s: Option<u64>,
-    /// `no_permission`, `drive_error` or a code of the server.
+    /// `no_permission`, `drive_error`, `paused` or a code of the server.
     error: Option<String>,
+}
+
+impl Report {
+    fn new(id: &DriveId, state: DriveState, error: Option<&str>) -> Self {
+        Self {
+            id: id.id.clone(),
+            model: id.model.clone(),
+            state,
+            disc_id: None,
+            pass: None,
+            lba: None,
+            bytes_per_s: None,
+            error: error.map(Into::into),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
@@ -126,6 +161,19 @@ struct Slot {
     id: DriveId,
     report: Report,
     want: Option<Want>,
+    /// Of the disc that is read now.
+    percent: Option<u8>,
+    /// The last read left bad sectors, and the disc is still there.
+    damaged: bool,
+}
+
+/// Why a session is over.
+#[derive(Clone)]
+enum Over {
+    /// The server's no: its code, and the text for the log.
+    Refused(String, String),
+    /// Unpaired, or paired again.
+    Changed,
 }
 
 #[derive(Default)]
@@ -133,8 +181,9 @@ struct Inner {
     drives: BTreeMap<String, Slot>,
     /// The server should hear about a drive before the next regular poll.
     news: bool,
-    /// Why this session is over.
-    halt: Option<String>,
+    halt: Option<Over>,
+    /// Another one after every pause: the threads from before it leave their drives for good, however short it was.
+    epoch: u64,
 }
 
 /// What the poll thread and the drive threads share.
@@ -148,75 +197,111 @@ struct Shared {
 pub fn run(
     load: impl Fn() -> Result<Config, String>,
     list: impl Fn() -> Vec<DriveId>,
-    log: &(dyn Fn(&str) + Sync),
+    host: &dyn Host,
     pause: Duration,
 ) -> ! {
     let mut last = String::new();
     loop {
-        let why = match load().and_then(|c| Client::new(&c)) {
-            Ok(client) => session(&client, &list, log),
-            Err(e) => e,
+        let client = load().and_then(|c| Client::new(&c).map(|client| (c, client)));
+        let (link, why) = match client {
+            Ok((config, client)) => match session(&config, &client, &load, &list, host) {
+                Over::Refused(code, why) => (Link::Refused(code), why),
+                Over::Changed => continue,
+            },
+            Err(e) => (Link::Unpaired, e),
         };
+        host.status(Status {
+            link,
+            paused: host.paused(),
+            drives: Vec::new(),
+            damaged: false,
+        });
         if why != last {
-            log(&why);
+            host.log(&why);
             last = why;
         }
-        thread::sleep(pause);
+        host.rest(pause);
     }
 }
 
-/// Works for the server until it refuses this agent; returns why. No drive is read any more then.
+/// Works for the server until it refuses this agent or `load` gives another configuration. No drive is read any more then.
 fn session(
+    config: &Config,
     client: &Client,
+    load: &impl Fn() -> Result<Config, String>,
     list: &impl Fn() -> Vec<DriveId>,
-    log: &(dyn Fn(&str) + Sync),
-) -> String {
+    host: &dyn Host,
+) -> Over {
     let shared = Shared::default();
     thread::scope(|scope| {
         let mut threads: HashMap<String, thread::ScopedJoinHandle<()>> = HashMap::new();
         let mut away = Backoff::default();
-        let mut connected = false;
+        let mut link = Link::Connecting;
         loop {
             let found: Vec<_> = list().into_iter().take(MAX_DRIVES).collect();
-            shared.set_drives(&found);
-            for id in found {
-                if threads.get(&id.id).is_none_or(|t| t.is_finished()) {
-                    let watcher = Watcher {
-                        shared: &shared,
-                        client,
-                        log,
-                        id: id.id.clone(),
-                        model: id.model,
-                    };
-                    threads.insert(id.id, scope.spawn(move || watcher.watch()));
+            let paused = host.paused();
+            let reports = if paused {
+                shared.release();
+                let report = |id| Report::new(id, DriveState::Error, Some("paused"));
+                found.iter().map(report).collect()
+            } else {
+                shared.set_drives(&found);
+                for id in found {
+                    if threads.get(&id.id).is_none_or(|t| t.is_finished()) {
+                        let watcher = Watcher {
+                            shared: &shared,
+                            client,
+                            host,
+                            epoch: shared.lock().epoch,
+                            id: id.id.clone(),
+                            model: id.model,
+                        };
+                        threads.insert(id.id, scope.spawn(move || watcher.watch()));
+                    }
                 }
-            }
-            let body =
-                json!({"protocol": PROTOCOL, "version": VERSION, "drives": shared.reports()});
+                shared.reports()
+            };
+            host.status(shared.status(&link, paused, &reports));
+            let body = json!({"protocol": PROTOCOL, "version": VERSION, "drives": reports});
+            let was = link.clone();
             let wait = match client.post::<PollAnswer>("/api/agent/poll", &body) {
                 Ok(answer) => {
-                    if !connected {
-                        log("connected to ImmaScan");
+                    if link != Link::Connected {
+                        host.log("connected to ImmaScan");
                     }
-                    (connected, away) = (true, Backoff::default());
+                    (link, away) = (Link::Connected, Backoff::default());
                     let wait = Duration::from_secs_f64(answer.poll_s.clamp(0.1, 60.0));
                     shared.follow(answer);
                     wait
                 }
                 Err(Failure::Away(e)) => {
-                    if connected || away == Backoff::default() {
-                        log(&format!("cannot reach ImmaScan, trying again: {e}"));
+                    if link == Link::Connected || away == Backoff::default() {
+                        host.log(&format!("cannot reach ImmaScan, trying again: {e}"));
                     }
-                    connected = false;
+                    link = Link::Away;
                     away.next()
                 }
                 Err(Failure::Refused(status, code)) => {
-                    shared.halt(refusal(status, &code));
+                    shared.refused(status, &code);
                     Duration::ZERO
                 }
             };
-            if let Some(why) = shared.rest(wait) {
-                return why;
+            if link != was {
+                host.status(shared.status(&link, paused, &reports));
+            }
+            let until = Instant::now() + wait;
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                let news = shared.rest(left.min(LOOK));
+                if load().ok().as_ref() != Some(config) {
+                    shared.halt(Over::Changed);
+                }
+                if let Some(over) = shared.lock().halt.clone() {
+                    return over;
+                }
+                if news || left <= LOOK || host.paused() != paused {
+                    break;
+                }
             }
         }
     })
@@ -249,9 +334,38 @@ impl Shared {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn halt(&self, why: String) {
-        self.lock().halt.get_or_insert(why);
+    fn halt(&self, over: Over) {
+        self.lock().halt.get_or_insert(over);
         self.changed.notify_all();
+    }
+
+    fn refused(&self, status: u16, code: &str) {
+        self.halt(Over::Refused(code.into(), refusal(status, code)));
+    }
+
+    /// Every thread leaves its drive and closes it.
+    fn release(&self) {
+        let mut inner = self.lock();
+        inner.drives.clear();
+        inner.epoch += 1;
+        inner.news = false; // of the drives that are gone from here
+        drop(inner);
+        self.changed.notify_all();
+    }
+
+    fn status(&self, link: &Link, paused: bool, reports: &[Report]) -> Status {
+        let inner = self.lock();
+        let line = |r: &Report| DriveLine {
+            model: r.model.clone(),
+            state: r.state,
+            percent: inner.drives.get(&r.id).and_then(|s| s.percent),
+        };
+        Status {
+            link: link.clone(),
+            paused,
+            drives: reports.iter().map(line).collect(),
+            damaged: inner.drives.values().any(|s| s.damaged),
+        }
     }
 
     fn set_drives(&self, found: &[DriveId]) {
@@ -262,17 +376,10 @@ impl Shared {
         for f in found {
             let slot = inner.drives.entry(f.id.clone()).or_insert_with(|| Slot {
                 id: f.clone(),
-                report: Report {
-                    id: f.id.clone(),
-                    model: f.model.clone(),
-                    state: DriveState::Loading,
-                    disc_id: None,
-                    pass: None,
-                    lba: None,
-                    bytes_per_s: None,
-                    error: None,
-                },
+                report: Report::new(f, DriveState::Loading, None),
                 want: None,
+                percent: None,
+                damaged: false,
             });
             slot.id = f.clone();
         }
@@ -303,14 +410,14 @@ impl Shared {
         self.changed.notify_all();
     }
 
-    /// The poll thread's pause: ends early when a drive has news.
-    fn rest(&self, wait: Duration) -> Option<String> {
+    /// The poll thread's pause: ends early when a drive has news, which it returns, or the session is over.
+    fn rest(&self, wait: Duration) -> bool {
         let quiet = |inner: &mut Inner| !inner.news && inner.halt.is_none();
         let (inner, _) = self
             .changed
             .wait_timeout_while(self.lock(), wait, quiet)
             .unwrap_or_else(PoisonError::into_inner);
-        inner.halt.clone()
+        inner.news
     }
 }
 
@@ -318,19 +425,24 @@ impl Shared {
 struct Watcher<'a> {
     shared: &'a Shared,
     client: &'a Client,
-    log: &'a (dyn Fn(&str) + Sync),
+    host: &'a dyn Host,
+    epoch: u64,
     id: String,
     model: String,
 }
 
 /// How one attempt at a disc ended.
 enum End {
-    Finished(&'static str),
+    /// Read to the end; this many sectors are bad.
+    Done(u64),
+    Broken,
     Stopped,
     /// The disc has the same table of contents as the record, but other data; the record it got.
     OtherDisc(String),
-    /// The disc of the run is not in the drive any more, or not as it was reported.
-    Gone(&'static str),
+    /// The disc of the run is not in the drive any more.
+    TakenOut,
+    /// It is a Video CD, which was not reported.
+    VideoCd,
     /// Nobody watched the drive for a while, or it says that its disc changed: the next attempt looks what is in it.
     Unsure,
 }
@@ -469,8 +581,22 @@ impl Watcher<'_> {
                     self.finish(want, STOPPED);
                     break;
                 }
-                Ok(End::Gone(why)) => {
-                    self.log(&format!("disc {} {why}", want.disc_id));
+                Ok(End::TakenOut) => {
+                    self.log(&format!(
+                        "disc {} is not in the drive any more",
+                        want.disc_id
+                    ));
+                    if !self.left() {
+                        self.host.notice(Notice::DiscTakenOut);
+                    }
+                    self.finish(want, "no_medium");
+                    return None;
+                }
+                Ok(End::VideoCd) => {
+                    self.log(&format!(
+                        "disc {} is a Video CD, which did not show before: read it again",
+                        want.disc_id
+                    ));
                     self.finish(want, "no_medium");
                     return None;
                 }
@@ -480,9 +606,19 @@ impl Watcher<'_> {
                     self.finish(want, STOPPED);
                     break;
                 }
-                Ok(End::Finished(outcome)) => {
-                    self.log(&format!("finished: {outcome}"));
-                    self.finish(want, outcome);
+                Ok(End::Done(bad_sectors)) => {
+                    self.log("finished: done");
+                    self.set_damaged(bad_sectors > 0);
+                    self.host.notice(Notice::ReadEnded {
+                        label: info.label.clone(),
+                        bad_sectors,
+                    });
+                    self.finish(want, DONE);
+                    break;
+                }
+                Ok(End::Broken) => {
+                    self.log("finished: drive_error");
+                    self.finish(want, "drive_error");
                     break;
                 }
                 Err(Failure::Away(e)) => {
@@ -516,7 +652,6 @@ impl Watcher<'_> {
         want: &Want,
         strikes: &mut Strikes,
     ) -> Result<End, Failure> {
-        const GONE: End = End::Gone("is not in the drive any more");
         // First, since the answer may take long, and the drive rests while the server is away.
         let path = format!("/api/agent/discs/{}", want.disc_id);
         let MapAnswer {
@@ -530,12 +665,10 @@ impl Watcher<'_> {
         let (drive, info) = match self.describe_again(device) {
             // The drive reads these tracks as zeros, and the server would take them for the files: it has to hear of it first.
             Ok((_, now)) if video_tracks(&now) > video_tracks(known) => {
-                return Ok(End::Gone(
-                    "is a Video CD, which did not show before: read it again",
-                ));
+                return Ok(End::VideoCd);
             }
             Ok((drive, now)) if same_description(known, &now) => (drive, now),
-            Ok(_) | Err(ReadError::NoMedium | ReadError::Changed) => return Ok(GONE),
+            Ok(_) | Err(ReadError::NoMedium | ReadError::Changed) => return Ok(End::TakenOut),
             Err(ReadError::Medium) => return Ok(self.broken("the table of contents does not read")),
             Err(ReadError::Device(e)) => return Ok(self.broken(&e)),
         };
@@ -560,13 +693,15 @@ impl Watcher<'_> {
                 return Ok(End::OtherDisc(disc_id));
             }
             Err(ReadError::Device(e)) => return Ok(self.broken(&e)),
-            Err(_) => return Ok(GONE),
+            Err(_) => return Ok(End::TakenOut),
         }
         let mut sink = HttpSink {
             watcher: self,
             want,
             path,
             paused: &paused,
+            sectors: map.sectors(),
+            tried: map.count(State::Good) + map.count(State::Bad),
             failure: None,
         };
         let outcome = recover(&mut drive, &mut map, &mut sink);
@@ -574,10 +709,10 @@ impl Watcher<'_> {
             return Err(failure);
         }
         Ok(match outcome {
-            Outcome::Done => End::Finished("done"),
+            Outcome::Done => End::Done(map.count(State::Bad)),
             Outcome::Stopped => End::Stopped,
             Outcome::Changed => End::Unsure,
-            Outcome::NoMedium => GONE,
+            Outcome::NoMedium => End::TakenOut,
             Outcome::Device(e) => self.broken(&e),
             Outcome::Sink(e) => return Err(Failure::Away(e.0)),
         })
@@ -605,11 +740,16 @@ impl Watcher<'_> {
 
     fn broken(&self, error: &str) -> End {
         self.log(&format!("the drive failed: {error}"));
-        End::Finished("drive_error")
+        End::Broken
     }
 
     /// Until it arrived, or the server wants nothing more: it would show the disc as being read for ever.
+    /// After a pause or the end of the session only a finished disc is news: anything else would end the user's wish, which
+    /// waits for this drive.
     fn finish(&self, want: &Want, outcome: &str) {
+        if outcome != DONE && self.left() {
+            return;
+        }
         let path = format!("/api/agent/discs/{}/finish", want.disc_id);
         let body = json!({"run": want.run, "outcome": outcome});
         let mut away = Backoff::default();
@@ -627,14 +767,23 @@ impl Watcher<'_> {
     /// A no that is about this computer, not about the disc, ends everything.
     fn refused(&self, status: u16, code: &str) {
         if matches!(status, 401 | 403 | 426) {
-            self.shared.halt(refusal(status, code));
+            self.shared.refused(status, code);
         }
     }
 
-    /// `f` of this drive; none when it is unplugged or the session is over.
+    /// Must this thread leave its drive, for a reason that has nothing to do with the drive?
+    fn left(&self) -> bool {
+        self.left_in(&self.shared.lock())
+    }
+
+    fn left_in(&self, inner: &Inner) -> bool {
+        inner.halt.is_some() || inner.epoch != self.epoch
+    }
+
+    /// `f` of this drive; none when it is unplugged, given up for a pause, or the session is over.
     fn slot<T>(&self, f: impl FnOnce(&Slot) -> T) -> Option<T> {
         let inner = self.shared.lock();
-        if inner.halt.is_some() {
+        if self.left_in(&inner) {
             return None;
         }
         inner.drives.get(&self.id).map(f)
@@ -648,7 +797,7 @@ impl Watcher<'_> {
     fn rest(&self, wait: Duration, quiet: impl Fn(&Slot) -> bool) {
         let shared = self.shared;
         let sleep = |inner: &mut Inner| {
-            inner.halt.is_none() && inner.drives.get(&self.id).is_some_and(&quiet)
+            !self.left_in(inner) && inner.drives.get(&self.id).is_some_and(&quiet)
         };
         drop(
             shared
@@ -660,7 +809,8 @@ impl Watcher<'_> {
     /// Returns whether that was news, which the server then gets at once.
     fn report(&self, state: DriveState, disc_id: Option<&str>, error: Option<&str>) -> bool {
         let mut inner = self.shared.lock();
-        let Some(slot) = inner.drives.get_mut(&self.id) else {
+        let paused = inner.epoch != self.epoch; // the drive may have a new thread already
+        let Some(slot) = inner.drives.get_mut(&self.id).filter(|_| !paused) else {
             return false;
         };
         let old = slot.report.clone();
@@ -673,6 +823,8 @@ impl Watcher<'_> {
             bytes_per_s: None,
             ..old.clone()
         };
+        slot.percent = None;
+        slot.damaged &= state == DriveState::Ready;
         let new = &slot.report;
         let news = (old.state, &old.disc_id, &old.error) != (new.state, &new.disc_id, &new.error);
         if news {
@@ -680,6 +832,15 @@ impl Watcher<'_> {
             self.shared.changed.notify_all();
         }
         news
+    }
+
+    fn set_damaged(&self, damaged: bool) {
+        let mut inner = self.shared.lock();
+        if !self.left_in(&inner)
+            && let Some(slot) = inner.drives.get_mut(&self.id)
+        {
+            slot.damaged = damaged;
+        }
     }
 
     fn cannot_open(&self, id: &DriveId, e: &io::Error) {
@@ -690,10 +851,12 @@ impl Watcher<'_> {
             "drive_error"
         };
         if self.report(DriveState::Error, None, Some(code)) {
-            let hint = if denied {
-                "; the user must be in the drive's group (cdrom)"
-            } else {
-                ""
+            let hint = match denied {
+                true if cfg!(windows) => {
+                    "; sign in at the computer itself, not over Remote Desktop"
+                }
+                true => "; the user must be in the drive's group (cdrom)",
+                false => "",
             };
             self.log(&format!("cannot open {}: {e}{hint}", id.dev.display()));
         }
@@ -707,7 +870,7 @@ impl Watcher<'_> {
     }
 
     fn log(&self, text: &str) {
-        (self.log)(&format!("{}: {text}", self.model));
+        self.host.log(&format!("{}: {text}", self.model));
     }
 }
 
@@ -878,6 +1041,9 @@ struct HttpSink<'a> {
     want: &'a Want,
     path: String,
     paused: &'a Cell<bool>,
+    sectors: u64,
+    /// Good and bad ones.
+    tried: u64,
     /// The end of the attempt.
     failure: Option<Failure>,
 }
@@ -907,23 +1073,30 @@ impl HttpSink<'_> {
 impl Sink for HttpSink<'_> {
     fn good(&mut self, lba: u64, data: &[u8]) -> Result<(), SinkError> {
         let path = format!("{}/sectors/{lba}", self.path);
-        self.send(|client| client.put(&path, data))
+        self.send(|client| client.put(&path, data))?;
+        self.tried += (data.len() / SECTOR) as u64;
+        Ok(())
     }
 
     fn mark(&mut self, ranges: &[(u64, u64, State)]) -> Result<(), SinkError> {
         let path = format!("{}/marks", self.path);
         let body = json!({"ranges": ranges});
-        self.send(|client| client.tell(&path, &body))
+        self.send(|client| client.tell(&path, &body))?;
+        let bad = ranges.iter().filter(|(_, _, state)| *state == State::Bad);
+        self.tried += bad.map(|(_, count, _)| count).sum::<u64>();
+        Ok(())
     }
 
     fn progress(&mut self, p: Progress) -> Control {
         let mut inner = self.watcher.shared.lock();
-        let halted = inner.halt.is_some();
+        let left = self.watcher.left_in(&inner);
         match inner.drives.get_mut(&self.watcher.id) {
-            Some(slot) if !halted && slot.wants(self.want) => {
+            Some(slot) if !left && slot.wants(self.want) => {
                 slot.report.pass = Some(p.pass);
                 slot.report.lba = Some(p.lba);
                 slot.report.bytes_per_s = Some(p.bytes_per_s);
+                let percent = self.tried * 100 / self.sectors.max(1);
+                slot.percent = Some(percent.min(100) as u8);
                 Control::Continue
             }
             _ => Control::Stop,

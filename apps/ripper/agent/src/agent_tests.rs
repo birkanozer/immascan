@@ -5,7 +5,7 @@ use std::net::{TcpListener, TcpStream};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
 
 use ripper_core::drive::fake::FakeDrive;
@@ -53,6 +53,8 @@ struct Server {
     /// This drive disappears before the next answer to GET map.
     pull: Option<PathBuf>,
     maps: u32,
+    /// So many answers to GET map come only after the agent had time to hear of a pause.
+    slow_maps: u32,
     finish_fails: u32,
     revoked: bool,
     puts: Vec<(usize, Range<u64>)>,
@@ -62,12 +64,42 @@ struct Server {
 
 struct Test {
     server: Arc<Mutex<Server>>,
-    client: Client,
+    /// None after unpairing.
+    config: Mutex<Option<Config>>,
     disc: PathBuf,
     /// The drive's device file.
     dev: Mutex<PathBuf>,
+    unplugged: AtomicBool,
     data: Vec<u8>,
+    paused: AtomicBool,
     log: Mutex<Vec<String>>,
+    statuses: Mutex<Vec<Status>>,
+    notices: Mutex<Vec<Notice>>,
+}
+
+impl Host for Test {
+    fn log(&self, line: &str) {
+        self.log.lock().unwrap().push(line.to_owned());
+    }
+
+    fn paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    fn status(&self, status: Status) {
+        self.statuses.lock().unwrap().push(status);
+    }
+
+    fn notice(&self, notice: Notice) {
+        self.notices.lock().unwrap().push(notice);
+    }
+
+    /// Until a computer without a key gets one.
+    fn rest(&self, _: Duration) {
+        while self.config.lock().unwrap().is_none() {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 impl Test {
@@ -102,11 +134,15 @@ impl Test {
         };
         Self {
             server,
-            client: Client::new(&config).unwrap(),
+            config: Mutex::new(Some(config)),
             dev: Mutex::new(disc.clone()),
+            unplugged: AtomicBool::new(false),
             disc,
             data,
+            paused: AtomicBool::new(false),
             log: Mutex::new(Vec::new()),
+            statuses: Mutex::new(Vec::new()),
+            notices: Mutex::new(Vec::new()),
         }
     }
 
@@ -114,18 +150,38 @@ impl Test {
         self.server.lock().unwrap()
     }
 
-    /// Runs the agent until `done`, then takes its key away and returns why it says it ended.
-    fn run(&self, mut done: impl FnMut(&mut Server) -> bool) -> String {
-        let list = || {
-            vec![DriveId {
-                id: "d1".into(),
-                model: "Drive".into(),
-                dev: self.dev.lock().unwrap().clone(),
-            }]
+    fn load(&self) -> Result<Config, String> {
+        self.config.lock().unwrap().clone().ok_or("no key".into())
+    }
+
+    fn list(&self) -> Vec<DriveId> {
+        let drive = DriveId {
+            id: "d1".into(),
+            model: "Drive".into(),
+            dev: self.dev.lock().unwrap().clone(),
         };
-        let log = |line: &str| self.log.lock().unwrap().push(line.to_owned());
+        let there = !self.unplugged.load(Ordering::Relaxed);
+        there.then_some(drive).into_iter().collect()
+    }
+
+    fn handles(&self) -> Handles {
+        HANDLES.lock().unwrap().as_ref().unwrap()[&self.disc]
+    }
+
+    /// Runs the agent until `done`, then takes its key away and returns why it says it ended.
+    fn run(&self, done: impl FnMut(&mut Server) -> bool) -> String {
+        match self.session(done) {
+            Over::Refused(_, why) => why,
+            Over::Changed => "changed".into(),
+        }
+    }
+
+    fn session(&self, mut done: impl FnMut(&mut Server) -> bool) -> Over {
+        let config = self.load().unwrap();
+        let client = Client::new(&config).unwrap();
         thread::scope(|scope| {
-            let agent = scope.spawn(|| session(&self.client, &list, &log));
+            let agent =
+                scope.spawn(|| session(&config, &client, &|| self.load(), &|| self.list(), self));
             let start = Instant::now();
             while !agent.is_finished() && !done(&mut self.server()) {
                 let late = start.elapsed() > Duration::from_secs(30);
@@ -321,6 +377,11 @@ fn serve(server: &Mutex<Server>, stream: TcpStream) {
     if method == "PUT" && std::mem::take(&mut server.lock().unwrap().slow) {
         thread::sleep(PAUSE + Duration::from_millis(500));
     }
+    if path.ends_with("/map") {
+        let left = server.lock().unwrap().slow_maps;
+        server.lock().unwrap().slow_maps = left.saturating_sub(1);
+        thread::sleep(Duration::from_millis(if left > 0 { 1500 } else { 0 }));
+    }
     if json["detail"].is_string() {
         json["type"] = "about:blank".into();
     }
@@ -466,13 +527,12 @@ fn the_drive_is_left_alone_until_the_map_is_there() {
 fn the_old_handle_is_closed_before_the_new_one_opens() {
     let test = Test::new(1);
     test.run(|s| s.finished("done"));
-    let all = HANDLES.lock().unwrap();
     let want = Handles {
         opened: 2,
         now: 0,
         most: 1,
     };
-    assert_eq!(all.as_ref().unwrap()[&test.disc], want);
+    assert_eq!(test.handles(), want);
 }
 
 #[test]
@@ -520,11 +580,10 @@ fn a_drive_under_another_device_name_is_used_there() {
 
 #[test]
 fn finish_is_repeated_only_while_the_disc_is_wanted() {
-    let finishes = |s: &Server| s.posts.iter().filter(|p| p.0.ends_with("finish")).count();
     let test = Test::new(1);
     test.server().finish_fails = 1;
     test.run(|s| s.want.is_none());
-    assert_eq!(finishes(&test.server()), 2);
+    assert_eq!(finishes(&test.server()).len(), 2);
 
     let test = Test::new(40);
     test.server().finish_fails = u32::MAX;
@@ -534,7 +593,7 @@ fn finish_is_repeated_only_while_the_disc_is_wanted() {
         }
         s.want.is_none() && s.drive["state"] == "ready"
     });
-    assert_eq!(finishes(&test.server()), 1);
+    assert_eq!(finishes(&test.server()).len(), 1);
 }
 
 /// How often the drive announced its disc. Only sector 1000, which is why, may be missing at the end.
@@ -808,4 +867,171 @@ fn a_disc_that_cannot_be_compared_is_the_same_only_by_its_volume_descriptors() {
     assert!(same(&info, &[check(0, "x")], Some("v")));
     assert!(!same(&info, &[check(0, "x")], Some("w")));
     assert!(!same(&info, &[check(0, "x")], None));
+}
+
+fn finishes(server: &Server) -> Vec<&Value> {
+    let finish = |p: &&(String, Value)| p.0.ends_with("/finish");
+    let all = server.posts.iter().filter(finish);
+    all.map(|p| &p.1["outcome"]).collect()
+}
+
+#[test]
+fn pause_keeps_the_wish_and_sends_no_finish() {
+    let test = Test::new(40);
+    test.run(|s| {
+        if !s.puts.is_empty() {
+            test.paused.store(true, Ordering::Relaxed);
+        }
+        s.drive["error"] == "paused" && test.handles().now == 0
+    });
+    let server = test.server();
+    assert!(finishes(&server).is_empty() && server.want.is_some());
+    let good = server.discs[0].as_ref().unwrap().map.count(State::Good);
+    assert!(good > 0 && good < server.sectors, "{good}");
+}
+
+/// The pause comes before the drive is opened for the run, and is over before the thread that reads notices.
+#[test]
+fn a_short_pause_before_the_first_sector_keeps_the_wish() {
+    let test = Test::new(1);
+    test.server().slow_maps = 1;
+    let mut paused = false;
+    test.run(|s| {
+        if s.maps == 1 && !paused {
+            paused = true;
+            test.paused.store(true, Ordering::Relaxed);
+        }
+        if s.drive["error"] == "paused" {
+            test.paused.store(false, Ordering::Relaxed);
+        }
+        s.finished("done")
+    });
+    assert_eq!(finishes(&test.server()), ["done"]);
+    assert_eq!(test.handles().most, 1);
+}
+
+#[test]
+fn resume_reads_only_what_is_missing() {
+    let test = Test::new(20);
+    let mut paused = 0;
+    test.run(|s| {
+        if s.puts.len() == 1 && paused == 0 {
+            paused = 1;
+            test.paused.store(true, Ordering::Relaxed);
+        }
+        if s.drive["error"] == "paused" && paused == 1 && test.handles().now == 0 {
+            paused = 2;
+            test.paused.store(false, Ordering::Relaxed);
+        }
+        s.finished("done")
+    });
+    let server = test.server();
+    assert_eq!((paused, finishes(&server)), (2, vec![&json!("done")]));
+    assert!(server.discs[0].as_ref().unwrap().image == test.data);
+    let sent: u64 = server.puts.iter().map(|(_, r)| r.end - r.start).sum();
+    assert_eq!(sent, server.sectors);
+}
+
+#[test]
+fn an_unplugged_drive_still_ends_the_run() {
+    let test = Test::new(40);
+    test.run(|s| {
+        if !s.puts.is_empty() {
+            test.unplugged.store(true, Ordering::Relaxed);
+        }
+        s.want.is_none() && test.handles().now == 0
+    });
+    assert_eq!(finishes(&test.server()), ["drive_error"]);
+}
+
+#[test]
+fn a_paused_agent_reports_its_drives_as_paused() {
+    let test = Test::new(1);
+    test.paused.store(true, Ordering::Relaxed);
+    test.run(|s| s.drive["error"] == "paused");
+    let server = test.server();
+    let drive = json!({"id": "d1", "model": "Drive", "state": "error", "disc_id": null, "pass": null, "lba": null,
+        "bytes_per_s": null, "error": "paused"});
+    assert_eq!((&server.drive, server.maps), (&drive, 0));
+    assert!(test.statuses.lock().unwrap().iter().all(|s| s.paused));
+}
+
+#[test]
+fn unpair_during_a_read_stops_within_one_read() {
+    let test = Test::new(40);
+    let over = test.session(|s| {
+        if !s.puts.is_empty() {
+            *test.config.lock().unwrap() = None;
+        }
+        false // it has to end by itself
+    });
+    assert!(matches!(over, Over::Changed));
+    let server = test.server();
+    assert!(finishes(&server).is_empty() && server.want.is_some());
+    assert!(server.puts.len() < 10 && test.handles().now == 0);
+}
+
+#[test]
+fn pairing_again_wakes_the_loop() {
+    let test: &'static Test = Box::leak(Box::new(Test::new(1)));
+    let config = test.config.lock().unwrap().take();
+    // never ends, like the program
+    thread::spawn(|| run(|| test.load(), || test.list(), test, REFUSED_PAUSE));
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(30), "{what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let link = || test.statuses.lock().unwrap().last().map(|s| s.link.clone());
+    wait("unpaired", &|| link() == Some(Link::Unpaired));
+    *test.config.lock().unwrap() = config;
+    wait("connected", &|| link() == Some(Link::Connected));
+    *test.config.lock().unwrap() = None;
+    wait("unpaired again", &|| link() == Some(Link::Unpaired));
+    fs::remove_file(&test.disc).unwrap();
+}
+
+#[test]
+fn a_read_with_bad_sectors_gives_one_notice_with_their_number() {
+    let test = Test::new(8);
+    fs::write(test.disc.with_extension("restless"), "").unwrap(); // sector 1000 does not read in the end
+    test.run(|s| s.finished("done") && s.drive["state"] == "ready");
+    let ended = Notice::ReadEnded {
+        label: None,
+        bad_sectors: 1,
+    };
+    assert_eq!(*test.notices.lock().unwrap(), [ended]);
+    let statuses = test.statuses.lock().unwrap();
+    let last = statuses.last().unwrap();
+    assert!(last.damaged && last.drives[0].percent.is_none());
+    let percent = statuses.iter().filter_map(|s| s.drives.first()?.percent);
+    let percent: Vec<_> = percent.collect();
+    assert!(
+        percent.is_sorted() && percent.last() > Some(&50),
+        "{percent:?}"
+    );
+}
+
+#[test]
+fn a_disc_taken_out_during_a_read_gives_one_notice() {
+    let test = Test::new(40);
+    test.run(|s| {
+        if !s.puts.is_empty() {
+            let _ = fs::remove_file(&test.disc);
+        }
+        s.finished("no_medium")
+    });
+    assert_eq!(*test.notices.lock().unwrap(), [Notice::DiscTakenOut]);
+}
+
+#[test]
+fn the_key_is_in_no_status_and_no_notice() {
+    let test = Test::new(8);
+    test.server().trouble = vec![Trouble::DropTheRequest];
+    test.run(|s| s.finished("done"));
+    let (statuses, notices) = (test.statuses.lock().unwrap(), test.notices.lock().unwrap());
+    assert!(statuses.len() > 1 && notices.len() == 1);
+    assert!(!format!("{statuses:?} {notices:?}").contains(KEY));
 }
