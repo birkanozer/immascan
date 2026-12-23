@@ -11,9 +11,14 @@ test-drive = []
 
 [dependencies]
 ripper-core.workspace = true
+ripper-desktop.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 # ring, not ureq's default aws-lc: half the size, and it cross-compiles with Debian's gcc
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
+[build-dependencies]
+# icon, version and manifest of the Windows program
+winresource = "0.1.34"

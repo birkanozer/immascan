@@ -12,6 +12,7 @@ use ripper_core::drive::fake::FakeDrive;
 use serde_json::Value;
 
 use super::*;
+use crate::file_drive::{HANDLES, Handles};
 
 const KEY: &str = "test-key-that-must-never-be-logged"; // leak-scan: allow
 const MIB: usize = 1 << 20;
@@ -49,6 +50,8 @@ struct Server {
     drop_mismatch: bool,
     /// GET map is not answered.
     no_map: bool,
+    /// This drive disappears before the next answer to GET map.
+    pull: Option<PathBuf>,
     maps: u32,
     finish_fails: u32,
     revoked: bool,
@@ -227,6 +230,9 @@ impl Server {
             }
             ("GET", ["discs", _, "map"]) => {
                 self.maps += 1;
+                if let Some(dev) = self.pull.take() {
+                    fs::rename(&dev, dev.with_extension("away")).unwrap();
+                }
                 if self.no_map {
                     return None;
                 }
@@ -454,6 +460,37 @@ fn the_drive_is_left_alone_until_the_map_is_there() {
         s.finished("done") || s.finished("no_medium")
     });
     assert!(test.server().finished("done"));
+}
+
+#[test]
+fn the_old_handle_is_closed_before_the_new_one_opens() {
+    let test = Test::new(1);
+    test.run(|s| s.finished("done"));
+    let all = HANDLES.lock().unwrap();
+    let want = Handles {
+        opened: 2,
+        now: 0,
+        most: 1,
+    };
+    assert_eq!(all.as_ref().unwrap()[&test.disc], want);
+}
+
+#[test]
+fn a_drive_that_does_not_open_again_ends_the_run_once_and_is_tried_again() {
+    let test = Test::new(1);
+    test.server().pull = Some(test.disc.clone());
+    let mut said_error = false;
+    test.run(|s| {
+        if !said_error && s.finished("drive_error") && s.drive["error"] == "drive_error" {
+            said_error = true;
+            fs::rename(test.disc.with_extension("away"), &test.disc).unwrap();
+        }
+        said_error && s.drive["state"] == "ready"
+    });
+    let server = test.server();
+    let finishes = server.posts.iter().filter(|p| p.0.ends_with("finish"));
+    assert_eq!((finishes.count(), server.maps), (1, 1));
+    assert!(server.puts.is_empty());
 }
 
 #[test]

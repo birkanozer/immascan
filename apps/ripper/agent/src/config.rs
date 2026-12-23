@@ -1,6 +1,7 @@
 //! Which server this computer sends to, and its key.
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::{env, io};
@@ -23,6 +24,11 @@ fn path() -> Result<PathBuf, String> {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
+    if cfg!(windows) {
+        return dir("LOCALAPPDATA")
+            .map(|d| d.join("immascan-ripper").join("config.json"))
+            .ok_or_else(|| "LOCALAPPDATA is not set".into());
+    }
     dir("XDG_CONFIG_HOME")
         .or_else(|| dir("HOME").map(|h| h.join(".config")))
         .map(|d| d.join("immascan-ripper/config.json"))
@@ -52,7 +58,7 @@ pub fn load() -> Result<Config, String> {
     serde_json::from_slice(&text).map_err(|_| format!("{} is damaged, pair again", path.display()))
 }
 
-/// Replaces the file as a whole, readable by its owner only from the start.
+/// Replaces the file as a whole, readable by its owner only from the start. On Windows the user's own folder sees to that.
 pub fn save(config: &Config) -> Result<(), String> {
     let path = path()?;
     write(&path, config).map_err(|e| format!("{}: {e}", path.display()))
@@ -60,18 +66,17 @@ pub fn save(config: &Config) -> Result<(), String> {
 
 fn write(path: &std::path::Path, config: &Config) -> io::Result<()> {
     if let Some(dir) = path.parent() {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder.recursive(true).create(dir)?;
     }
     let part = path.with_extension("part");
     let _ = fs::remove_file(&part); // an old one could have other rights
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&part)?;
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.write(true).create_new(true).open(&part)?;
     file.write_all(&serde_json::to_vec(config)?)?;
     file.sync_all()?;
     fs::rename(part, path)
@@ -109,7 +114,6 @@ pub fn check_tls(url: &str, with_ca: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn config_file_is_private_and_reads_back() {
@@ -122,10 +126,12 @@ mod tests {
                 ca_cert: None,
             };
             write(&path, &config).unwrap();
-            assert_eq!(
-                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
             let read: Config = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             assert!(read == config);
         }

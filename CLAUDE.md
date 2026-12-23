@@ -33,7 +33,7 @@ Self-hosted, container-only web app for digitizing old printed photos: scan seve
 
 Feature work follows the global **`feature-workflow`** skill (`~/.claude/skills/`). Keys it reads:
 
-- gate: uv run ruff check . && uv run ruff format --check . ::: uv run mypy ::: uv run pytest -q -n 6 --dist load ::: (cd apps/web && bun run lint && bun run typecheck && bun test) ::: uv run python scripts/check_fixtures.py && uv run python scripts/leak_scan.py ::: scripts/cargo.sh fmt --check && scripts/cargo.sh clippy --all-targets -- -D warnings && scripts/cargo.sh test && scripts/cargo.sh deny check licenses
+- gate: uv run ruff check . && uv run ruff format --check . ::: uv run mypy ::: uv run pytest -q -n 6 --dist load ::: (cd apps/web && bun run lint && bun run typecheck && bun test) ::: uv run python scripts/check_fixtures.py && uv run python scripts/leak_scan.py ::: scripts/cargo.sh fmt --check && scripts/cargo.sh clippy --all-targets -- -D warnings && scripts/cargo.sh clippy --target x86_64-pc-windows-gnullvm --workspace --lib --bins --examples -- -D warnings && scripts/cargo.sh test && scripts/cargo.sh deny check licenses
 - quick: uv run ruff check {files} ::: uv run pytest -q -x {tests}   # web tasks: (cd apps/web && bun test <file>)
 - version-files: none
 - plan-naming: stamped             # plans/<STAMP>_<slug>/, STAMP = date -u +%Y%m%d_%H%M at creation

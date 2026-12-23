@@ -1,11 +1,12 @@
 # apps/ripper
 
-Optical disc reader in Rust. `core` (`ripper-core`, library): sector map, recovery engine, drives, disc description, ISO 9660 and UDF, file index. `agent` (binary `immascan-ripper`): `pair`, `run`, `index`. The core API owns image and map; the agent only polls and sends sectors.
+Optical disc reader in Rust. `core` (`ripper-core`, library): sector map, recovery engine, drives, disc description, ISO 9660 and UDF, file index. `agent` (binary `immascan-ripper`): `pair`, `run`, `index`. `desktop` (library `ripper-desktop`): what the window and tray icon of the Windows program show and ask for; no HTTP, no discs. In `core/src/drive`, `mmc.rs` holds the commands, recovery and sense handling for all systems; `linux.rs` only finds drives and sends commands. The core API owns image and map; the agent only polls and sends sectors.
 
 ## Commands (repo root, no Rust on the host)
 
 - `scripts/cargo.sh <cargo args>`: pinned container, runs as you, cache in `~/.cache/immascan/cargo`, output in `target/`. `test -p ripper-core`, `clippy --all-targets -- -D warnings`, `fmt --check`, `deny check licenses`. `CARGO_TARGET_DIR=$PWD/target/<name>` gives a parallel run its own output.
 - Static binary: `scripts/cargo.sh build --release --target x86_64-unknown-linux-musl`.
+- Windows: target `x86_64-pc-windows-gnullvm` (LLVM's mingw-w64, no GPL runtime), in the gate as `clippy --target … --workspace --lib --bins --examples`; not `--all-targets`, since `core/tests` uses Unix calls. `docker/build-ripper.sh windows` in the pinned Rust image makes the release program and its licence file.
 - Virtual-drive bench (outside the gate): `apps/ripper/vmtest/run.sh` boots QEMU with an IDE and two SCSI CD drives, injected read errors, an eject and an unplugged drive; prints `VMTEST PASS`.
 - The whole path in the same machine: `uv run python apps/ripper/vmtest/agent.py` runs `immascan-ripper run` as an ordinary user against the API of the checkout (insert, stop, resume, bad sectors, download, eject, another disc); prints `VMTEST AGENT PASS`. Without a machine, on an image file: `scripts/tests/test_ripper_e2e.py` (binary built with `--features test-drive`, which no release has).
 - A real drive without a server: build `--example read_disc -p ripper-core` for the musl target, then `read_disc /dev/sr0 FOLDER [retry]`. An interrupted read goes on when run again. It prints the disc description and every fault by command and sense code.

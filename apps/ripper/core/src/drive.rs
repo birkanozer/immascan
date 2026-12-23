@@ -2,6 +2,7 @@
 pub mod fake;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // until the system has its `Transport`
 pub mod mmc;
 
 use std::path::PathBuf;
@@ -50,6 +51,7 @@ pub struct DriveId {
 }
 
 /// `found` holds each drive and its place in the computer: some USB adapters all have the same serial number.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn distinct(mut found: Vec<(DriveId, String)>) -> Vec<DriveId> {
     let ids: Vec<String> = found.iter().map(|f| f.0.id.clone()).collect();
     for (drive, place) in &mut found {
@@ -58,4 +60,15 @@ pub(crate) fn distinct(mut found: Vec<(DriveId, String)>) -> Vec<DriveId> {
         }
     }
     found.into_iter().map(|f| f.0).collect()
+}
+
+// shortcut: no drives on other systems, replace when Windows (m38) and macOS (m39) get their `Transport`
+#[cfg(not(target_os = "linux"))]
+pub fn list(_: &std::path::Path) -> Vec<DriveId> {
+    Vec::new()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn open(_: &DriveId) -> std::io::Result<mmc::MmcDrive> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }

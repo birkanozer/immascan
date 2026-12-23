@@ -2,7 +2,7 @@
 //! For the VM bench (apps/ripper/vmtest) and for trying a real drive: `read_disc DEVICE FOLDER [retry]`.
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
-use std::os::unix::fs::FileExt;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -31,7 +31,8 @@ impl Folder {
 
 impl Sink for Folder {
     fn good(&mut self, lba: u64, data: &[u8]) -> Result<(), SinkError> {
-        let written = self.image.write_all_at(data, lba * SECTOR as u64);
+        let at = SeekFrom::Start(lba * SECTOR as u64);
+        let written = self.image.seek(at).and_then(|_| self.image.write_all(data));
         written.map_err(|e| SinkError(e.to_string()))?;
         let count = (data.len() / SECTOR) as u64;
         self.map.mark(lba, count, State::Good);

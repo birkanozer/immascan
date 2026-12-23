@@ -72,7 +72,11 @@ fn pair(address: &str, code: &str, ca_file: Option<&str>) -> Result<(), String> 
         key: String::new(),
         ca_cert: ca_file.map(read).transpose()?,
     };
-    let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let host = if cfg!(windows) {
+        env::var("COMPUTERNAME").unwrap_or_default()
+    } else {
+        fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default()
+    };
     let body = json!({"code": code, "host": host.trim(), "version": VERSION, "protocol": PROTOCOL});
     let answer: Paired = Client::new(&config)?
         .post("/api/agent/pair", &body)

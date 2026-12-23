@@ -66,6 +66,9 @@ fn open(id: &DriveId) -> io::Result<Box<dyn Device>> {
     Ok(Box::new(drive::open(id)?))
 }
 
+/// An open drive, and what it was opened as; none while it is closed.
+type Opened = Option<(DriveId, Box<dyn Device>)>;
+
 /// A drive as `poll` reports it.
 #[derive(Clone, Serialize)]
 struct Report {
@@ -347,7 +350,7 @@ struct Notes {
 
 impl Watcher<'_> {
     fn watch(&self) {
-        let mut device: Option<(DriveId, Box<dyn Device>)> = None;
+        let mut device: Opened = None;
         let mut disc: Option<(DiscInfo, String)> = None;
         let mut over = None; // the last run that ended here; the server may still name it once
         let mut away = Backoff::default();
@@ -422,7 +425,7 @@ impl Watcher<'_> {
             };
             self.report(DriveState::Reading, Some(&want.disc_id), None);
             let mut notes = Notes::default();
-            let id = self.read_disc(drive, &info, &want, &mut notes);
+            let id = self.read_disc(&mut device, &info, &want, &mut notes);
             self.log_faults(&notes.faults);
             over = Some(want.run);
             if id.is_some() {
@@ -439,7 +442,7 @@ impl Watcher<'_> {
     /// One run, to its end. Returns the disc's record, if it still has one.
     fn read_disc(
         &self,
-        drive: &mut Box<dyn Device>,
+        device: &mut Opened,
         info: &DiscInfo,
         want: &Want,
         notes: &mut Notes,
@@ -447,8 +450,9 @@ impl Watcher<'_> {
         self.log(&format!("reading disc {}", want.disc_id));
         let mut away = Backoff::default();
         loop {
-            let end = self.attempt(drive, info, want, &mut notes.strikes);
-            for (fault, n) in drive.faults() {
+            let end = self.attempt(device, info, want, &mut notes.strikes);
+            let faults = device.as_mut().map(|(_, drive)| drive.faults());
+            for (fault, n) in faults.unwrap_or_default() {
                 *notes.faults.entry(fault).or_default() += n;
             }
             match end {
@@ -507,7 +511,7 @@ impl Watcher<'_> {
 
     fn attempt(
         &self,
-        drive: &mut Box<dyn Device>,
+        device: &mut Opened,
         known: &DiscInfo,
         want: &Want,
         strikes: &mut Strikes,
@@ -523,14 +527,14 @@ impl Watcher<'_> {
         // Nobody watched the drive until now, and an open drive goes on with the description it has if the kernel took the
         // notice of a disc change.
         // What it says now counts from here on: it may no longer read a volume hash that `known` has.
-        let info = &match self.describe_again(drive) {
+        let (drive, info) = match self.describe_again(device) {
             // The drive reads these tracks as zeros, and the server would take them for the files: it has to hear of it first.
-            Ok(now) if video_tracks(&now) > video_tracks(known) => {
+            Ok((_, now)) if video_tracks(&now) > video_tracks(known) => {
                 return Ok(End::Gone(
                     "is a Video CD, which did not show before: read it again",
                 ));
             }
-            Ok(now) if same_description(known, &now) => now,
+            Ok((drive, now)) if same_description(known, &now) => (drive, now),
             Ok(_) | Err(ReadError::NoMedium | ReadError::Changed) => return Ok(GONE),
             Err(ReadError::Medium) => return Ok(self.broken("the table of contents does not read")),
             Err(ReadError::Device(e)) => return Ok(self.broken(&e)),
@@ -547,7 +551,7 @@ impl Watcher<'_> {
             suspect: None,
             log: &|text| self.log(text),
         };
-        match same_disc(&mut drive, info, &check, volume_sha256.as_deref()) {
+        match same_disc(&mut drive, &info, &check, volume_sha256.as_deref()) {
             Ok(true) => {}
             Err(ReadError::Changed) => return Ok(End::Unsure),
             Ok(false) => {
@@ -579,14 +583,21 @@ impl Watcher<'_> {
         })
     }
 
-    fn describe_again(&self, drive: &mut Box<dyn Device>) -> Result<DiscInfo, ReadError> {
+    /// Opens the drive anew. The old handle goes first, since macOS allows only one; without a new one `watch` goes on as with
+    /// a drive that never opened.
+    fn describe_again<'d>(
+        &self,
+        device: &'d mut Opened,
+    ) -> Result<(&'d mut Box<dyn Device>, DiscInfo), ReadError> {
         let unplugged = || ReadError::Device("unplugged".into());
         let id = self.slot(|s| s.id.clone()).ok_or_else(unplugged)?;
-        *drive = open(&id).map_err(|e| ReadError::Device(e.to_string()))?;
+        *device = None;
+        let drive = open(&id).map_err(|e| ReadError::Device(e.to_string()))?;
+        let (_, drive) = device.insert((id, drive));
         for _ in 0..30 {
             match drive.info() {
                 Err(ReadError::Changed) => self.rest(Duration::from_secs(1), |_| true), // spins up
-                other => return other,
+                other => return other.map(|info| (drive, info)),
             }
         }
         Err(ReadError::Changed)

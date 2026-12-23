@@ -17,6 +17,7 @@
 !Cargo.lock
 !rust-toolchain.toml
 !apps/ripper/core
+!apps/ripper/desktop
 !apps/ripper/agent
 !docker/build-ripper.sh
 !LICENSE.md
