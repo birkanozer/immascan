@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # cargo without Rust on the host: runs `cargo <args>` in a pinned rust container as the calling user.
 # Registry and target directory are cached on the host; the container also has the static (musl) target,
-# the Windows target with LLVM's mingw-w64 (the same as in docker/build-ripper.sh)
+# the Windows target with LLVM's mingw-w64 (the same as in docker/build-ripper.sh), the Apple target for `clippy` only
+# (nothing links without Apple's SDK, which may not be used here)
 # and the tools the tests make disc images with (genisoimage, xorriso, mkudffs).
 #   scripts/cargo.sh test -p ripper-core recover
 #   scripts/cargo.sh build --release --target x86_64-unknown-linux-musl   (static binary)
@@ -20,7 +21,7 @@ ADD --checksum=sha256:f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763
     https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz /tmp/deny.tgz
 RUN tar -xzf /tmp/deny.tgz -C /usr/local/bin --strip-components=1 --wildcards "*/cargo-deny" && rm /tmp/deny.tgz \
  && rustup component add clippy rustfmt \
- && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm \
+ && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm aarch64-apple-darwin \
  && apt-get update && apt-get install -y --no-install-recommends musl-tools genisoimage xorriso udftools xz-utils \
  && rm -rf /var/lib/apt/lists/*
 ADD --checksum=sha256:7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be \

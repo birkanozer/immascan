@@ -9,6 +9,15 @@ publish = false
 license-file = "LICENSE.md"
 
 [workspace.dependencies]
+# macOS (programs for the Apple targets only); no default features: they pull in dozens of frameworks
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-disk-arbitration = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-io-kit = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std"] }
 ripper-core = { path = "apps/ripper/core" }
 ripper-desktop = { path = "apps/ripper/desktop" }
 serde = { version = "1.0.230", features = ["derive"] }

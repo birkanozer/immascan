@@ -22,5 +22,32 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Ioctl",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2.192"
+objc2-core-foundation = { workspace = true, features = [
+    "CFDate",
+    "CFDictionary",
+    "CFNumber",
+    "CFPlugInCOM",
+    "CFRunLoop",
+    "CFString",
+    "CFURL",
+    "CFUUID",
+] }
+objc2-disk-arbitration = { workspace = true, features = ["DADisk", "DADissenter", "DASession", "libc"] }
+objc2-io-kit = { workspace = true, features = ["libc"] }
+
 [dev-dependencies]
 serde_json.workspace = true
+
+# for examples/mac_probe.rs
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+block2.workspace = true
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["NSBundle", "NSError", "NSString"] }
+objc2-user-notifications = { workspace = true, features = [
+    "UNNotificationSettings",
+    "UNUserNotificationCenter",
+    "bitflags",
+    "block2",
+] }

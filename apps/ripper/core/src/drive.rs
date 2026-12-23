@@ -2,6 +2,13 @@
 pub mod fake;
 #[cfg(target_os = "linux")]
 mod linux;
+/// Public for `examples/mac_probe.rs` as long as nothing in here uses it.
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg_attr(
+    target_os = "macos",
+    expect(dead_code, reason = "macos.rs has no transport yet")
+)]
 pub mod mmc;
 #[cfg(windows)]
 mod windows;
@@ -54,6 +61,10 @@ pub struct DriveId {
 }
 
 /// `found` holds each drive and its place in the computer: some USB adapters all have the same serial number.
+#[cfg_attr(
+    target_os = "macos",
+    expect(dead_code, reason = "used once macos.rs finds drives")
+)]
 pub(crate) fn distinct(mut found: Vec<(DriveId, String)>) -> Vec<DriveId> {
     let ids: Vec<String> = found.iter().map(|f| f.0.id.clone()).collect();
     for (drive, place) in &mut found {

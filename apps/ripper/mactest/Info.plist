@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.birkanozer.immascan.probe</string>
+	<key>CFBundleName</key>
+	<string>ImmaScan Drive Check</string>
+	<key>CFBundleExecutable</key>
+	<string>mac_probe</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAppSleepDisabled</key>
+	<true/>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>It puts one text file with the answers on your Desktop.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>It connects once to the ImmaScan address that you type in.</string>
+</dict>
+</plist>
