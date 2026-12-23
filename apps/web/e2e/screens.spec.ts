@@ -140,6 +140,7 @@ async function touchDrag(page: Page, x1: number, y1: number, x2: number, y2: num
 // Runs after flow.spec.ts (same instance, password set). Every screen passes axe in the light and
 // the dark colour scheme; Split and Review get a fresh scan so they show photos.
 test('every screen passes axe, light and dark', async ({page}) => {
+  test.slow(); // about 85 page loads
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({colorScheme: scheme});
     await page.goto('/en/login/');
@@ -847,9 +848,19 @@ test('review compare bar covers sources, diff popover, alternate, local contrast
 
           // a held preset shows on the photo ("Now" label) and is not applied when released
           const nowFaded = L.side(L.now, L.presetFaded);
-          await sepiaBtn.hover();
-          await page.mouse.down();
-          await expect(page.getByTitle(rightLabel, {exact: true})).toHaveText(rightLabel);
+          // on a phone's width the page still settles after hover() scrolled it; a button that moves off
+          // the pointer ends the press, so press again
+          await expect(async () => {
+            await sepiaBtn.hover();
+            await page.mouse.down();
+            try {
+              await expect(page.getByTitle(rightLabel, {exact: true})).toHaveText(rightLabel, {timeout: 2000});
+            } catch (e) {
+              await page.mouse.move(0, 0); // off the button first: this release is no tap
+              await page.mouse.up();
+              throw e;
+            }
+          }).toPass({timeout: 30_000});
           await page.mouse.up();
           await expect(page.getByTitle(nowFaded, {exact: true})).toHaveText(nowFaded);
           await expect(fadedBtn).toHaveAttribute('aria-pressed', 'true');

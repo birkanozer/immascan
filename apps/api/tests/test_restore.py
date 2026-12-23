@@ -29,7 +29,7 @@ needs_embedding_model = pytest.mark.skipif(
 def idle(client: TestClient) -> None:
     """Wait until no job is queued or running."""
     engine: Engine = client.app.state.engine  # type: ignore[attr-defined]
-    for _ in range(600):
+    for _ in range(2400):  # two minutes: the whole gate runs next to it
         with Session(engine) as s:
             if not s.scalar(select(Job.id).where(Job.status.in_(("queued", "running")))):
                 return
@@ -795,6 +795,20 @@ def test_defaults_restore_a_faded_print(data_dir: Path) -> None:
     faded = (scene() * [0.85, 0.8, 0.62] + [0.1, 0.09, 0.05]).astype(np.float32)
     on, shown = render_default(data_dir, faded)
     assert on and delta_e(scene(), shown) < 2
+
+
+@pytest.mark.parametrize(("low", "side"), [("0", 900), ("1", 600)])
+def test_low_memory_finds_dust_on_a_smaller_copy(
+    app_client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch, low: str, side: int
+) -> None:
+    photo = split_page(app_client, data_dir)[0]
+    idle(app_client)
+    monkeypatch.setattr(restore, "MASK_LONG_SIDE", 900)
+    monkeypatch.setattr(restore, "MASK_LEAN_SIDE", 600)
+    monkeypatch.setenv("IMMASCAN_LOW_MEMORY", low)
+    restore.photo_dust({"photo_id": photo.id})
+    mask = pyvips.Image.new_from_file(str(restore.mask_path(data_dir, photo)))
+    assert max(mask.width, mask.height) == side
 
 
 def test_wrong_migan_weights_fall_back_to_telea(

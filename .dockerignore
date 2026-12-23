@@ -21,6 +21,7 @@
 !docker/build-ripper.sh
 !LICENSE.md
 !deploy/compose.yaml
+!docker/entrypoint.sh
 **/__pycache__
 **/node_modules
 **/.next

@@ -174,7 +174,7 @@ def _comparable(disc: Disc) -> bool:
         m = disc_store.load_map(_data(), disc.id, disc.sectors)
     except ValueError:
         return False
-    return bool(disc_store.check_ranges(_data(), disc.id, m))
+    return bool(disc_store.check_ranges(_data(), disc.id, m, disc.info["tracks"]))
 
 
 def _confirm(db: Session, disc: Disc) -> None:
@@ -260,7 +260,7 @@ class MapOut(BaseModel):
 def get_map(disc_id: str, db: Db) -> MapOut:
     disc = _get(db, disc_id)
     m = disc_store.load_map(_data(), disc_id, disc.sectors)
-    check = disc_store.check_ranges(_data(), disc_id, m)
+    check = disc_store.check_ranges(_data(), disc_id, m, disc.info["tracks"])
     return MapOut(**m.json(), check=check, volume_sha256=disc.info["volume_sha256"])
 
 

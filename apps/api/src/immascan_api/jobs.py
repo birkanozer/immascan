@@ -1,9 +1,10 @@
 import asyncio
+import contextlib
 import logging
 import os
 import time
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Executor, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -16,6 +17,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
+from immascan_api import lowmem, zygote
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, new_id, now
@@ -31,6 +33,7 @@ RETRY_SECONDS = 30.0  # how long a beat or a result retries on "database is lock
 REPORT_SECONDS = 1.0  # throttle for live progress updates from handlers
 API = "api"  # the API's dispatcher role; also re-queues jobs claimed before owners existed
 PINNED = ("scan",)  # need the scanner (USB bus, drivers volume): always run in the API container
+FIRST = ("scan_crop",)  # the user waits on the Split page for it
 LOW = ("photo_ocr",)  # hints only: run when nothing else waits, so the next page is cut first
 HEARTBEAT = "worker.heartbeat"  # in the data dir; the worker container touches it while alive
 
@@ -148,16 +151,16 @@ def _retry[T](fn: Callable[..., T], *args: Any) -> T:
 def _claim(
     engine: Engine, role: str, where: ColumnElement[bool]
 ) -> tuple[str, str, dict[str, Any], str] | None:
-    """Move the oldest queued job that `where` admits (`LOW` kinds after all others) to running,
-    owned by a new claim of `role`. The SELECT comes first so an idle poll takes no write lock;
-    the status guard on the UPDATE keeps the claim atomic when two dispatchers race for the same
-    row."""
+    """Move the oldest queued job that `where` admits (`FIRST` kinds before and `LOW` kinds after
+    all others) to running, owned by a new claim of `role`. The SELECT comes first so an idle poll
+    takes no write lock; the status guard on the UPDATE keeps the claim atomic when two dispatchers
+    race for the same row."""
     owner = f"{role}:{new_id()}"
     with Session(engine) as s, s.begin():
         job_id = s.scalar(
             select(Job.id)
             .where(Job.status == JobStatus.QUEUED, where)
-            .order_by(Job.kind.in_(LOW), Job.id)
+            .order_by(Job.kind.not_in(FIRST), Job.kind.in_(LOW), Job.id)
             .limit(1)
         )
         if job_id is None:
@@ -298,7 +301,11 @@ def worker_state() -> Literal["up", "down"] | None:
     return "up" if age < STALE_SECONDS else "down"
 
 
-def new_pool(workers: int) -> ProcessPoolExecutor:
+def new_pool(workers: int) -> Executor:
+    """Low-memory mode's zygote while it lives (it hands each job the current environment
+    itself), else a process pool."""
+    if (z := zygote.running()) is not None:
+        return z
     # workers come from a forkserver that keeps the environment of its first use; hand them the
     # current one so IMMASCAN_* settings (and per-test data dirs) reach the handlers
     return ProcessPoolExecutor(workers, initializer=_set_env, initargs=(dict(os.environ),))
@@ -307,6 +314,18 @@ def new_pool(workers: int) -> ProcessPoolExecutor:
 def _set_env(env: dict[str, str]) -> None:
     os.environ.clear()  # also drop variables removed since the forkserver started
     os.environ.update(env)
+
+
+def _lean(
+    handler: Callable[[dict[str, Any]], None], payload: dict[str, Any], heavy: bool = False
+) -> None:
+    """Low-memory mode: what a job loaded (model sessions, heap) goes with it, also in a pool
+    worker that lives on; a heavy one takes its turn with logins."""
+    with lowmem.turn() if heavy else contextlib.nullcontext():
+        try:
+            handler(payload)
+        finally:
+            lowmem.release()
 
 
 async def run_dispatcher(
@@ -331,6 +350,8 @@ async def run_dispatcher(
 
     async def run(job_id: str, kind: str, payload: dict[str, Any], owner: str) -> None:
         nonlocal pool
+        if isinstance(pool, zygote.Zygote):  # it may have died while idle: ask before the job, or
+            pool = new_pool(workers)  # the job fails without having run
         used = pool
         error = None
         cancelled = False
@@ -339,16 +360,19 @@ async def run_dispatcher(
                 error = "unknown_kind"
             else:
                 # `_job` lets a destructive handler check it still owns the job (`owns`)
+                args = (handler, {**payload, "_job": [job_id, owner]})
                 await asyncio.get_running_loop().run_in_executor(
-                    used, handler, {**payload, "_job": [job_id, owner]}
+                    used, *((_lean, *args, kind in lowmem.HEAVY) if lowmem.active() else args)
                 )
         except BrokenProcessPool:  # a worker died; the pool is unusable, so replace it
             # shortcut: every job in flight on that pool fails, with workers > 1 some of them
             # falsely; they stay retryable, upgrade if handlers run concurrently and crash.
+            # (A zygote's child dying breaks nothing: new_pool gives the same zygote back.)
             error = "worker_crashed"
             if pool is used:
                 pool = new_pool(workers)
-            used.shutdown(wait=False)
+            if pool is not used:
+                used.shutdown(wait=False)
         except Exception as e:
             cancelled = isinstance(e, JobCancelled)
             # no traceback, bounded size

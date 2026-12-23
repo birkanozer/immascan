@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from immascan_api import imaging
+from immascan_api import imaging, lowmem
 
 # DINOv2 ViT-S/14 with registers (Apache-2.0), the onnx-community 8-bit export; weights/SOURCES.md
 MODEL_FILE = "dinov2_with_registers_small_quantized.onnx"
@@ -39,8 +39,7 @@ def available() -> bool:
 def _session(path: Path) -> Any:
     import onnxruntime as ort  # only when needed: ~40 MB the API process need not hold
 
-    opts = ort.SessionOptions()
-    opts.intra_op_num_threads = 2  # Pi: leave cores to the rest
+    opts = lowmem.ort_options(2)  # Pi: leave cores to the rest
     return ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
 
 

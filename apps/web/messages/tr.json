@@ -135,6 +135,13 @@
     "worker": "Arka plan işçisi",
     "workerHint": "İsteğe bağlı: worker compose profili ağır işleri ikinci bir konteynerde çalıştırır; belleği tükenen bir iş web arayüzünü düşürmez. 4 GB veya daha fazla belleği olan bir Raspberry Pi'de ya da çok yüz etiketlemede işe yarar (README, Worker container).",
     "workerState": {"app": "Uygulama konteynerinde", "up": "Ayrı konteyner, çalışıyor", "down": "Ayrı konteyner, çalışmıyor: taramalar dışındaki işler bekliyor"},
+    "lowMemory": "Düşük bellek modu",
+    "lowMemoryState": {
+      "on_memory": "Açık: {mb} MB bellek bulundu (1024 MB veya daha az). Yönlendirme, daha önce v2 seçilmediyse ilk açılış ölçümü olmadan v1 kullanır; basılı tarihler yalnızca Ayarlar'dan açarsanız okunur. Büyük toz ve çizik kusurları MI-GAN yerine basit yöntemle doldurulur; yüzler ve tozlar fotoğrafın küçük bir kopyasında aranır; giriş yapmak, renkleri ya da yüz kutularını değiştirmek süren bir işi bekleyebilir. Modeller her işten sonra bellekten atılır.",
+      "off_memory": "Kapalı: {mb} MB bellek bulundu.",
+      "on_env": "Açık: IMMASCAN_LOW_MEMORY=1 ile ayarlandı ({mb} MB bellek bulundu). Yönlendirme, daha önce v2 seçilmediyse ilk açılış ölçümü olmadan v1 kullanır; basılı tarihler yalnızca Ayarlar'dan açarsanız okunur. Büyük toz ve çizik kusurları MI-GAN yerine basit yöntemle doldurulur; yüzler ve tozlar fotoğrafın küçük bir kopyasında aranır; giriş yapmak, renkleri ya da yüz kutularını değiştirmek süren bir işi bekleyebilir. Modeller her işten sonra bellekten atılır.",
+      "off_env": "Kapalı: IMMASCAN_LOW_MEMORY=0 ile ayarlandı ({mb} MB bellek bulundu)."
+    },
     "yes": "Evet",
     "no": "Hayır",
     "matrix": "Platforma göre destek",
@@ -390,6 +397,7 @@
     "invalid_album": "Albüm kaydedilemedi.",
     "invalid_password": "Parola yanlış.",
     "rate_limited": "Çok fazla deneme yapıldı. Bir dakika sonra tekrar deneyin.",
+    "app_busy": "ImmaScan başka bir fotoğrafla meşgul ve belleği az. Birazdan tekrar deneyin.",
     "password_already_set": "Parola zaten belirlenmiş. Lütfen giriş yapın.",
     "password_too_short": "Parola en az 8 karakter olmalı.",
     "not_authenticated": "Oturumunuz sona erdi. Lütfen tekrar giriş yapın.",
@@ -858,6 +866,8 @@
     "title": "İş akışı",
     "autoSplit": "Tarama bitince Böl sayfasını aç",
     "autoSplitHelp": "Yalnızca Tara sayfası açıkken: tarama sırasında başka bir sayfaya geçerseniz tarama sürer ve olduğunuz yerde kalırsınız.",
+    "ocr": "Fotoğraf kenarlarına basılı tarihleri oku",
+    "ocrHelp": "Yeni kesilen her fotoğrafın kenarında \"JUN 74\" gibi bir laboratuvar tarihi arar ve İncele'de ipucu olarak sunar. Varsayılan olarak açıktır; düşük bellek modunda (Ayarlar > Sürücüler ve platform) bellekten kazanmak için varsayılan olarak kapalıdır. Önceden kesilen fotoğraflar ipuçlarını korur.",
     "versionDays": "Bitmiş bir fotoğrafın önceki işlenmiş sürümlerini sakla (gün)",
     "versionDaysHelp": "Düzenlerken her işlenmiş sürüm sunucuda saklanır; bir adımı geri aldığınızda hemen görünür. Fotoğraf başına en yeni altı sürüm ve güncel sürüm saklanır; bir fotoğraf hazır ya da dışa aktarılmış olup bu kadar gün değişmeden kalınca yalnızca güncel sürümü kalır. Dışa aktarılan bir fotoğrafı temizlemek hepsini siler."
   },

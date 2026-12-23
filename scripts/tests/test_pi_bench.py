@@ -1,4 +1,6 @@
-from pi_bench import PROFILES, quota
+import cv2
+import numpy as np
+from pi_bench import PROFILES, quota, thick_defect
 
 
 def test_quota_keeps_the_kernels_least_quota() -> None:
@@ -10,3 +12,9 @@ def test_quota_keeps_the_kernels_least_quota() -> None:
 def test_profiles_ranges_are_ordered() -> None:
     for p in PROFILES.values():
         assert 0 < p.r[0] < p.r[1] and 0 < p.r_ml[0] < p.r_ml[1]
+
+
+def test_thick_defect_is_a_png_of_that_size() -> None:
+    img = cv2.imdecode(np.frombuffer(thick_defect(120, 90), np.uint8), cv2.IMREAD_UNCHANGED)
+    assert img is not None and img.shape == (90, 120)
+    assert (img == 255).sum() == 40 * 40 and img[45, 60] == 255

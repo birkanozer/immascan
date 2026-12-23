@@ -5,7 +5,7 @@ import hashlib
 import logging
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -15,6 +15,7 @@ import numpy as np
 import pyvips
 from numpy.typing import NDArray
 
+from immascan_api import lowmem
 from immascan_api.config import Settings
 from immascan_api.jobs import JobError
 from immascan_api.models import Photo
@@ -117,6 +118,10 @@ def cut(page: pyvips.Image, r: Rect, dst: Path) -> None:
     out.tiffsave(str(dst), compression="deflate", predictor="horizontal", tile=True)
 
 
+# Memory: a print has ~10^6 points, so every whole-array temporary in here is 6-24 MB on a board
+# with 320 (m34). Point lists are float32 and handled CHUNK by CHUNK, page-size floats by ROWS;
+# neither changes a result.
+CHUNK, ROWS = 1 << 16, 128
 SPLIT_DPI = 200  # gutters are ~1 px lines at 300 dpi: too faint, and phase-dependent, at 100
 
 
@@ -124,8 +129,38 @@ def detect(rgb: NDArray[np.uint8], dpi: float, page: pyvips.Image | None = None)
     """Rotated rectangles of the prints on a page preview, in preview px, top to bottom.
     A rect is the paper edge: white border and caption included. With the full `page`,
     touching prints are separated on a ~200 dpi copy of their region, else on the preview."""
-    lab = cv2.cvtColor(rgb.astype(np.float32) / 255, cv2.COLOR_RGB2Lab)
-    raw = _background(lab, max(4, round(dpi / 12))).astype(np.uint8)
+    lab = np.empty(rgb.shape, np.float32)
+    for i in range(0, len(rgb), ROWS):
+        rows = rgb[i : i + ROWS].astype(np.float32) / 255
+        lab[i : i + ROWS] = cv2.cvtColor(rows, cv2.COLOR_RGB2Lab)
+    mask = _print_mask(lab, max(4, round(dpi / 12)))
+    lum = lab[..., 0].copy()  # all that is needed from here on
+    del lab
+    count, labels = cv2.connectedComponents(mask)
+    min_side = dpi  # nothing smaller than an inch is a print
+    rects = []
+    for i in range(1, count):
+        pts = _points((labels == i).astype(np.uint8))
+        if len(pts) < min_side * min_side:
+            continue
+        if page is None:
+            parts = _split(pts, lum, min_side, 3)
+        else:
+            parts = _split_fine(pts, page, rgb.shape, dpi)
+        for cut_part in parts:
+            # a gutter cut leaves the neighbour's edge line on this side; prints are solid
+            part = _solid(cut_part, 5)
+            if len(part) < min_side * min_side:
+                continue
+            (_, _), (w, h), _ = cv2.minAreaRect(part)
+            if len(part) >= 0.6 * w * h:
+                rects.append(_fit(part))
+    return sorted(rects, key=lambda r: (r["cy"], r["cx"]))
+
+
+def _print_mask(lab: NDArray[np.float32], margin: int) -> NDArray[np.uint8]:
+    """1 where the page shows a print, 0 on the lid."""
+    raw = _background(lab, margin).astype(np.uint8)
     colour = cv2.morphologyEx(raw, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     # Edges (the print's thin grey edge, the paper/lid step) close the outline where the paper
     # is too close to the lid colour; everything inside the outline is print. That also fills
@@ -141,27 +176,23 @@ def detect(rgb: NDArray[np.uint8], dpi: float, page: pyvips.Image | None = None)
     outlines, _ = cv2.findContours(filled, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(filled, outlines, -1, 1, -1)
     outside = cv2.dilate(1 - filled, np.ones((5, 5), np.uint8)).astype(bool)
-    mask = (filled.astype(bool) & ~(outside & edges & ~solid)).astype(np.uint8)
-    count, labels = cv2.connectedComponents(mask)
-    min_side = dpi  # nothing smaller than an inch is a print
-    rects = []
-    for i in range(1, count):
-        pts = np.argwhere(labels == i)[:, ::-1].astype(np.float32) + 0.5  # pixel centres, x y
-        if len(pts) < min_side * min_side:
-            continue
-        if page is None:
-            parts = _split(pts, lab[..., 0], min_side, 3)
-        else:
-            parts = _split_fine(pts, page, rgb.shape, dpi)
-        for cut_part in parts:
-            # a gutter cut leaves the neighbour's edge line on this side; prints are solid
-            part = _solid(cut_part, 5)
-            if len(part) < min_side * min_side:
-                continue
-            (_, _), (w, h), _ = cv2.minAreaRect(part)
-            if len(part) >= 0.6 * w * h:
-                rects.append(_fit(part))
-    return sorted(rects, key=lambda r: (r["cy"], r["cx"]))
+    return np.asarray(filled.astype(bool) & ~(outside & edges & ~solid), np.uint8)
+
+
+def _points(mask: NDArray[np.uint8]) -> NDArray[np.float32]:
+    """The centres (x, y) of the mask's pixels, row by row."""
+    found = cv2.findNonZero(mask)  # int32; np.argwhere needs four times the memory
+    pts = np.empty((0, 2), np.float32) if found is None else found.reshape(-1, 2).astype(np.float32)
+    return np.add(pts, np.float32(0.5), out=pts)
+
+
+def _drawn(pts: NDArray[np.float32], x0: int, y0: int, w: int, h: int) -> NDArray[np.uint8]:
+    """The mask of w x h px at (x0, y0) that has these points."""
+    mask = np.zeros((h, w), np.uint8)
+    for i in range(0, len(pts), CHUNK):
+        xy = pts[i : i + CHUNK].astype(int) - [x0, y0]
+        mask[xy[:, 1], xy[:, 0]] = 1
+    return mask
 
 
 def _split_fine(
@@ -179,26 +210,34 @@ def _split_fine(
     )
     region = page.crop(px0, py0, pw, ph)
     lum = (region.resize(g) if g < 1 else region).colourspace("lab")[0].numpy()
-    mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
-    xy = pts.astype(int) - [x0, y0]
-    mask[xy[:, 1], xy[:, 0]] = 1
+    mask = _drawn(pts, x0, y0, x1 - x0, y1 - y0)
     fine = cv2.resize(mask, (lum.shape[1], lum.shape[0]), interpolation=cv2.INTER_NEAREST)
-    fine_pts = np.argwhere(fine)[:, ::-1].astype(np.float32) + 0.5
     f = s * g  # fine px per preview px
     k = max(3, round(3 * dpi * f / 100))  # ~0.75 mm
-    parts = _split(fine_pts, lum, dpi * f, k)
-    return [((p / g + [px0, py0]) / s).astype(np.float32) for p in parts]
+    parts = _split(_points(np.asarray(fine, np.uint8)), lum, dpi * f, k)
+    for p in parts:
+        for i in range(0, len(p), CHUNK):
+            p[i : i + CHUNK] = (p[i : i + CHUNK] / g + [px0, py0]) / s
+    return parts
 
 
 def _solid(pts: NDArray[np.float32], size: int) -> NDArray[np.float32]:
     """The points minus attached lines thinner than `size` px (a neighbour's edge line or shadow
     left behind by a gutter cut)."""
     x0, y0 = np.floor(pts.min(0)).astype(int)
-    xy = pts.astype(int) - [x0, y0]
-    m = np.zeros(xy.max(0)[::-1] + 1, np.uint8)
-    m[xy[:, 1], xy[:, 0]] = 1
+    x1, y1 = np.floor(pts.max(0)).astype(int)
+    m = _drawn(pts, x0, y0, x1 - x0 + 1, y1 - y0 + 1)
     solid = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((size, size), np.uint8))
-    return np.asarray(np.argwhere(solid)[:, ::-1] + [x0, y0] + 0.5, np.float32)
+    out = _points(np.asarray(solid, np.uint8))
+    return np.add(out, np.array([x0, y0], np.float32), out=out)
+
+
+def distance(img: NDArray[np.float32], colour: NDArray[Any]) -> NDArray[np.float32]:
+    """How far each pixel is from `colour` (float32 too), in the image's colour space."""
+    out = np.empty(img.shape[:2], np.float32)
+    for i in range(0, len(img), ROWS):
+        out[i : i + ROWS] = np.linalg.norm(img[i : i + ROWS] - colour, axis=2)
+    return out
 
 
 def _background(lab: NDArray[Any], margin: int) -> NDArray[np.bool_]:
@@ -218,13 +257,11 @@ def _background(lab: NDArray[Any], margin: int) -> NDArray[np.bool_]:
     bins = bins[np.argsort(-counts)] * 2
     others = bins[np.linalg.norm(bins - bins[0], axis=1) > 4]
     # judged at one fixed threshold: a noisier candidate must not win by a laxer one
-    lid = min(
-        [bins[0], *others[:1]], key=lambda c: int((np.linalg.norm(lab - c, axis=2) > 3).sum())
-    )
+    lid = min([bins[0], *others[:1]], key=lambda c: int((distance(lab, c) > 3).sum()))
     near = strip[np.linalg.norm(strip - lid, axis=1) < 3]  # paper may sit ~5 ΔE away
     bg = np.median(near, axis=0).astype(np.float32)
     sigma = 1.4826 * np.median(np.linalg.norm(near - bg, axis=1))
-    return np.asarray(np.linalg.norm(lab - bg, axis=2) > max(3.0, 6 * sigma))
+    return np.asarray(distance(lab, bg) > max(3.0, 6 * sigma))
 
 
 def _split(
@@ -237,11 +274,16 @@ def _split(
     w, h = int(np.ceil(w)) + 2, int(np.ceil(h)) + 2
     m = cv2.getRotationMatrix2D((cx, cy), angle, 1.0)  # page -> region frame, axis-aligned
     m[:, 2] += np.array([w / 2 - cx, h / 2 - cy])
-    local = pts @ m[:, :2].T + m[:, 2]
+
+    def local() -> Iterator[NDArray[np.float64]]:  # the points in that frame
+        for i in range(0, len(pts), CHUNK):
+            yield np.asarray(pts[i : i + CHUNK] @ m[:, :2].T + m[:, 2], np.float64)
+
     patch = cv2.warpAffine(lum, m, (w, h), flags=cv2.INTER_LINEAR)
     inside = np.zeros((h, w), np.uint8)
-    xy = np.clip(np.round(local).astype(int), 0, [w - 1, h - 1])
-    inside[xy[:, 1], xy[:, 0]] = 1
+    for part in local():
+        xy = np.clip(np.round(part).astype(int), 0, [w - 1, h - 1])
+        inside[xy[:, 1], xy[:, 0]] = 1
     best = (0.0, 0, 0)  # score, axis (0 = horizontal gutter), position
     for axis in (0, 1):
         img, ins = (patch, inside) if axis == 0 else (patch.T, inside.T)
@@ -258,7 +300,7 @@ def _split(
     score, axis, pos = best
     if not score:
         return [pts]
-    side = local[:, 1 - axis] < pos
+    side = np.concatenate([part[:, 1 - axis] < pos for part in local()])
     halves = [_solid(half, 2 * k + 1) for half in (pts[side], pts[~side]) if len(half)]
     return [p for half in halves if len(half) for p in _split(half, lum, min_side, k)]
 
@@ -361,8 +403,7 @@ def _orient_session(path: Path) -> Any:
         return None
     import onnxruntime as ort  # only when needed: ~40 MB the API process need not hold
 
-    opts = ort.SessionOptions()
-    opts.intra_op_num_threads = 2  # Pi: leave cores to the rest
+    opts = lowmem.ort_options(2)  # Pi: leave cores to the rest
     return ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
 
 

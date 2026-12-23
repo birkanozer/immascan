@@ -109,6 +109,7 @@ To build the images yourself, use the repository's `compose.yaml` (`image: immas
 | `IMMASCAN_LOG_LEVEL` | `info` | `debug`, `info`, `warning` or `error`. |
 | `IMMASCAN_TRUSTED_PROXIES` | empty | Reverse proxy IPs whose `X-Forwarded-Proto` is trusted (Secure cookie). |
 | `IMMASCAN_MAX_UPLOAD_MB` | `500` | Largest upload accepted by the import box, in MB. |
+| `IMMASCAN_LOW_MEMORY` | detected | `1` or `0` forces [low-memory mode](#raspberry-pi) on or off. Without it, the mode is on when the container's memory limit or the machine's memory is 1024 MB or less. A limit set further up (a systemd slice, a parent cgroup) is not seen: set `1` there. |
 | `IMMASCAN_WORKERS` | `1` | Jobs run at once by one process; set it on the `worker` service. |
 | `IMMASCAN_ORIENTATION` | unset | Forces the orientation model for photos without clear faces, `v1` or `v2`, over the choice in Settings > Orientation model (set it on the `worker` service too: with a worker the cuts run there, and Settings shows its value). Unset, Settings decides: by default a benchmark at the first start picks v2 when it takes under a second per photo on your machine, else v1. |
 | `IMMASCAN_TARGET_<ID>` | unset | An export target declared here, with `_SECRET_FILE` / `_KEY_FILE`: see [Targets from the compose file](#targets-from-the-compose-file). |
@@ -120,7 +121,7 @@ services:
     environment:
       IMMASCAN_LOG_LEVEL: debug
       IMMASCAN_TRUSTED_PROXIES: "<proxy-ip>"
-    mem_limit: 1g                              # Raspberry Pi
+    mem_limit: 1536m                           # one container with every feature needs a little over 1 GB; 1g or less turns low-memory mode on
     ports: !override ["9000:8470"]             # another host port; keep the container side 8470
 ```
 
@@ -453,7 +454,7 @@ IMMASCAN_DISPATCH=worker
 - **One worker.** Run a single `worker` container; `IMMASCAN_WORKERS` sets how many jobs it runs at once (default 1).
 - **Health.** The worker touches `data/worker.heartbeat` every 10 s. When the heartbeat is older than a minute and jobs other than scans are waiting, the header says "worker not running", and Settings > Drivers & platform shows it too. A job held by a container that stopped beating goes back to the queue. A job whose process was killed (out of memory) fails as `worker_crashed` and can be retried from Jobs.
 - **Updates.** Once the app has migrated the database to a newer version, an older worker finishes its running jobs and exits. `docker compose up -d` with the new image starts the matching one.
-- **Memory on a Pi.** These are starting points only, not set by default and not yet measured on a Pi: `mem_limit: 1g` on `immascan` and `mem_limit: 2g` on `worker`.
+- **Memory on a Pi.** These are starting points only, not set by default and not yet measured on a Pi: `mem_limit: 1536m` on `immascan` and `mem_limit: 2g` on `worker`. Keep both above 1 GB, or set `IMMASCAN_LOW_MEMORY` to the same value on both: each container decides for itself whether [low-memory mode](#raspberry-pi) is on.
 
 To go back to one container: run `docker compose rm -sf worker`, remove the two `.env` lines, then run `docker compose up -d`.
 
@@ -485,11 +486,39 @@ The Disc page reads data CDs and DVDs, home video DVDs included, into a disc ima
 | Face recognition runner (InsightFace, on by default) | yes (buffalo_l) | yes (buffalo_s; measured under qemu only) | yes | yes |
 
 - **Images.** Both images (amd64 and arm64) pass `scripts/smoke.py` (import, split, ready, folder export). The arm64 run was under qemu on an amd64 host, not on a Pi.
+- **Raspberry Pi.** Which board does what is [below](#raspberry-pi).
 - **eSCL.** Verified on an Epson L3350: network scanning works up to 1200 dpi, as JPEG.
 - **Epson L3350 over USB.** The free SANE backends do not support it (USB id 04b8:1407); Epson Scan 2 does. Verified with 6.7.94.0 on amd64: a 600 dpi full-bed scan gives an uncompressed 8-bit TIFF (5100 × 7020) in about 100 s over USB and 110 s over Wi-Fi.
 - **Epson Scan 2 on arm64.** The driver builds from Epson's source in the `drivers` container (34 min under qemu) and lists the L3350 over USB. A scan under qemu crashed inside the emulated USB transfer, so arm64 scanning still needs a check on a real Pi.
 - **Face recognition runner.** The `immascan-model` image is about 480 MB on amd64 and 490 MB on arm64 (Python, onnxruntime, NumPy, Pillow; no weights). Idle without weights it uses about 50 MB of RAM on amd64 (measured with `docker stats`). On arm64 it was measured only under qemu on an amd64 host: about 110 MB, which includes the emulator's own overhead, so a Pi should need less; it starts with buffalo_s and waits for the licence there too. Loading and embedding with real weights on a Pi has not been measured yet.
 - **In the app.** Settings > Drivers & platform shows the same matrix, plus what your install detects.
+
+### Raspberry Pi
+
+These come from simulations on an amd64 PC (memory caps, estimated speed), not from real boards.
+
+| Board | What to expect |
+|---|---|
+| Pi 5 | Everything. The more accurate orientation model (v2) is picked only on processors of this class. |
+| Pi 4, 2 GB or more | Everything, with orientation model v1. |
+| Pi 3B+, 1 GB | Low-memory mode, with more room than a Zero 2 W. Turn the face recognition runner off. |
+| Zero 2 W, 512 MB | Low-memory mode, with the limits below and little memory to spare. |
+
+**Low-memory mode** turns itself on when the app may use 1024 MB or less (the machine's memory or the container's limit, whichever is lower) and changes this:
+
+- Orientation uses v1, without the test at the first start. Printed dates are read only if you turn that on in Settings (it fits a Zero 2 W).
+- Larger dust and scratch defects are filled with the simple method: one MI-GAN run needs about 350 MB on its own.
+- Faces and dust are searched on a smaller copy of the photo.
+- Jobs run one by one, and logging in waits for the running one, 50 seconds at most (checking the password takes 64 MB, and that is not lowered).
+- Colour previews and face boxes you draw in Review wait for the running job too. After 10 seconds the server answers "busy": the colour preview asks again by itself, a face box you moved stays on the screen and you save it again, and a new one has to be drawn again.
+
+**On a Zero 2 W:**
+
+- Use the 64-bit Raspberry Pi OS Lite. In a simulation with 320 MB for the container and no swap, 54 jobs (nine A4 pages at 300 dpi with 18 photos, logging in meanwhile) ran without running out of memory; the most in use was about 270 MB, and about 300 MB when colours and face boxes were changed in Review while photos rendered. In a harder test (constant changes in Review during eight page imports) one photo render ran out of memory; the app went on, and such a job can be started again on the Jobs page. The margin is thin, so keep other programs off the board. Swap or zram on the host gives more room; that is your system's setting, not ImmaScan's.
+- Scan at 300 dpi. One A4 page at 600 dpi fitted in the simulation, with less room to spare.
+- Be patient: splitting a page was estimated at 4 to 9 seconds, and low-memory mode itself, which trades speed for memory, was not timed.
+- Set `IMMASCAN_FACE_RUNNER=0` in `.env`, and do not use the `worker` container.
+- The board has one USB data port. A USB scanner needs an OTG adapter, and with anything else on the port a powered hub. A network scanner needs neither.
 
 ## Privacy and security
 
@@ -602,7 +631,7 @@ To stop updates: `systemctl --user disable --now immascan-update.timer`. `docker
 ## Known limits
 
 - SMB, FTPS and Immich export have not been tested against real servers. Folder and SFTP are covered by tests.
-- The arm64 image has run under qemu only, never on a Raspberry Pi, so Pi speed and memory are unmeasured.
+- The arm64 image has run under qemu only, never on a Raspberry Pi, so Pi speed and memory are simulated ([Raspberry Pi](#raspberry-pi)).
 - Orientation can be unsure on photos without clear faces; those are marked "orientation unsure".
 - Network scanners are found by mDNS only with the host network on Linux, and only when the scanner answers with its address and port in one reply; otherwise add them by address.
 

@@ -25,7 +25,7 @@ test('import, split, review, ready, export, exiftool read-back', async ({page}) 
 
   // review: wait for the cut, check Colour tab, edit Date/Place (autosave + Undo) on Details tab,
   // browse via filmstrip, then mark ready (Ctrl+Enter and multi-select batch)
-  await expect(page.getByRole('heading', {name: 'Review'})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'Review'})).toBeVisible({timeout: 60_000}); // the cut is a job
   await expect(page.getByText('1 / 2')).toBeVisible({timeout: 60_000});
   await expect(page.getByRole('tab', {name: 'Colour'})).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByLabel('Restore colour')).not.toBeChecked(); // originals are kept by default
@@ -66,10 +66,16 @@ test('import, split, review, ready, export, exiftool read-back', async ({page}) 
   await expect(page.getByText('1 / 1')).toBeVisible();
   await page.getByRole('group', {name: 'Show'}).getByRole('button', {name: 'Ready', exact: true}).click();
   await expect(page.getByText('1 / 1')).toBeVisible();
+  // the list answers late: the next click falls into the reload and must still count
+  await page.route(/\/api\/photos\?/, async (r) => {
+    await new Promise((done) => setTimeout(done, 1500));
+    await r.continue();
+  });
   await page.getByRole('button', {name: /Back to review/}).click();
   await expect(page.getByText('No photo is marked ready.')).toBeVisible();
   await page.getByRole('group', {name: 'Show'}).getByRole('button', {name: 'To review', exact: true}).click();
   await expect(page.getByText('1 / 2')).toBeVisible();
+  await page.unroute(/\/api\/photos\?/);
 
   await strip.getByRole('button', {name: 'Select', exact: true}).click();
   await strip.getByRole('button', {name: 'Select photo 1'}).click();
@@ -112,7 +118,7 @@ test('Turkish pass: import, split, review, failed export, export', async ({page}
   await expect(page.getByRole('button', {name: 'Onayla → İncele'})).toBeEnabled();
   await page.getByRole('button', {name: 'Onayla → İncele'}).click();
 
-  await expect(page.getByRole('heading', {name: 'İncele'})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'İncele'})).toBeVisible({timeout: 60_000});
   await expect(page.getByText('1 / 2')).toBeVisible({timeout: 60_000});
   const strip = page.getByRole('region', {name: 'Fotoğraflar'});
   await strip.getByRole('button', {name: 'Seç', exact: true}).click();

@@ -701,11 +701,13 @@ def test_complete_marks_done_and_finish_accepts_it(
     assert body["finished_at"] is not None
 
 
-def test_low_priority_kinds_wait_for_the_rest(
+def test_a_crop_goes_first_and_low_priority_kinds_wait_for_the_rest(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with _authed_client(monkeypatch) as c:
         engine: Engine = c.app.state.engine  # type: ignore[attr-defined]
         ocr_id = add_job(c, kind="photo_ocr", payload={"photo_id": "x"})
         later_id = add_job(c, kind="tile_region", payload={})
-        assert [jobs._claim(engine, "w", true())[0] for _ in range(2)] == [later_id, ocr_id]  # type: ignore[index]
+        crop_id = add_job(c, kind="scan_crop", payload={"scan_id": "x"})
+        order = [jobs._claim(engine, "w", true())[0] for _ in range(3)]  # type: ignore[index]
+        assert order == [crop_id, later_id, ocr_id]

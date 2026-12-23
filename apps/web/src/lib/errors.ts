@@ -4,6 +4,7 @@ import {ApiError} from './api';
 export const knownErrors = [
   'invalid_password',
   'rate_limited',
+  'app_busy',
   'password_already_set',
   'password_too_short',
   'not_authenticated',
@@ -148,6 +149,10 @@ export const errorKey = (code: string | null | undefined): string =>
 
 /** Code to show for a caught value: the API's code, else `unknown`. */
 export const errorCode = (err: unknown): string => (err instanceof ApiError ? (err.code ?? 'unknown') : 'unknown');
+
+/** Low-memory mode answers `app_busy` while a job needs the memory: a query asks again by itself
+ * (30 times, each waits up to 10 s in the API), so the screen shows its loading state meanwhile. */
+export const retryBusy = (failures: number, err: unknown): boolean => errorCode(err) === 'app_busy' && failures < 30;
 
 /** A logout that found the session already gone (401) is as good as one that succeeded. */
 export const loggedOut = (err: unknown): boolean => err instanceof ApiError && err.status === 401;

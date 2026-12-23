@@ -1,6 +1,6 @@
 import {describe, expect, test} from 'bun:test';
 import {ApiError} from '../lib/api';
-import {knownErrors, errorCode, errorKey, loggedOut} from '../lib/errors';
+import {knownErrors, errorCode, errorKey, loggedOut, retryBusy} from '../lib/errors';
 import en from '../../messages/en.json';
 import tr from '../../messages/tr.json';
 import {pickLocale} from './config';
@@ -54,4 +54,12 @@ describe('errorCode / loggedOut', () => {
     expect(loggedOut(new ApiError(0, 'network'))).toBe(false);
     expect(loggedOut(new ApiError(500, null))).toBe(false);
   });
+});
+
+test('a query asks again only while the app is busy, and not for ever', () => {
+  const busy = new ApiError(503, 'app_busy');
+  expect(retryBusy(0, busy)).toBe(true);
+  expect(retryBusy(30, busy)).toBe(false);
+  expect(retryBusy(0, new ApiError(503, 'runner_busy'))).toBe(false);
+  expect(retryBusy(0, new TypeError('offline'))).toBe(false);
 });

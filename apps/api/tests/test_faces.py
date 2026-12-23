@@ -95,6 +95,19 @@ def test_detect_finds_the_face_and_the_embedding_is_stable() -> None:
 
 
 @needs_sface
+def test_low_memory_mode_embeds_the_same_vector(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It runs SFace in ONNX Runtime; samples from both modes are compared with each other."""
+    [(_, crop)] = faces.detect(pyvips.Image.new_from_file(str(FIXTURE)))
+    faces._load_sface.cache_clear()
+    usual = faces.embed(None, faces.SFACE_ID, crop)  # type: ignore[arg-type]
+    faces._load_sface.cache_clear()
+    monkeypatch.setenv("IMMASCAN_LOW_MEMORY", "1")
+    lean = faces.embed(None, faces.SFACE_ID, crop)  # type: ignore[arg-type]
+    faces._load_sface.cache_clear()
+    np.testing.assert_allclose(lean, usual, atol=1e-5)
+
+
+@needs_sface
 def test_manual_box_without_a_face_is_resized() -> None:
     img = pyvips.Image.new_from_file(str(FIXTURE))
     assert faces.manual_crop(img, {"x": 0.02, "y": 0.8, "w": 0.2, "h": 0.1}).shape == (112, 112, 3)

@@ -27,6 +27,7 @@ from immascan_api import (
     imports,
     jobs,
     models_api,
+    ocr,
     ocr_debug,
     orientation,
     orientation_debug,
@@ -39,6 +40,7 @@ from immascan_api import (
     split,
     support,
     tiles,
+    zygote,
 )
 from immascan_api.config import Settings
 from immascan_api.db import make_engine, migrate
@@ -76,6 +78,7 @@ class WebFiles(StaticFiles):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    zygote.boot()  # first: low-memory mode forks its job zygote while no thread runs yet
     settings = Settings.from_env()
     settings.data.mkdir(parents=True, exist_ok=True)
     # the `drivers` service mounts this (it starts after the app is healthy); made here it belongs
@@ -143,6 +146,7 @@ def create_app() -> FastAPI:
     app.include_router(orientation.router)
     app.include_router(orientation_debug.router)
     app.include_router(ocr_debug.router)
+    app.include_router(ocr.settings_router)
     app.include_router(places.router)
     app.include_router(geo.router)
     app.include_router(tiles.router)

@@ -19,8 +19,8 @@ from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import imaging, jobs, runners
-from immascan_api.auth import require_session
+from immascan_api import imaging, jobs, lowmem, runners
+from immascan_api.auth import require_session, room, with_room
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine
 from immascan_api.models import (
@@ -45,6 +45,9 @@ STAGE_THRESHOLDS = (13, 26)  # first age of youth and of adulthood; the setting 
 SFACE_ID = "sface-2021dec"  # the built-in embedder; the `embedder` setting names the active one
 CROP = 112
 DETECT_LONG_SIDE = 1600  # detect on a thumbnail, cut the 112 px crops from full resolution
+# ... in low-memory mode (YuNet takes ~150 MB at 1600, half at this): the smallest box kept
+# (MIN_BOX) is still 22 px, and YuNet finds faces from ~10 px
+DETECT_LEAN_SIDE = 1120
 SAME_FACE_IOU = 0.3  # a detection overlapping a stored box this much is that box
 MANUAL_LONG_SIDE = 640  # px YuNet looks at inside a drawn box
 MIN_BOX = 0.02  # normalised: smaller than 2 % of the photo is not a face worth a sample
@@ -116,13 +119,31 @@ def sface_path() -> Path | None:
 
 
 @cache
-def _load_sface(path: Path) -> cv2.FaceRecognizerSF:
-    if hashlib.sha256(path.read_bytes()).hexdigest() != SFACE_SHA256:
-        raise EmbedError("model_unavailable")  # a tampered file is as good as a missing one
-    return cv2.FaceRecognizerSF.create(str(path), "")
+def _load_sface(path: Path) -> Callable[[np.ndarray[Any, Any]], Any]:
+    """112 px BGR crop -> raw vector."""
+    with path.open("rb") as f:
+        if hashlib.file_digest(f, "sha256").hexdigest() != SFACE_SHA256:
+            raise EmbedError("model_unavailable")  # a tampered file is as good as a missing one
+    if not lowmem.active():
+        return cv2.FaceRecognizerSF.create(str(path), "").feature
+    # Low-memory mode (m34): OpenCV takes ~120 MB to load SFace, on top of the ~70 its YuNet keeps
+    # after a detection. ONNX Runtime gives the same vector with ~70 (test_faces compares them).
+    import onnxruntime as ort
+
+    imaging._yunet.cache_clear()
+    opts = lowmem.ort_options(1)
+    opts.log_severity_level = 3  # the file lists its weights as inputs: a warning for each
+    session = ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
+    name = session.get_inputs()[0].name
+
+    def feature(crop: np.ndarray[Any, Any]) -> Any:
+        rgb = crop[..., ::-1].transpose(2, 0, 1)[None].astype(np.float32)  # as feature() does
+        return session.run(None, {name: rgb})[0]
+
+    return feature
 
 
-def _sface() -> cv2.FaceRecognizerSF:
+def _sface() -> Callable[[np.ndarray[Any, Any]], Any]:
     if (path := sface_path()) is None:
         raise EmbedError("model_unavailable")
     return _load_sface(path)
@@ -200,9 +221,8 @@ def detect(
     img: pyvips.Image, rows: Rows = imaging.yunet_rows
 ) -> list[tuple[dict[str, float], Any]]:
     """Faces on the oriented photo: (normalised box, 112 px crop), left to right."""
-    thumb = img.thumbnail_image(
-        DETECT_LONG_SIDE, height=DETECT_LONG_SIDE, size="down", no_rotate=True
-    )
+    side = DETECT_LEAN_SIDE if lowmem.active() else DETECT_LONG_SIDE
+    thumb = img.thumbnail_image(side, height=side, size="down", no_rotate=True)
     scale = img.width / thumb.width
     found = []
     for r in rows(_bgr(thumb)):
@@ -369,7 +389,7 @@ def photo_date(photo: Photo) -> Ymd:
 def embed(db: Session, model_id: str, crop: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
     """L2-normalised float32 vector of a 112 px crop from `model_id`, so cosine is a dot product."""
     if model_id == SFACE_ID:
-        vec = np.asarray(_sface().feature(crop), np.float32).ravel()
+        vec = np.asarray(_sface()(crop), np.float32).ravel()
     else:
         row = db.get(Model, model_id)
         if row is None or row.location != "runner" or not row.url:
@@ -786,7 +806,7 @@ class NewFace(BaseModel):
     box: Box
 
 
-@router.post("/photos/{photo_id}/faces", status_code=201)
+@router.post("/photos/{photo_id}/faces", status_code=201, dependencies=[Depends(with_room)])
 def add_manual_face(photo_id: str, body: NewFace, db: Db) -> FaceOut:
     photo = _photo(db, photo_id)
     data = Settings.from_env().data
@@ -817,12 +837,14 @@ def patch_face(face_id: str, body: FacePatch, db: Db) -> FaceOut:
     face, sample = get_face(db, face_id)
     if body.box is not None:  # a moved box is a new picture: new crop, new vector
         data = Settings.from_env().data
-        photo = _photo(db, face.photo_id)
-        face.box = box = body.box.model_dump()
-        crop = manual_crop(oriented(data, photo), box)
-        cv2.imwrite(str(data / sample.crop_path), crop)
-        db.query(FaceEmbedding).filter_by(sample_id=sample.id).delete()
-        store_embedding(db, sample.id, crop)
+        with room(db):
+            face, sample = get_face(db, face_id)  # it may have gone while this waited
+            photo = _photo(db, face.photo_id)
+            face.box = box = body.box.model_dump()
+            crop = manual_crop(oriented(data, photo), box)
+            cv2.imwrite(str(data / sample.crop_path), crop)
+            db.query(FaceEmbedding).filter_by(sample_id=sample.id).delete()
+            store_embedding(db, sample.id, crop)
         face.confirmed = True
     if "person_id" in body.model_fields_set and body.person_id is None and face.auto_person_id:
         face.rejected = [*(face.rejected or []), face.auto_person_id]  # "Not this person"

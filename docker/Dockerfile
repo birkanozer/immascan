@@ -105,9 +105,12 @@ COPY --from=ripper /out /app/bin
 COPY apps/api/src/immascan_api/weights/SOURCES.md /app/weights/SOURCES.md
 # the host updater (deploy/immascan-update.sh) extracts this, so the compose file always matches the image
 COPY deploy/compose.yaml /app/deploy/compose.yaml
+COPY --chmod=755 docker/entrypoint.sh /app/entrypoint.sh
 # late, so a new version does not bust the apt and dependency layers
 ARG IMMASCAN_VERSION=dev
 LABEL org.opencontainers.image.version=$IMMASCAN_VERSION
+# ONNX Runtime reports to Microsoft when a model is loaded, unless this is set
+ENV ORT_DISABLE_TELEMETRY=1
 ENV IMMASCAN_VERSION=$IMMASCAN_VERSION \
     PATH=/app/.venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
@@ -122,5 +125,7 @@ VOLUME /data
 EXPOSE 8470
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ[\"IMMASCAN_PORT\"]}/api/health', timeout=4)"]
+# low-memory mode sets its allocator and libvips variables, then runs the command
+ENTRYPOINT ["/app/entrypoint.sh"]
 # exec form would not expand the env; no trusted proxies by default, so X-Forwarded-* is ignored
 CMD ["sh", "-c", "exec uvicorn immascan_api.main:app --host 0.0.0.0 --port \"$IMMASCAN_PORT\" --log-level \"$IMMASCAN_LOG_LEVEL\" --proxy-headers --forwarded-allow-ips \"$IMMASCAN_TRUSTED_PROXIES\""]

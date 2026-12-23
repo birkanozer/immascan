@@ -113,8 +113,21 @@ pub struct LinuxDrive {
     unlocated: Option<u64>,
     /// The drive announced another disc.
     news: bool,
+    /// READ CDs in a row without an answer, and one more until the first answer. At two it is not sent any more: an adapter
+    /// that hangs on it costs a minute each time.
+    read_cd_lost: u32,
     /// Failed commands by operation code and reason, and how often: to see what a real drive says about real damage.
     pub faults: BTreeMap<String, u32>,
+}
+
+/// What a sector is that a data read refuses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// Mode 2 Form 2 without content: 2048 zeros say all there is.
+    Empty,
+    /// Mode 2 Form 2: 2324 bytes, more than a sector of the image holds.
+    Content,
+    Other,
 }
 
 #[derive(Debug)]
@@ -161,6 +174,7 @@ impl LinuxDrive {
             proven: 0,
             unlocated: None,
             news: false,
+            read_cd_lost: 1,
             faults: BTreeMap::new(),
         }
     }
@@ -198,7 +212,7 @@ impl LinuxDrive {
             Ok(info) if info.encrypted => DriveState::Encrypted,
             Ok(info) if info.tracks.iter().any(|t| t.kind == TrackKind::Data) => DriveState::Ready,
             // audio only, blank, Blu-ray, or no readable table of contents
-            Ok(_) | Err(ReadError::Medium) => DriveState::Unsupported,
+            Ok(_) | Err(ReadError::Medium | ReadError::Form2 { .. }) => DriveState::Unsupported,
             Err(ReadError::NoMedium) => DriveState::Empty,
             Err(ReadError::Changed) => DriveState::Loading,
             Err(ReadError::Device(_)) => DriveState::Error,
@@ -375,6 +389,7 @@ impl LinuxDrive {
             match self.read_sectors(lba, &mut buf) {
                 Ok(()) => return Ok(Some(buf)),
                 Err(ReadError::Medium) => {}
+                Err(ReadError::Form2 { .. }) => break,
                 Err(e) => return Err(e),
             }
         }
@@ -431,10 +446,81 @@ impl LinuxDrive {
                 },
                 // it was reset
                 Fault::Sense(6, asc, _) if asc != 0x28 => {}
+                // illegal mode for this track: not always damage
+                Fault::Sense(5, 0x64, 0) if self.read_cd_lost < 2 => {
+                    return self.read_forms(lba, buf).map(|()| true);
+                }
                 fault => return Err(self.read_error(fault)),
             }
         }
         Err(ReadError::Medium)
+    }
+
+    /// Reads what READ(10) refused as a whole because of the kind of a sector. Video CDs fill up their data track with Form 2
+    /// sectors. Without one it was a bad spot.
+    fn read_forms(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        let mut forms = Vec::new();
+        for at in lba..lba + (buf.len() / SECTOR) as u64 {
+            let form = match self.form(at) {
+                Err(e) if e != ReadError::Medium => return Err(e),
+                form => form,
+            };
+            if forms.last() == Some(&Form::Content) && form != Ok(Form::Content) {
+                break; // the caller asks for the rest again
+            }
+            forms.push(form?);
+        }
+        if forms.iter().all(|f| *f == Form::Other) {
+            return Err(ReadError::Medium);
+        }
+        let mut done = 0;
+        for run in forms.chunk_by(|a, b| a == b) {
+            let first = lba + done as u64;
+            let part = &mut buf[done * SECTOR..(done + run.len()) * SECTOR];
+            match run[0] {
+                Form::Empty => part.fill(0),
+                Form::Other => self.read_sectors(first, part)?,
+                Form::Content => {
+                    return Err(ReadError::Form2 {
+                        lba: first,
+                        count: run.len() as u64,
+                    });
+                }
+            }
+            done += run.len();
+        }
+        Ok(())
+    }
+
+    /// READ CD: one sector with its headers.
+    fn form(&mut self, lba: u64) -> Result<Form, ReadError> {
+        const FORM2: u8 = 0x20;
+        const VIDEO_AUDIO_DATA: u8 = 0x0E;
+        let [a, b, c, d] = (lba as u32).to_be_bytes(); // READ(10) took it
+        let cdb = [0xBE, 0, a, b, c, d, 0, 0, 1, 0xF8, 0, 0];
+        let mut s = [0; 2352];
+        let result = self.command(&cdb, &mut s);
+        if let Err(Fault::Lost(_) | Fault::Os(_)) = result {
+            self.read_cd_lost += 1;
+            return Err(ReadError::Medium);
+        }
+        self.read_cd_lost = 0;
+        match result {
+            Ok(2352) => {}
+            Ok(_) => return Err(ReadError::Medium),
+            Err(fault) => return Err(self.read_error(fault)),
+        }
+        let sync = s[0] == 0 && s[1..11] == [0xFF; 10] && s[11] == 0;
+        let f = lba + 150;
+        let time = [f / 4500, f / 75 % 60, f % 75].map(|n| (n / 10 * 16 + n % 10) as u8);
+        // the sector asked for; the submode is there twice, and nothing corrects it
+        if !sync || s[12..15] != time || s[15] != 2 || s[18] != s[22] || s[18] & FORM2 == 0 {
+            return Ok(Form::Other);
+        }
+        // Padding says that it is neither video, audio nor data. Some writers sign it behind byte 2048; anything before that
+        // is damage or content.
+        let empty = s[18] & VIDEO_AUDIO_DATA == 0 && s[24..24 + SECTOR].iter().all(|b| *b == 0);
+        Ok(if empty { Form::Empty } else { Form::Content })
     }
 
     /// A command without an answer is first taken for a bad spot; when it happens again the drive has to prove that
@@ -579,6 +665,10 @@ impl Drive for LinuxDrive {
         if self.unlocated.is_some_and(|s| (lba..end).contains(&s)) {
             return Err(ReadError::Medium);
         }
+        let cd = info.media == Media::Cd;
+        let start: Vec<u64> = (lba..end)
+            .filter(|at| cd && info.system_area(*at, 1))
+            .collect();
         let data: Vec<_> = info
             .tracks
             .iter()
@@ -589,11 +679,32 @@ impl Drive for LinuxDrive {
         if data != [(lba, end)] {
             buf.fill(0);
         }
+        let mut result = Ok(());
         for (from, to) in data {
             let part = (from - lba) as usize * SECTOR..(to - lba) as usize * SECTOR;
-            self.read_sectors(from, &mut buf[part])?;
+            result = self.read_sectors(from, &mut buf[part]);
+            if result.is_err() {
+                break;
+            }
         }
-        Ok(())
+        let done = match &result {
+            Ok(()) => end,
+            Err(ReadError::Form2 { lba, .. }) => *lba,
+            Err(_) => return result,
+        };
+        for at in start.into_iter().filter(|at| *at < done) {
+            let part = (at - lba) as usize * SECTOR..(at - lba + 1) as usize * SECTOR;
+            if self.read_cd_lost >= 2 || buf[part.clone()].iter().all(|b| *b == 0) {
+                continue;
+            }
+            match self.form(at) {
+                Ok(Form::Empty) => buf[part].fill(0),
+                Ok(Form::Content) => return Err(ReadError::Form2 { lba: at, count: 1 }),
+                Ok(Form::Other) | Err(ReadError::Medium) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        result
     }
 
     /// SET CD SPEED, in kB/s; a refusal changes nothing.
@@ -725,6 +836,8 @@ mod tests {
         }
     }
 
+    type ReadCd = Result<Vec<u8>, (u8, u8, u8)>;
+
     /// A disc of numbered sectors behind the commands `info` and `read` send.
     #[derive(Default)]
     struct Fake {
@@ -743,6 +856,11 @@ mod tests {
         volume: u8,
         /// The volume descriptor does not read.
         no_volume: bool,
+        /// Sectors that READ(10) refuses, with the answer of READ CD: a Slimtype DS8A4S on a Video CD.
+        refused: BTreeMap<u32, ReadCd>,
+        read_cds: u32,
+        /// The same, but READ(10) lets them through, damaged another way each time.
+        passed: BTreeMap<u32, Vec<u8>>,
     }
 
     impl Fake {
@@ -792,8 +910,14 @@ mod tests {
                     if self.no_volume && (at..at + u32::from(count)).contains(&13_416) {
                         return Err(Fault::Sense(3, 0x11, 0));
                     }
+                    if self.refused.range(at..at + u32::from(count)).count() > 0 {
+                        return Err(Fault::Sense(5, 0x64, 0));
+                    }
                     let sectors = (at..at + u32::from(count)).flat_map(|lba| {
                         let mut s = sector(lba);
+                        if self.passed.contains_key(&lba) {
+                            s = vec![self.reads.len() as u8; SECTOR];
+                        }
                         if lba == 13_416 {
                             s[..7].copy_from_slice(&[1, b'C', b'D', b'0', b'0', b'1', self.volume]);
                         }
@@ -801,9 +925,37 @@ mod tests {
                     });
                     Ok(sectors.collect())
                 }
+                0xBE => {
+                    self.read_cds += 1;
+                    assert_eq!(cdb[6..], [0, 0, 1, 0xF8, 0, 0], "one whole sector");
+                    if let Some(raw) = self.passed.get(&at) {
+                        return Ok(raw.clone());
+                    }
+                    match self.refused.get(&at) {
+                        Some(Err((key, asc, ascq))) => Err(Fault::Sense(*key, *asc, *ascq)),
+                        Some(Ok(raw)) => Ok(raw.clone()),
+                        None => Ok(raw(at, 0x08, &sector(at))),
+                    }
+                }
                 _ => refused,
             }
         }
+    }
+
+    /// A whole Mode 2 sector as READ CD gives it.
+    fn raw(lba: u32, submode: u8, data: &[u8]) -> Vec<u8> {
+        let mut s = vec![0xFF; 2352];
+        (s[0], s[11]) = (0, 0);
+        let f = lba + 150;
+        let time = [f / 4500, f / 75 % 60, f % 75].map(|n| (n / 10 * 16 + n % 10) as u8);
+        s[12..15].copy_from_slice(&time);
+        s[15] = 2;
+        for copy in [16, 20] {
+            s[copy..copy + 4].copy_from_slice(&[1, 0, submode, 0]);
+        }
+        s[24..].fill(0);
+        s[24..24 + data.len()].copy_from_slice(data);
+        s
     }
 
     fn sector(lba: u32) -> Vec<u8> {
@@ -868,6 +1020,172 @@ mod tests {
         for (lba, count) in &fake.lock().unwrap().reads {
             assert!((*lba..lba + u32::from(*count)).all(data), "{lba} {count}");
         }
+    }
+
+    #[test]
+    fn form2_is_told_from_damage() {
+        let empty = |lba| {
+            let mut s = raw(lba, 0x20, &[]);
+            s[24 + 2292..24 + 2324].fill(7); // some writers sign their padding there
+            Ok(s)
+        };
+        let content = |lba, count| Err(ReadError::Form2 { lba, count });
+        let (mut d, fake) = drive(mixed());
+        d.info().unwrap();
+        let refuse = |list: Vec<(u32, ReadCd)>| {
+            fake.lock().unwrap().refused = list.into_iter().collect();
+        };
+
+        // empty ones are zeros, between data and alone
+        refuse([75, 78, 79].map(|lba| (lba, empty(lba))).into());
+        let want: Vec<u8> = (64..96)
+            .flat_map(|lba| match lba {
+                75 | 78 | 79 => vec![0; SECTOR],
+                _ => sector(lba),
+            })
+            .collect();
+        assert!(read(&mut d, 64, 32).unwrap() == want);
+        assert_eq!(read(&mut d, 78, 1).unwrap(), [0; SECTOR]);
+        refuse((640..740).map(|lba| (lba, empty(lba))).collect());
+        assert!(read(&mut d, 672, 32).unwrap() == [0; 32 * SECTOR]);
+
+        // content the image cannot hold is never whole: video, and padding that is not empty (or damaged)
+        let video = |lba| Ok(raw(lba, 0x62, &[0, 0, 1, 0xBA]));
+        let noise = |lba| Ok(raw(lba, 0x20, &[0, 3]));
+        let blank_video = |lba| Ok(raw(lba, 0x62, &[]));
+        refuse(vec![
+            (66, empty(66)),
+            (75, video(75)),
+            (76, noise(76)),
+            (77, blank_video(77)),
+            (80, video(80)),
+        ]);
+        let mut buf = vec![0xEE; 32 * SECTOR];
+        assert_eq!(d.read(64, &mut buf), content(75, 3));
+        let want: Vec<u8> = [sector(64), sector(65), vec![0; SECTOR], sector(67)].concat();
+        assert!(buf[..4 * SECTOR] == want && buf[10 * SECTOR..11 * SECTOR] == sector(74));
+        assert_eq!(read(&mut d, 80, 1).map(drop), content(80, 1));
+
+        // everything else that is refused stays a bad spot: audio, run-out blocks, Mode 1, Form 1, a damaged header, a short
+        // answer, real damage, and a drive without READ CD
+        let with = |at: usize, byte| {
+            let mut s = raw(75, 0x20, &[]);
+            s[at] = byte;
+            Ok(s)
+        };
+        for answer in [
+            Ok(vec![0; 2352]),
+            with(15, 0xE2),
+            with(15, 1),
+            Ok(raw(75, 0x08, &[])),
+            Ok(raw(76, 0x20, &[])), // the sector next to it
+            with(18, 0xFF),
+            Ok(raw(75, 0x20, &[])[..2048].to_vec()),
+            Err((3, 0x11, 5)),
+            Err((5, 0x20, 0)),
+        ] {
+            refuse(vec![(75, answer.clone())]);
+            for (lba, count) in [(75, 1), (64, 32)] {
+                let got = read(&mut d, lba, count);
+                assert_eq!(got.err(), Some(ReadError::Medium), "{:?}", answer.err());
+            }
+        }
+
+        // where the file system or the mark of a Video CD should be
+        let mut other = mixed();
+        other.refused = [(150, video(150)), (13_417, video(13_417))].into();
+        assert!(drive(other).0.info().is_ok());
+    }
+
+    #[test]
+    fn padding_at_the_start_of_a_track_is_not_data() {
+        let (mut d, fake) = drive(mixed());
+        d.info().unwrap();
+        // the first sectors of a track, of any session; an empty one reads as zeros, a damaged one does not count
+        for start in [0, 13_400] {
+            let damaged = raw(start, 0x20, &[0, 3]);
+            let empty = raw(start + 2, 0x20, &[]);
+            fake.lock().unwrap().passed = [(start, damaged), (start + 2, empty)].into();
+            let at = u64::from(start);
+            for _ in 0..2 {
+                let form2 = ReadError::Form2 { lba: at, count: 1 };
+                assert_eq!(read(&mut d, at, 32), Err(form2));
+                let want = [sector(start + 1), vec![0; SECTOR], sector(start + 3)].concat();
+                assert!(read(&mut d, at + 1, 3).unwrap() == want);
+            }
+        }
+        // data anywhere else costs no extra command
+        fake.lock().unwrap().read_cds = 0;
+        read(&mut d, 16, 32).unwrap();
+        assert_eq!(fake.lock().unwrap().read_cds, 0);
+
+        // also in front of a Form 2 sector of a later command
+        let mut small = mixed();
+        small.largest = 8;
+        small.passed = [(0, raw(0, 0x20, &[0, 3]))].into();
+        small.refused = [(20, Ok(raw(20, 0x62, &[1])))].into();
+        let (mut d, _) = drive(small);
+        d.info().unwrap();
+        let form2 = |lba| Err(ReadError::Form2 { lba, count: 1 });
+        assert_eq!(read(&mut d, 0, 32), form2(0));
+        assert_eq!(read(&mut d, 1, 31), form2(20));
+    }
+
+    #[test]
+    fn another_disc_ends_the_look_at_form2_sectors() {
+        let mut fake = mixed();
+        let video = Ok(raw(75, 0x62, &[1]));
+        fake.refused = [(75, video), (76, Err((6, 0x28, 0)))].into();
+        let (mut d, fake) = drive(fake);
+        d.info().unwrap();
+        fake.lock().unwrap().volume = 1;
+        assert_eq!(read(&mut d, 64, 32), Err(ReadError::Changed));
+    }
+
+    #[test]
+    fn read_cd_that_got_lost_once_is_asked_again() {
+        let fake = Arc::new(Mutex::new(mixed()));
+        let (shared, hangs) = (fake.clone(), Arc::new(Mutex::new(VecDeque::new())));
+        let next = hangs.clone();
+        let mut d = LinuxDrive::new(Box::new(move |cdb, buf| {
+            let answer = shared.lock().unwrap().answer(cdb)?;
+            if cdb[0] == 0xBE && next.lock().unwrap().pop_front() == Some(true) {
+                return Err(Fault::Lost("timeout".into()));
+            }
+            let len = answer.len().min(buf.len());
+            buf[..len].copy_from_slice(&answer[..len]);
+            Ok(len)
+        }));
+        d.info().unwrap();
+        fake.lock().unwrap().refused = [(75, Ok(raw(75, 0x20, &[])))].into();
+        hangs
+            .lock()
+            .unwrap()
+            .extend([false, true, false, true, true]);
+        let good: Vec<_> = (0..6).map(|_| read(&mut d, 75, 1).is_ok()).collect();
+        assert_eq!(good, [true, false, true, false, false, false]);
+        assert_eq!(fake.lock().unwrap().read_cds, 5, "two in a row are enough");
+    }
+
+    #[test]
+    fn drive_that_hangs_on_read_cd_is_asked_once() {
+        let fake = Arc::new(Mutex::new(mixed()));
+        let shared = fake.clone();
+        let mut d = LinuxDrive::new(Box::new(move |cdb, buf| {
+            let answer = shared.lock().unwrap().answer(cdb)?;
+            if cdb[0] == 0xBE {
+                return Err(Fault::Lost("timeout".into()));
+            }
+            let len = answer.len().min(buf.len());
+            buf[..len].copy_from_slice(&answer[..len]);
+            Ok(len)
+        }));
+        d.info().unwrap();
+        fake.lock().unwrap().refused = [(75, Ok(raw(75, 0x20, &[])))].into();
+        for _ in 0..3 {
+            assert_eq!(read(&mut d, 75, 1), Err(ReadError::Medium));
+        }
+        assert_eq!(fake.lock().unwrap().read_cds, 1);
     }
 
     #[test]

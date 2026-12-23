@@ -756,19 +756,79 @@ fn a_disc_that_cannot_be_compared_is_the_same_only_by_its_volume_descriptors() {
     let mut drive = Damaged(FakeDrive {
         data: test.data.clone(),
         #[allow(clippy::single_range_in_vec_init)]
-        bad: vec![0..50],
+        bad: vec![20..70],
+        #[allow(clippy::single_range_in_vec_init)]
+        form2: vec![210..211],
         ..FakeDrive::default()
     });
     let mut same = |info: &DiscInfo, check: &[Check], volume| {
         same_disc(&mut drive, info, check, volume).unwrap()
     };
     assert!(same(&info, &[], None));
-    assert!(same(&info, &[check(0, "x"), check(100, &right)], None));
-    assert!(!same(&info, &[check(0, "x"), check(100, "x")], None));
-    assert!(!same(&info, &[check(0, "x")], None));
-    assert!(!same(&info, &[check(0, "x")], Some("v")));
+    assert!(same(&info, &[check(20, "x"), check(100, &right)], None));
+    assert!(!same(&info, &[check(20, "x"), check(100, "x")], None));
+    assert!(!same(&info, &[check(20, "x")], None));
+    assert!(!same(&info, &[check(20, "x")], Some("v")));
     info.volume_sha256 = Some("v".into());
-    assert!(same(&info, &[check(0, "x")], Some("v")));
-    assert!(!same(&info, &[check(0, "x")], Some("w")));
-    assert!(!same(&info, &[check(0, "x")], None));
+    assert!(same(&info, &[check(20, "x")], Some("v")));
+    assert!(same(&info, &[check(200, "x")], Some("v")));
+    assert!(!same(&info, &[check(20, "x")], Some("w")));
+    assert!(!same(&info, &[check(20, "x")], None));
+}
+
+/// Video CD padding at the start of a disc: nothing corrects it, so a scratch reads differently every time.
+struct Noisy(FakeDrive, u8);
+
+impl Drive for Noisy {
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        self.0.read(lba, buf)?;
+        self.1 += 1;
+        if lba == 0 {
+            buf[5] = self.1;
+        }
+        Ok(())
+    }
+
+    fn set_slow(&mut self, _slow: bool) {}
+}
+
+#[test]
+fn padding_that_reads_differently_does_not_make_another_disc() {
+    let test = Test::new(1);
+    let mut info = FileDrive::open(test.disc.clone()).info().unwrap();
+    info.volume_sha256 = Some("v".into());
+    let mut drive = Noisy(
+        FakeDrive {
+            data: test.data.clone(),
+            ..FakeDrive::default()
+        },
+        0,
+    );
+    let mut first = vec![0; 16 * SECTOR];
+    drive.read(0, &mut first).unwrap();
+    let check = |lba: u64, sha256: String| Check {
+        lba,
+        count: 16,
+        sha256,
+    };
+    let padding = || check(0, hex(&Sha256::digest(&first)));
+    let data = |lba: usize| {
+        hex(&Sha256::digest(
+            &test.data[lba * SECTOR..(lba + 16) * SECTOR],
+        ))
+    };
+    let mut same = |check: &[Check], volume| same_disc(&mut drive, &info, check, volume).unwrap();
+    assert!(same(&[padding(), check(16, data(16))], None));
+    assert!(same(&[padding()], Some("v")), "by the volume descriptors");
+    assert!(!same(&[padding()], Some("w")));
+    assert!(
+        !same(&[padding()], None),
+        "nothing says that it is the same"
+    );
+    // another disc with the same name, even with the same descriptors
+    assert!(!same(&[padding(), check(16, data(17))], Some("v")));
+    assert!(!same(
+        &[check(16, data(16)), check(100, data(101))],
+        Some("v")
+    ));
 }

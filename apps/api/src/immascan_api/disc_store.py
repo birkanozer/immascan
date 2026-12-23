@@ -20,6 +20,7 @@ from typing import Any, NamedTuple
 SECTOR = 2048
 CELLS = 200  # of the strip the UI draws
 PROBES, CHECK_SECTORS = 64, 16
+SYSTEM_AREA = 16  # sectors at the start of a data track that belong to no file system
 RANK = {"unread": 0, "skipped": 1, "bad": 2, "good": 3}
 WORST = {"good": 0, "unread": 1, "skipped": 2, "bad": 3}
 
@@ -208,10 +209,23 @@ def delete(data: Path, disc_id: str) -> None:
         shutil.rmtree(path)
 
 
-def check_ranges(data: Path, disc_id: str, m: SectorMap) -> list[dict[str, int | str]]:
+def check_ranges(
+    data: Path, disc_id: str, m: SectorMap, tracks: list[dict[str, Any]]
+) -> list[dict[str, int | str]]:
     """Up to three good ranges, far apart, that a reader compares with the disc in its drive
-    before it adds to this image. Blocks of one repeated byte look the same on any disc."""
+    before it adds to this image. Not from the start of a data track if there is anything else: on
+    a Video CD that is padding, which a damaged disc gives differently at every read."""
     good = [(lba, n) for lba, n, state in m.ranges if state == "good"]
+    spans = [
+        (t["lba"] + SYSTEM_AREA, t["lba"] + t["sectors"]) for t in tracks if t["kind"] == "data"
+    ]
+    cut = ((max(lba, a), min(lba + n, b)) for lba, n in good for a, b in spans)
+    files = [(a, b - a) for a, b in cut if a < b]
+    return _checks(data, disc_id, files) or _checks(data, disc_id, good)
+
+
+def _checks(data: Path, disc_id: str, good: list[tuple[int, int]]) -> list[dict[str, int | str]]:
+    """Blocks of one repeated byte look the same on any disc."""
     ends = list(accumulate(n for _, n in good))
     if not ends:
         return []

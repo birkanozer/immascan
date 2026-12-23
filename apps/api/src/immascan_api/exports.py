@@ -27,6 +27,7 @@ from immascan_api import (
     embeddings,
     imaging,
     jobs,
+    lowmem,
     metadata,
     ocr_debug,
     orientation_debug,
@@ -437,27 +438,30 @@ def _send_one(
     template: str,
     db_quality: int,
 ) -> None:
-    photo = db.get(Photo, e.photo_id)
-    if photo is None:
-        raise TransportError("photo_gone")
-    base = filename(template, photo)
     tiff = options.get("format") == "tiff"
-    # shortcut: temp files live in /tmp (tmpfs in the compose example, so RAM); a lossless send
-    # holds at most two full-size TIFFs there at once. Move it under /data if a Pi runs short.
+    # shortcut: temp files live in /tmp (tmpfs in the compose example, so RAM; on the data volume in
+    # low-memory mode); a lossless send holds at most two full-size TIFFs there at once. Move it
+    # under /data for everyone if a Pi runs short.
     with tempfile.TemporaryDirectory(prefix="immascan-export-") as tmp:
-        faces = [] if options.get("strip_faces") else named_faces(db, photo.id)
-        fmt = "tiff" if tiff else "jpeg"
-        out = export_file(
-            data, photo, options.get("jpeg_quality"), db_quality, Path(tmp), faces, fmt
-        )
-        if not (photo.phash and photo.dhash) or photo.embedding_model != embeddings.MODEL_ID:
-            # render pending or failed (or made without the model): hash what is sent
-            small = pyvips.Image.thumbnail(str(out), restore.HASH_SIDE).colourspace("srgb")
-            rgb = np.ascontiguousarray(small.numpy()[..., :3])
-            if not (photo.phash and photo.dhash):
-                photo.phash, photo.dhash = restore.hashes(rgb)
-            if (turns := embeddings.embed(rgb)) is not None:
-                photo.embedding, photo.embedding_model = turns[0].tobytes(), embeddings.MODEL_ID
+        with lowmem.room():  # per photo, not per job: a login need not wait for the uploads
+            photo = db.get(Photo, e.photo_id)
+            if photo is None:
+                raise TransportError("photo_gone")
+            base = filename(template, photo)
+            faces = [] if options.get("strip_faces") else named_faces(db, photo.id)
+            fmt = "tiff" if tiff else "jpeg"
+            out = export_file(
+                data, photo, options.get("jpeg_quality"), db_quality, Path(tmp), faces, fmt
+            )
+            if not (photo.phash and photo.dhash) or photo.embedding_model != embeddings.MODEL_ID:
+                # render pending or failed (or made without the model): hash what is sent
+                small = pyvips.Image.thumbnail(str(out), restore.HASH_SIDE).colourspace("srgb")
+                rgb = np.ascontiguousarray(small.numpy()[..., :3])
+                if not (photo.phash and photo.dhash):
+                    photo.phash, photo.dhash = restore.hashes(rgb)
+                if (turns := embeddings.embed(rgb)) is not None:
+                    photo.embedding = turns[0].tobytes()
+                    photo.embedding_model = embeddings.MODEL_ID
         # a retry reuses the name its failed attempt chose, so a file that did land is overwritten
         name = e.remote_ref or unique(t, base, ".tif" if tiff else ".jpg", photo.id)
         e.remote_ref = name

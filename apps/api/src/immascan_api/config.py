@@ -18,6 +18,7 @@ class Settings:
     model_runner_token: Path  # its token (its volume, read-only); sent to that URL only
     ripper_bin: Path  # lists the files in a disc image (m35)
     orientation: str | None  # v1 or v2 forces the classifier; None: Settings decides (m31)
+    low_memory: bool | None  # IMMASCAN_LOW_MEMORY 1/0 forces low-memory mode; None: detected (m34)
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -36,6 +37,9 @@ class Settings:
         orientation = env("IMMASCAN_ORIENTATION") or None
         if orientation not in (None, "v1", "v2"):
             raise ValueError(f"IMMASCAN_ORIENTATION must be v1 or v2, got {orientation!r}")
+        low_memory = env("IMMASCAN_LOW_MEMORY") or None
+        if low_memory not in (None, "0", "1"):
+            raise ValueError(f"IMMASCAN_LOW_MEMORY must be 0 or 1, got {low_memory!r}")
         return cls(
             data=Path(env("IMMASCAN_DATA", "/data")),
             workers=num("IMMASCAN_WORKERS", 1),
@@ -52,4 +56,5 @@ class Settings:
             geonames_url=env("IMMASCAN_GEONAMES_URL", "https://download.geonames.org/export/dump"),
             ripper_bin=Path(env("IMMASCAN_RIPPER_BIN", "/app/bin/immascan-ripper")),
             orientation=orientation,
+            low_memory=None if low_memory is None else low_memory == "1",
         )

@@ -27,6 +27,7 @@ export type Platform = {
   scanners: {sane: number; escl: number};
   epsonscan2: DriverStatus;
   worker: WorkerState;
+  low_memory: {on: boolean; by: 'env' | 'memory'; memory_mb: number | null};
   matrix: {platforms: string[]; features: {id: string; support: Record<string, string>}[]; notes: string[]};
 };
 

@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from immascan_api import auth, faces, jobs, restore
+from immascan_api import auth, faces, jobs, lowmem, restore
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine
 from immascan_api.models import Export, Job, Photo, Scan, Setting
@@ -131,9 +131,9 @@ def prune_versions() -> None:
 
 
 async def daily() -> None:
-    """The `after_days` run and the render version pruning, at start and then every day, in a
-    thread of the API process (a quick DB + unlink pass; no job row, so an idle install shows
-    nothing in the queue)."""
+    """The `after_days` run, the render version pruning and the sweep of old temporary files, at
+    start and then every day, in a thread of the API process (a quick DB + unlink pass; no job
+    row, so an idle install shows nothing in the queue)."""
     while True:
         try:
             await asyncio.to_thread(run_cleanup, {"mode": "policy"})
@@ -143,6 +143,7 @@ async def daily() -> None:
             await asyncio.to_thread(prune_versions)
         except Exception:
             log.exception("render version pruning failed")
+        await asyncio.to_thread(lowmem.sweep, Settings.from_env().data)
         await asyncio.sleep(DAILY_SECONDS)
 
 

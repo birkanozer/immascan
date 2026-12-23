@@ -62,6 +62,7 @@ def scan_split(payload: dict[str, Any]) -> None:
         page = imaging.open_image(data / scan.path, access="random")
         scale = max(page.width, page.height) / max(rgb.shape[:2])  # page px per preview px
         rects = imaging.detect(rgb, imaging.page_dpi(page, scan.dpi) / scale, page)
+        del rgb, page  # the decoded page: the cuts open it again
         scaled = [{k: v if k == "angle" else v * scale for k, v in r.items()} for r in rects]
         free = list(s.scalars(select(Photo).where(Photo.scan_id == scan.id)))
         for r in scaled:

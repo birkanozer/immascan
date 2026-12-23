@@ -14,7 +14,7 @@ import os
 import signal
 import sys
 
-from immascan_api import jobs, main, orientation  # noqa: F401  main imports every handler module
+from immascan_api import jobs, main, orientation, zygote  # noqa: F401  main imports every handler module
 from immascan_api.config import Settings
 from immascan_api.db import at_head, make_engine
 from immascan_api.models import Job
@@ -23,6 +23,7 @@ log = logging.getLogger("immascan_api.worker")
 
 
 async def serve() -> None:
+    zygote.boot()  # first: low-memory mode forks its job zygote while no thread runs yet
     settings = Settings.from_env()
     engine = make_engine(settings.data / "immascan.db")
     try:

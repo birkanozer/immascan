@@ -532,7 +532,9 @@ impl Watcher<'_> {
             }
             Ok(now) if same_description(known, &now) => now,
             Ok(_) | Err(ReadError::NoMedium | ReadError::Changed) => return Ok(GONE),
-            Err(ReadError::Medium) => return Ok(self.broken("the table of contents does not read")),
+            Err(ReadError::Medium | ReadError::Form2 { .. }) => {
+                return Ok(self.broken("the table of contents does not read"));
+            }
             Err(ReadError::Device(e)) => return Ok(self.broken(&e)),
         };
         if map.sectors() != info.sectors {
@@ -775,12 +777,16 @@ fn same_disc(
             let part = &mut buf[..count as usize * SECTOR];
             match drive.read(lba, part) {
                 Ok(()) => sum.update(part),
-                Err(ReadError::Medium) => continue 'ranges, // this drive cannot tell
+                // this drive cannot tell
+                Err(ReadError::Medium | ReadError::Form2 { .. }) => continue 'ranges,
                 Err(e) => return Err(e),
             }
             lba += count;
         }
         if hex(&sum.finalize()) != c.sha256 {
+            if info.system_area(c.lba, c.count) {
+                continue; // the same disc may read differently there
+            }
             return Ok(false);
         }
         compared = true;

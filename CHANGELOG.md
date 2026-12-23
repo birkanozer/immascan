@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [v1.28.0] - 2026-12-23
+
+### Added
+
+- **Low-memory mode**, so that ImmaScan runs on a Raspberry Pi Zero 2 W (512 MB). It turns itself on when the app may use 1024 MB or less (the machine's memory or the container's limit); `IMMASCAN_LOW_MEMORY=1` or `0` forces it, and Settings > Drivers & platform shows it. In the mode: orientation v1 without the first-start test, printed dates read only if you turn that on, larger dust defects filled with the simple method instead of MI-GAN, faces and dust searched on a smaller copy, jobs one by one, and logins (50 seconds at most), colour previews and drawn face boxes that wait for the running job.
+
+### Changed
+
+- A container with `mem_limit: 1g` or a 1 GB board now runs in low-memory mode. To keep every feature, give it more (1.5 GB) or set `IMMASCAN_LOW_MEMORY=0`; with 1 GB and the mode off, filling a large dust defect with MI-GAN reaches the limit and can fail.
+- Splitting a page, measuring colours and finding dust need less than half the working memory on every machine, with the same result.
+
+### Fixed
+
+- **No contact with Microsoft:** ONNX Runtime, the library that runs the models, tried to reach Microsoft's telemetry server whenever a model was loaded. It is switched off now in the app and in the face recognition runner. With an older version, set `ORT_DISABLE_TELEMETRY=1` in the environment of both containers.
+- "Accept → Review" no longer waits until the photos found first are rendered: the cut runs before other jobs.
+- Review: a click on "To review" or "Ready" right after a photo's status changed was lost while the list was still loading. It now counts.
+- **Disc reader:** a healthy Video CD no longer looks scratched. Its data track is filled up with sectors of another kind (Mode 2 Form 2) that a normal read refuses; they were taken for damage, skipped over and tried again and again. The reader now asks the drive what such a sector is: empty ones count as read, and one with content, which the image cannot hold, is marked as damaged once, without skipping ahead or trying again. Discs read before: "Try the damaged parts again" corrects them.
+- **Disc reader:** a damaged Video CD is known again when its reading goes on or is retried. It was compared by its first sectors, which can read differently every time, and could be taken for another disc. Now only sectors behind that padding decide.
+
+### Known limits
+
+- The Zero 2 W was simulated on a PC (320 MB, no swap, A4 pages at 300 dpi), not tried on a real board, and the margin is thin: see Platform support in the README.
+- The disc reader was tried on one real USB drive with one damaged Video CD. A healthy data disc, a scratched photo disc and a DVD were not tried on a real drive yet. The files and videos of a Video CD are not read yet.
+
 ## [v1.27.0] - 2026-12-23
 
 ### Added
@@ -17,7 +41,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Known limits
 
-- Tested on emulated drives only, not yet on a real one.
+- Tested on emulated drives, and since the release on one real drive with one damaged Video CD.
 - A healthy CD can show 4 KB of damage at its very end: the two empty sectors some writers leave there. No file is affected.
 - Photos and videos from discs cannot be imported yet, Video CD tracks are not read, and the program runs on Linux only.
 

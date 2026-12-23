@@ -135,6 +135,13 @@
     "worker": "Job worker",
     "workerHint": "Optional: the worker compose profile runs heavy jobs in a second container, so one that runs out of memory never takes the web UI down. Worth it on a Raspberry Pi with 4 GB or more, or with lots of face work (README, Worker container).",
     "workerState": {"app": "In the app container", "up": "Separate container, running", "down": "Separate container, not running: jobs other than scans wait"},
+    "lowMemory": "Low-memory mode",
+    "lowMemoryState": {
+      "on_memory": "On: {mb} MB of memory found, 1024 MB or less. Orientation uses v1 without the first-start benchmark, unless v2 was picked before, and printed dates are read only if you turn that on in Settings. Larger dust and scratch defects are filled with the simple method instead of MI-GAN, faces and dust are searched on a smaller copy of the photo, and logging in or changing colours and face boxes may wait for a running job. Models are dropped after each job.",
+      "off_memory": "Off: {mb} MB of memory found.",
+      "on_env": "On: set by IMMASCAN_LOW_MEMORY=1 ({mb} MB of memory found). Orientation uses v1 without the first-start benchmark, unless v2 was picked before, and printed dates are read only if you turn that on in Settings. Larger dust and scratch defects are filled with the simple method instead of MI-GAN, faces and dust are searched on a smaller copy of the photo, and logging in or changing colours and face boxes may wait for a running job. Models are dropped after each job.",
+      "off_env": "Off: set by IMMASCAN_LOW_MEMORY=0 ({mb} MB of memory found)."
+    },
     "yes": "Yes",
     "no": "No",
     "matrix": "Support by platform",
@@ -390,6 +397,7 @@
     "invalid_album": "The album could not be saved.",
     "invalid_password": "Wrong password.",
     "rate_limited": "Too many attempts. Try again in a minute.",
+    "app_busy": "ImmaScan is busy with another photo and has little memory. Try again in a moment.",
     "password_already_set": "A password is already set. Please log in.",
     "password_too_short": "The password must be at least 8 characters.",
     "not_authenticated": "Your session has ended. Please log in again.",
@@ -858,6 +866,8 @@
     "title": "Workflow",
     "autoSplit": "Open Split when a scan is done",
     "autoSplitHelp": "Only while the Scan page is open: if you go to another page during a scan, the scan keeps running and you stay where you are.",
+    "ocr": "Read dates printed on photo borders",
+    "ocrHelp": "Looks for a lab date such as \"JUN 74\" on the border of each newly cut photo and offers it in Review as a hint. On by default; off by default in low-memory mode (Settings > Drivers & platform), to save memory. Photos cut earlier keep their hints.",
     "versionDays": "Keep earlier render versions of a finished photo for (days)",
     "versionDaysHelp": "While you edit, each processed version is kept on the server, so switching a step back shows at once. The six newest versions per photo are kept, plus the current one; once a photo is ready or exported and left unchanged this many days, only its current version stays. Clearing an exported photo removes them all."
   },

@@ -9,6 +9,12 @@ use serde::{Deserialize, Serialize};
 pub enum ReadError {
     /// These sectors cannot be read now; others may.
     Medium,
+    /// These sectors are Mode 2 Form 2 with content: they read, but a sector of the image cannot hold them. Those before `lba`
+    /// are in the buffer, those behind were not tried.
+    Form2 {
+        lba: u64,
+        count: u64,
+    },
     NoMedium,
     /// The disc was changed since the last command.
     Changed,

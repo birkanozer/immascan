@@ -26,7 +26,7 @@ services:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
     # the healthcheck comes from the image
-    # mem_limit: 1g  # Raspberry Pi 4/5 with 4 GB: keep ~1 GB for the core, more once models arrive
+    # mem_limit: 1536m  # one container with every feature needs a little over 1 GB; 1g or less turns low-memory mode on
 
   # Watcher, once the app is up: prepares Epson Scan 2 from the official files you add in
   # Settings > Scanner drivers into the `drivers` volume within seconds, no compose command needed

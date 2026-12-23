@@ -19,7 +19,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import imaging, jobs
+from immascan_api import imaging, jobs, lowmem
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, now
@@ -77,6 +77,8 @@ def decide(db: Session, env: str | None) -> tuple[Model, str]:
     pick, else v1 (default); v2 only while its files are there and pinned (else missing)."""
     model, by = (env, "env") if env else (_choice(db), "choice")
     if model == "auto":
+        # shortcut: a stored pick still applies in low-memory mode (a benchmark run there by
+        # hand, or a data dir moved from a bigger host); upgrade if moved v2 picks OOM a Zero
         bench = _benchmark(db)
         model, by = (bench.pick, "benchmark") if bench else ("v1", "default")
     if model == "v2" and not imaging.v2_ready():
@@ -169,7 +171,12 @@ def _failed(db: Session) -> bool:
 def queue_first_benchmark(engine: Engine) -> None:
     """At start, until a result is stored: one benchmark job per app version (a failing one is not
     queued again at every start), when v2 is there to choose (without it the model is v1 anyway;
-    checked again at the next start)."""
+    checked again at the next start). Not in low-memory mode: the model is v1 there (v2's run
+    alone needs ~140 MB more) unless the user runs the benchmark or picks v2 in Settings.
+    shortcut: the API's memory decides, also when a worker container (which may have more or
+    less) runs the jobs; upgrade if a worker should report its own mode."""
+    if lowmem.active():
+        return
     version = Settings.from_env().version
     with Session(engine) as s, s.begin():
         tried = s.get(Setting, QUEUED)

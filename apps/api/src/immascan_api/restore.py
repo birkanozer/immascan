@@ -8,6 +8,7 @@ import os
 import shutil
 import threading
 import time
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from functools import cache, lru_cache
 from pathlib import Path
@@ -25,8 +26,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, object_session
 from starlette.exceptions import HTTPException
 
-from immascan_api import embeddings, imaging, jobs
-from immascan_api.auth import require_session
+from immascan_api import embeddings, imaging, jobs, lowmem
+from immascan_api.auth import require_session, with_room
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, new_id
 from immascan_api.models import Album, ExportHash, Job, JobStatus, Photo, Scan, Setting
@@ -181,7 +182,7 @@ def inset(rgb: NDArray[np.float32]) -> tuple[Box, NDArray[np.float32] | None]:
     h, w = rgb.shape[:2]
     ring = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]])
     edge = np.median(ring, axis=0)
-    near = np.linalg.norm(rgb - edge, axis=2) < 0.08
+    near = imaging.distance(rgb, edge) < 0.08
     cuts = []
     for frac, n in ((near.mean(1), h), (near.mean(1)[::-1], h), (near.mean(0), w),
                     (near.mean(0)[::-1], w)):  # fmt: skip
@@ -214,8 +215,12 @@ def colour_params(
     (top, bottom, left, right), paper = inset(rgb)
     h, w = rgb.shape[:2]
     px = rgb[top : h - bottom, left : w - right].reshape(-1, 3)
-    lo = np.percentile(px, spec.pct[0] if adv.black_pct is None else adv.black_pct, axis=0)
-    hi = np.percentile(px, spec.pct[1] if adv.white_pct is None else adv.white_pct, axis=0)
+    ends = (
+        spec.pct[0] if adv.black_pct is None else adv.black_pct,
+        (spec.pct[1] if adv.white_pct is None else adv.white_pct),
+    )
+    # a channel at a time: np.percentile copies what it is given
+    lo, hi = (np.array([np.percentile(px[:, c], q) for c in range(3)]) for q in ends)
     # dyes fading unevenly: channel end points drift apart; uniformly low highs are exposure
     drift = max(np.ptp(hi), 2 * np.ptp(lo))
     # fading lightens every dye, so no channel keeps its black; but a print with nothing dark
@@ -226,7 +231,6 @@ def colour_params(
     lo, hi = np.minimum(lo, mid - span / 2), np.maximum(hi, mid + span / 2)
     if keep:  # one stretch for all channels: their balance, the tone, stays
         lo, hi = np.full(3, lo.min()), np.full(3, hi.max())
-    x = np.clip((px - lo) / (hi - lo), 0, 1)
     gain = np.ones(3)
     if paper is not None and not keep:
         white = np.clip((paper - lo) / (hi - lo), 0.05, 1)
@@ -234,17 +238,23 @@ def colour_params(
     yellowed = gain.max() - 1  # a paper border needing a lift is itself a sign of age
     if adv.balance is not None:
         gain = gain ** (adv.balance / 100)
-    x = np.clip(x * gain, 0, 1)
+
+    def balanced(part: NDArray[np.float32]) -> NDArray[Any]:  # stretched, then the gain
+        return np.asarray(np.clip(np.clip((part - lo) / (hi - lo), 0, 1) * gain, 0, 1))
+
     # toned or black-and-white: the stretch leaves (nearly) no colour, and toning is no fade
-    mono = float(np.hypot(*_lab(x[:: max(1, len(x) // 20000)])[:, 1:].T).mean()) < MONO_CHROMA
+    mono = (
+        float(np.hypot(*_lab(balanced(px[:: max(1, len(px) // 20000)]))[:, 1:].T).mean())
+        < MONO_CHROMA
+    )
     fade = 0.0 if mono else max(yellowed, drift if lifted else 0.0)
-    gamma, share = (np.ones(3), 0.0) if keep else _cast(x, spec.dead_zone)
+    gamma, share = (np.ones(3), 0.0) if keep else _cast(px, balanced, spec.dead_zone)
     if spec.grey_world and not keep:
-        gamma = _grey_world(x)
+        gamma = _grey_world(px, balanced)
     for c, g in enumerate((adv.gamma_r, adv.gamma_g, adv.gamma_b)):
         if g is not None:
             gamma[c] = g
-    lab = _lab(x**gamma)
+    lab = _lab_by(px, lambda part: balanced(part) ** gamma)
     l_lo, l_hi = np.percentile(lab[:, 0], spec.l_pct)
     l_lo, l_hi = min(l_lo, 50 - 50 / MAX_GAIN), max(l_hi, 50 + 50 / MAX_GAIN)
     l_lo, l_hi = adv.l_black if adv.l_black is not None else l_lo, adv.l_white or l_hi
@@ -268,6 +278,22 @@ def _lab(x: NDArray[Any]) -> NDArray[np.float32]:
     return np.asarray(lab.reshape(-1, 3), np.float32)
 
 
+Step = Callable[[NDArray[np.float32]], NDArray[Any]]  # pixels (n x 3) in, pixels out
+
+
+def _parts(px: NDArray[np.float32]) -> Iterator[slice]:
+    """A photo's pixels in parts: a float64 temporary of all of them takes up to ~90 MB (m34)."""
+    return (slice(i, i + imaging.CHUNK) for i in range(0, len(px), imaging.CHUNK))
+
+
+def _lab_by(px: NDArray[np.float32], step: Step) -> NDArray[np.float32]:
+    """`_lab(step(px))`, part by part."""
+    out = np.empty_like(px)
+    for part in _parts(px):
+        out[part] = _lab(step(px[part]))
+    return out
+
+
 def _neutral_mask(lab: NDArray[np.float32]) -> NDArray[np.bool_]:
     """The least colourful fifth of the midtones (shadows are noisy, highlights clipped):
     where a cast shows. Empty if too few."""
@@ -278,27 +304,36 @@ def _neutral_mask(lab: NDArray[np.float32]) -> NDArray[np.bool_]:
     return np.asarray(mid & (chroma <= min(np.percentile(chroma[mid], 20), 30)))
 
 
-def _cast(x: NDArray[Any], dead_zone: float = CAST_DEAD_ZONE) -> tuple[NDArray[np.float64], float]:
-    """(Per-channel gamma that makes the near-neutral midtones grey, the share of it to use).
+def _cast(
+    px: NDArray[np.float32], step: Step, dead_zone: float = CAST_DEAD_ZONE
+) -> tuple[NDArray[np.float64], float]:
+    """(Per-channel gamma that makes the near-neutral midtones of `step(px)` grey, the share of it
+    to use).
     Scenes have a tint of their own (a warm pavement, the light off a sea), so a cast within
     `dead_zone` of grey is left alone and only the excess over it is corrected."""
-    lab = _lab(x)
+    lab = _lab_by(px, step)
     grey = _neutral_mask(lab)
     if not grey.any():
         return np.ones(3), 0.0
     cast = float(np.hypot(*np.median(lab[grey, 1:], axis=0)))
     share = max(0.0, cast - dead_zone) / max(cast, 1e-6)
     # least squares over the grey pixels: x_c ** gamma_c ≈ their channel mean
-    lx = np.log(np.clip(x[grey], 0.02, 1))
-    lg = np.log(np.clip(x[grey].mean(1), 0.02, 1))[:, None]
+    x = step(px[grey])
+    lx = np.log(np.clip(x, 0.02, 1))
+    lg = np.log(np.clip(x.mean(1), 0.02, 1))[:, None]
     gamma = np.clip((lx * lg).sum(0) / (lx * lx).sum(0), *GAMMA)
     return gamma**share, share
 
 
-def _grey_world(x: NDArray[Any]) -> NDArray[np.float64]:
-    """Per-channel gamma that gives every channel the same geometric mean (their common one):
-    a dye that faded more than the others is a power on its channel, so this undoes it."""
-    logs = np.log(np.clip(x, 0.02, 1)).mean(0)
+def _grey_world(px: NDArray[np.float32], step: Step) -> NDArray[np.float64]:
+    """Per-channel gamma that gives every channel of `step(px)` the same geometric mean (their
+    common one): a dye that faded more than the others is a power on its channel, so this
+    undoes it."""
+    total = None
+    for part in _parts(px):  # the sum goes on as the first row: the same additions, in order
+        rows = np.log(np.clip(step(px[part]), 0.02, 1))
+        total = (rows if total is None else np.vstack([total, rows])).sum(0)
+    logs = np.asarray(total) / len(px)
     return np.asarray(np.clip(logs.mean() / logs, *GAMMA), np.float64)
 
 
@@ -342,6 +377,7 @@ def pick_preset(rgb: NDArray[np.float32]) -> Pick:
     h, w = rgb.shape[:2]
     px = rgb[top : h - bottom, left : w - right].reshape(-1, 3)
     lab = _lab(px[:: max(1, len(px) // 200_000)])
+    del px  # `colour_params` below makes its own
     a, b = lab[:, 1], lab[:, 2]
     chroma = np.hypot(a, b)
     hue = np.arctan2(b[chroma > 10], a[chroma > 10])
@@ -430,6 +466,8 @@ def _into_gamut(lab: pyvips.Image) -> pyvips.Image:
 
 
 MASK_LONG_SIDE = 3000  # dust is found and edited at most at this size (~500 dpi on 6x4")
+# ... in low-memory mode: at 3000 the search ran out of memory on a Zero 2 W (m34)
+MASK_LEAN_SIDE = 2000
 MIN_CONTRAST = 20  # a speck differs from its surroundings by at least this (8-bit levels)
 SPECK_CHROMA = 18.0  # mean Lab chroma above which a speck is coloured detail
 EDGE = 10.0  # gradient (levels/px) of the speck-free picture that marks real detail
@@ -445,6 +483,35 @@ def detect_dust(rgb: NDArray[np.uint8]) -> NDArray[np.uint8]:
     on a bordered print, the paper border and its caption. Dilated by 1 px."""
     lum = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     k = max(15, round(max(lum.shape) / 120)) | 1  # 2-3x the largest speck
+    hit = _outliers(np.asarray(lum, np.uint8), k)
+    clean = cv2.medianBlur(lum, k).astype(np.float32)
+    grad = np.hypot(cv2.Sobel(clean, cv2.CV_32F, 1, 0), cv2.Sobel(clean, cv2.CV_32F, 0, 1)) / 8
+    edge = cv2.dilate((grad > EDGE).astype(np.uint8), np.ones((3, 3), np.uint8))
+    del clean, grad
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(hit, connectivity=8)
+    on = labels > 0  # few pixels: only theirs are measured
+    own = np.asarray(labels[on], np.intp)
+    on_edge = np.bincount(own, weights=edge[on], minlength=count) > 0
+    # dust, lint and emulsion pits are grey, black or white; a small coloured shape is detail
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2Lab)[on].astype(np.float32)
+    chroma = np.hypot(lab[:, 1] - 128, lab[:, 2] - 128)
+    area = np.maximum(stats[:, cv2.CC_STAT_AREA], 1)
+    colourful = np.bincount(own, weights=chroma, minlength=count) / area > SPECK_CHROMA
+    keep = ~on_edge & ~colourful & (stats[:, cv2.CC_STAT_AREA] <= lum.size // 200)
+    keep[0] = False
+    mask = keep[labels].astype(np.uint8)
+    del labels, on
+    (top, bottom, left, right), paper = inset(np.asarray(rgb / np.float32(255), np.float32))
+    if paper is not None:
+        h, w = mask.shape
+        inner = np.zeros_like(mask)
+        inner[top : h - bottom, left : w - right] = 1
+        mask &= inner
+    return np.asarray(cv2.dilate(mask, np.ones((3, 3), np.uint8)) * 255, np.uint8)
+
+
+def _outliers(lum: NDArray[np.uint8], k: int) -> NDArray[np.uint8]:
+    """1 where a feature narrower than `k` px stands out from the texture around it."""
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
     dark = cv2.morphologyEx(lum, cv2.MORPH_BLACKHAT, kernel)
     light = cv2.morphologyEx(lum, cv2.MORPH_TOPHAT, kernel)
@@ -457,37 +524,23 @@ def detect_dust(rgb: NDArray[np.uint8]) -> NDArray[np.uint8]:
     sd = np.sqrt(np.maximum(cv2.blur(capped * capped, win) - mean * mean, 0))
     hit = (peak > np.maximum(MIN_CONTRAST, mean + 6 * sd)).astype(np.uint8)
     hit &= (cv2.blur(hit.astype(np.float32), win) < 0.02).astype(np.uint8)  # isolated only
-    clean = cv2.medianBlur(lum, k).astype(np.float32)
-    grad = np.hypot(cv2.Sobel(clean, cv2.CV_32F, 1, 0), cv2.Sobel(clean, cv2.CV_32F, 0, 1)) / 8
-    edge = cv2.dilate((grad > EDGE).astype(np.uint8), np.ones((3, 3), np.uint8))
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(hit, connectivity=8)
-    flat = np.asarray(labels, np.intp).ravel()
-    on_edge = np.bincount(flat, weights=edge.ravel(), minlength=count) > 0
-    # dust, lint and emulsion pits are grey, black or white; a small coloured shape is detail
-    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2Lab).astype(np.float32)
-    chroma = np.hypot(lab[..., 1] - 128, lab[..., 2] - 128).ravel()
-    area = np.maximum(stats[:, cv2.CC_STAT_AREA], 1)
-    colourful = np.bincount(flat, weights=chroma, minlength=count) / area > SPECK_CHROMA
-    keep = ~on_edge & ~colourful & (stats[:, cv2.CC_STAT_AREA] <= lum.size // 200)
-    keep[0] = False
-    mask = keep[labels].astype(np.uint8)
-    (top, bottom, left, right), paper = inset((rgb / np.float32(255)).astype(np.float32))
-    if paper is not None:
-        h, w = mask.shape
-        inner = np.zeros_like(mask)
-        inner[top : h - bottom, left : w - right] = 1
-        mask &= inner
-    return np.asarray(cv2.dilate(mask, np.ones((3, 3), np.uint8)) * 255, np.uint8)
+    return np.asarray(hit, np.uint8)
 
 
 def _migan_ok() -> bool:
+    """Not in low-memory mode: a run takes ~350 MB on its own, more than a Zero 2 W has (m34)."""
+    return not lowmem.active() and _migan_there()
+
+
+def _migan_there() -> bool:
     path = imaging.weights_file(MIGAN)
     return path is not None and _pinned(path)
 
 
 @cache
 def _pinned(path: Path) -> bool:  # weights are read once per file, not per render
-    return hashlib.sha256(path.read_bytes()).hexdigest() == MIGAN_SHA256
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest() == MIGAN_SHA256
 
 
 @cache
@@ -497,8 +550,7 @@ def _migan() -> Any:
     path = imaging.weights_file(MIGAN)
     if path is None or not _pinned(path):  # inpaint checks first; a swap in between is refused
         raise RuntimeError("mi-gan weights do not match their pinned sha256")
-    opts = ort.SessionOptions()
-    opts.intra_op_num_threads = 2  # Pi: leave cores to the rest
+    opts = lowmem.ort_options(2)  # Pi: leave cores to the rest
     return ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
 
 
@@ -528,7 +580,10 @@ def inpaint(rgb: NDArray[np.uint8], mask: NDArray[np.uint8], method: str) -> NDA
     count, labels, stats, _ = cv2.connectedComponentsWithStats((mask > 127).astype(np.uint8))
     learned = method == "auto" and _migan_ok()
     if method == "auto" and not learned:
-        log.warning("MI-GAN weights %s missing or not the pinned file: Telea fills all", MIGAN)
+        why = "missing or not the pinned file"
+        if lowmem.active():
+            why = "not used in low-memory mode"
+        log.warning("MI-GAN weights %s %s: Telea fills all", MIGAN, why)
     grow = np.ones((2 * int(scale) + 1,) * 2, np.uint8)  # covers the upscaling's rounding
     for i in range(1, count):
         x, y, bw, bh, _ = stats[i]
@@ -671,22 +726,26 @@ def _stats_copy(path: Path, size: int, mtime_ns: int) -> NDArray[np.float32]:
     return rgb
 
 
+def _measured(path: Path, size: int, mtime_ns: int) -> NDArray[np.float32]:
+    with _STATS_LOCKS_GUARD:
+        lock = _STATS_LOCKS.setdefault(path, threading.Lock())
+    with lock:  # single flight: a burst of slider requests shrinks the master once
+        return _stats_copy(path, size, mtime_ns)
+
+
 def stats_copy(data: Path, photo: Photo) -> NDArray[np.float32]:
     """The measuring copy of the master: a block-average shrink on a sequential read of its
     own (the cheapest in memory), kept per master file while it is unchanged (every Advanced
     slider move recomputes the parameters from it)."""
     path = data / photo.master_path
     st = path.stat()
-    with _STATS_LOCKS_GUARD:
-        lock = _STATS_LOCKS.setdefault(path, threading.Lock())
-    with lock:  # single flight: a burst of slider requests shrinks the master once
-        return _stats_copy(path, st.st_size, st.st_mtime_ns)
+    return _measured(path, st.st_size, st.st_mtime_ns)
 
 
 @lru_cache(maxsize=64)  # a few hundred bytes each: every look tried on the last photos
 def _params(path: Path, size: int, mtime_ns: int, look: str) -> dict[str, Any]:
     adv, preset, keep_tone = json.loads(look)
-    rgb = _stats_copy(path, size, mtime_ns)
+    rgb = _measured(path, size, mtime_ns)
     return colour_params(rgb, AdvancedIn.model_validate(adv), preset, keep_tone)
 
 
@@ -695,7 +754,6 @@ def stats(data: Path, photo: Photo, colour: ColourIn | None = None) -> dict[str,
     per master file and look: the fit takes ~0.6 s on x86 (more on a Pi) and the table, the
     preview, Advanced and the render all ask for the same look in turn (m25). Read only."""
     c = colour or ColourIn()
-    stats_copy(data, photo)  # single flight for the measuring copy
     path = data / photo.master_path
     st = path.stat()
     look = json.dumps([c.advanced.model_dump(), c.preset, c.keep_tone])
@@ -892,8 +950,9 @@ def version_key(data: Path, photo: Photo) -> str:
     mask = mask_path(data, photo)
     applied = None
     if dust.enabled and dust.approved and mask.is_file():
-        # the same settings fill large defects otherwise without the MI-GAN weights
-        learned = dust.method == "auto" and _migan_ok()
+        # the same settings fill large defects otherwise without the MI-GAN weights. Not whether
+        # low-memory mode is on: that would render every such photo again, with the simpler fill
+        learned = dust.method == "auto" and _migan_there()
         applied = [hashlib.sha256(mask.read_bytes()).hexdigest(), dust.method, learned]
     raw = [PIPELINE, photo.master_path, st.st_size, st.st_mtime_ns, photo.rotation, colour, applied]
     return hashlib.sha256(json.dumps(raw, sort_keys=True).encode()).hexdigest()[:32]
@@ -1142,6 +1201,8 @@ def photo_render(payload: dict[str, Any]) -> None:
             if not final.is_file():  # else cached: only the hashes and the vector are redone
                 tmp = folder / f"{final.stem}.{new_id()}.part"  # a name of this run's own
                 process(data, photo).jpegsave(str(tmp), Q=RENDER_Q)
+            if lowmem.active():
+                _stats_copy.cache_clear()  # up to 48 MB, before the vector's model comes in
             small = pyvips.Image.thumbnail(str(tmp or final), HASH_SIDE).numpy()
             turns = embeddings.embed(np.ascontiguousarray(small[..., :3]))
             # take the write lock first, then look again: a PATCH that drops the render cannot
@@ -1202,7 +1263,8 @@ def photo_dust(payload: dict[str, Any]) -> None:
                 return
             rect = photo.rect
             master = imaging.open_image(data / photo.master_path)
-            scale = min(1.0, MASK_LONG_SIDE / max(master.width, master.height))
+            side = MASK_LEAN_SIDE if lowmem.active() else MASK_LONG_SIDE
+            scale = min(1.0, side / max(master.width, master.height))
             small = (to_unit(master.resize(scale)) * 255 + 0.5).cast("uchar")
             mask = detect_dust(np.ascontiguousarray(small.numpy()))
             path = mask_path(data, photo)
@@ -1349,7 +1411,7 @@ def describe_auto(params: dict[str, Any], colour: ColourIn | None = None) -> Col
     )
 
 
-@router.get("/{photo_id}/colour/auto")
+@router.get("/{photo_id}/colour/auto", dependencies=[Depends(with_room)])
 def colour_auto(
     photo_id: str, db: Db, preset: Preset = "faded", keep_tone: bool | None = None
 ) -> ColourAuto:
@@ -1393,7 +1455,7 @@ class PresetsOut(BaseModel):
     alike: dict[str, list[str]]  # preset -> the presets that look the same on this photo
 
 
-@router.get("/{photo_id}/colour/presets")
+@router.get("/{photo_id}/colour/presets", dependencies=[Depends(with_room)])
 def colour_presets(photo_id: str, db: Db) -> PresetsOut:
     """Which presets look alike on this photo (the strip says "same as ...")."""
     data = Settings.from_env().data
@@ -1406,7 +1468,7 @@ def colour_presets(photo_id: str, db: Db) -> PresetsOut:
     return PresetsOut(alike=alike_presets(db, data, photo))
 
 
-@router.post("/{photo_id}/colour/lut")
+@router.post("/{photo_id}/colour/lut", dependencies=[Depends(with_room)])
 def colour_lut_of(photo_id: str, body: ColourOut, db: Db) -> Response:
     """The table of `colour_lut` for these (unsaved) settings, as raw RGB bytes (r slowest, then
     g, then b; `X-Lut-Size` entries a channel): the browser maps the screen preview through it
@@ -1424,7 +1486,7 @@ def colour_lut_of(photo_id: str, body: ColourOut, db: Db) -> Response:
     )
 
 
-@router.post("/{photo_id}/colour/preview")
+@router.post("/{photo_id}/colour/preview", dependencies=[Depends(with_room)])
 def colour_preview_of(photo_id: str, body: ColourOut, db: Db) -> Response:
     """Preview-size JPEG of the photo with these (unsaved) colour settings applied, including
     local contrast (CLAHE), strength and the photo's rotation; dust is not applied. Changes

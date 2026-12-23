@@ -1,6 +1,7 @@
 """What this install can do (`GET /api/platform`) and the static support matrix, which the
 README repeats. Values: yes, no, planned (not built yet), pending (needs verification)."""
 
+import dataclasses
 import glob
 import os
 import platform
@@ -10,7 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 
-from immascan_api import drivers, jobs, mdns, sane
+from immascan_api import drivers, jobs, lowmem, mdns, sane
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db
@@ -66,5 +67,7 @@ def get_platform(db: Db) -> dict[str, Any]:
         },
         "epsonscan2": drivers.status(),
         "worker": jobs.worker_state(),
+        # shortcut: this process's mode, not a worker container's; upgrade if they differ often
+        "low_memory": dataclasses.asdict(lowmem.state()),
         "matrix": matrix(),
     }

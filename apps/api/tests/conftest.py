@@ -34,6 +34,7 @@ def data_dir(
     monkeypatch.setattr(immascan_api.db, "create_engine", guarded)
     monkeypatch.setenv("IMMASCAN_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("IMMASCAN_MODEL_RUNNER", "")  # no default runner probe; a test opts in
+    monkeypatch.setenv("IMMASCAN_LOW_MEMORY", "0")  # a small CI host must not flip defaults
     return tmp_path / "data"
 
 

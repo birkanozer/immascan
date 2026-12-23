@@ -151,29 +151,41 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// One read; false if the sectors did not read. Ends the run when the drive or the user says so.
-    fn read(&mut self, pass: u8, lba: u64, count: u64) -> Result<bool, Outcome> {
-        let len = count as usize * SECTOR;
-        let good = match self.d.read(lba, &mut self.buf[..len]) {
-            Ok(()) => true,
-            Err(ReadError::Medium) => false,
-            Err(ReadError::NoMedium) => return Err(Outcome::NoMedium),
-            Err(ReadError::Changed) => return Err(Outcome::Changed),
-            Err(ReadError::Device(e)) => return Err(Outcome::Device(e)),
-        };
-        if good {
-            self.keep(lba, count)?;
+    /// Reads the sectors; false if some did not read. Ends the run when the drive or the user says so.
+    fn read(&mut self, pass: u8, mut lba: u64, count: u64) -> Result<bool, Outcome> {
+        let end = lba + count;
+        while lba < end {
+            let len = (end - lba) as usize * SECTOR;
+            // sectors in the buffer, and behind them those that do not fit into the image
+            let (good, form2) = match self.d.read(lba, &mut self.buf[..len]) {
+                Ok(()) => (end - lba, 0),
+                Err(ReadError::Medium) => (0, 0),
+                Err(ReadError::Form2 { lba: at, count }) => (at - lba, count),
+                Err(ReadError::NoMedium) => return Err(Outcome::NoMedium),
+                Err(ReadError::Changed) => return Err(Outcome::Changed),
+                Err(ReadError::Device(e)) => return Err(Outcome::Device(e)),
+            };
+            if good > 0 {
+                self.keep(lba, good)?;
+            }
+            if form2 > 0 {
+                self.mark(lba + good, form2, State::Bad)?; // not whole, and another try changes nothing
+            }
+            let bytes_per_s = self.speed.add(good * SECTOR as u64);
+            let progress = Progress {
+                pass,
+                lba,
+                bytes_per_s,
+            };
+            if self.sink.progress(progress) == Control::Stop {
+                return Err(Outcome::Stopped);
+            }
+            if good + form2 == 0 {
+                return Ok(false);
+            }
+            lba += good + form2;
         }
-        let bytes_per_s = self.speed.add(if good { len as u64 } else { 0 });
-        let progress = Progress {
-            pass,
-            lba,
-            bytes_per_s,
-        };
-        match self.sink.progress(progress) {
-            Control::Continue => Ok(good),
-            Control::Stop => Err(Outcome::Stopped),
-        }
+        Ok(true)
     }
 
     /// Adds the sectors in `buf` to the chunk, before or behind it, or starts a new one.
@@ -353,6 +365,31 @@ mod tests {
         assert_eq!(ranges, [(1000, 10, State::Bad), (4999, 1, State::Bad)]);
         assert_eq!(map.count(State::Good), 4989);
         assert!(!d.slow, "full speed again at the end");
+    }
+
+    #[test]
+    fn form2_is_neither_jumped_over_nor_tried_again() {
+        let (mut d, mut map, mut server) = (disc(5000), SectorMap::new(5000), Server::new(5000));
+        d.form2 = vec![15..16, 75..76, 78..80, 650..750, 4999..5000];
+        assert_eq!(run(&mut d, &mut map, &mut server), Outcome::Done);
+        assert!(server.passes.iter().all(|p| *p == 1), "no damage");
+        let bad: Vec<_> = map.ranges().filter(|r| r.2 != State::Good).collect();
+        let want = [(15, 1), (75, 1), (78, 2), (650, 100), (4999, 1)];
+        assert_eq!(bad, want.map(|(lba, n)| (lba, n, State::Bad)), "not whole");
+        assert!(d.reads.len() < 5000 / 32 + 12);
+
+        // next to real damage, and tried again by the user
+        d.bad = vec![70..72];
+        d.reads.clear();
+        map = SectorMap::new(5000);
+        server = Server::new(5000);
+        assert_eq!(run(&mut d, &mut map, &mut server), Outcome::Done);
+        assert_eq!(map.count(State::Bad), 107);
+        assert_eq!(d.reads.iter().filter(|r| **r == (75, 1)).count(), 1);
+        map.retry();
+        server.map.retry();
+        assert_eq!(run(&mut d, &mut map, &mut server), Outcome::Done);
+        assert_eq!(map.count(State::Bad), 107);
     }
 
     #[test]

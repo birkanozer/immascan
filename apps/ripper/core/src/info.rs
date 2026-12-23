@@ -47,6 +47,15 @@ pub struct DiscInfo {
     pub encrypted: bool,
 }
 
+impl DiscInfo {
+    /// Whether the sectors touch the first 16 of a data track, which belong to no file system. On a Video CD they are Form 2
+    /// padding, which some drives hand out like data, with bit errors that change from read to read.
+    pub fn system_area(&self, lba: u64, count: u64) -> bool {
+        let mut data = self.tracks.iter().filter(|t| t.kind == TrackKind::Data);
+        data.any(|t| lba < t.lba + 16 && t.lba < lba.saturating_add(count))
+    }
+}
+
 /// Tracks and sessions, before anything on the disc was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {

@@ -322,6 +322,26 @@ def test_check_ranges_are_good_and_not_zero(bench: Bench) -> None:
         assert c["sha256"] == hashlib.sha256(part).hexdigest()
 
 
+def test_start_of_a_track_is_compared_only_if_there_is_nothing_else(bench: Bench) -> None:
+    """There a Video CD has padding that reads differently every time."""
+    tracks = [
+        {"n": 1, "lba": 0, "sectors": 3000, "kind": "data"},
+        {"n": 2, "lba": 3000, "sectors": 1000, "kind": "video_cd"},
+        {"n": 3, "lba": 4000, "sectors": 2000, "kind": "data"},
+    ]
+    disc = bench.insert(tracks=tracks)
+    bench.start(disc)
+    bench.send(disc, 0, 16)
+    assert bench.map(disc)["check"][0]["lba"] == 0
+    bench.send(disc, 16, 3)
+    assert [c["lba"] for c in bench.map(disc)["check"]] == [16, 17, 18]
+    bench.send(disc, 4000, 30)
+    checks = bench.map(disc)["check"]
+    assert len(checks) == 3
+    for c in checks:
+        assert 16 <= c["lba"] < 19 or 4016 <= c["lba"] < 4030
+
+
 def test_mismatch_makes_a_second_record_and_leaves_the_first_image_unchanged(
     bench: Bench, data_dir: Path
 ) -> None:

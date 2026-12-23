@@ -30,6 +30,8 @@ COPY --from=venv /app/.venv /app/.venv
 ARG IMMASCAN_VERSION=dev
 LABEL org.opencontainers.image.version=$IMMASCAN_VERSION
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1
+# ONNX Runtime reports to Microsoft when a model is loaded, unless this is set
+ENV ORT_DISABLE_TELEMETRY=1
 USER 10001
 VOLUME /models
 EXPOSE 8471

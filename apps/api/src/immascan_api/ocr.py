@@ -16,14 +16,17 @@ from typing import Any
 import cv2
 import numpy as np
 import pyvips
+from fastapi import APIRouter, Depends
 from numpy.typing import NDArray
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from immascan_api import imaging, jobs, ocr_debug
+from immascan_api import imaging, jobs, lowmem, ocr_debug
+from immascan_api.auth import require_session
 from immascan_api.config import Settings
-from immascan_api.db import make_engine
-from immascan_api.models import Job, JobStatus, Photo
+from immascan_api.db import Db, make_engine
+from immascan_api.models import Job, JobStatus, Photo, Setting
 
 # PP-OCRv3 English detection and recognition (Apache-2.0, PaddleOCR), RapidOCR's ONNX export;
 # weights/SOURCES.md
@@ -64,8 +67,7 @@ def available() -> bool:
 def _sessions(det: Path, rec: Path) -> tuple[Any, Any, list[str]]:
     import onnxruntime as ort  # only in the worker that reads text
 
-    opts = ort.SessionOptions()
-    opts.intra_op_num_threads = 2  # Pi: leave cores to the rest
+    opts = lowmem.ort_options(2)  # Pi: leave cores to the rest
     # every band has its own shape: the arena would keep ~100 MB more for ~15 % speed
     opts.enable_cpu_mem_arena = opts.enable_mem_pattern = False
     d, r = (
@@ -416,11 +418,46 @@ def _failed(s: Session, payload: dict[str, Any]) -> None:
         photo.printed_pending = False
 
 
+SETTING = "ocr_enabled"
+
+
+def enabled(s: Session) -> bool:
+    """The user's switch; without one on, but off in low-memory mode (the det + rec sessions and
+    a read need ~90 MB). shortcut: with a worker container, the mode of the process that asks
+    (the API for Settings, the worker for cuts); upgrade if they differ in practice."""
+    row = s.get(Setting, SETTING)
+    return bool(row.value) if row is not None else not lowmem.active()
+
+
 def enqueue(s: Session, photo: Photo) -> None:
-    """A new master: drop the old text and, when this install has the weights, read it again."""
-    photo.printed, photo.printed_pending = None, available()
+    """A new master: drop the old text and, when this install has the weights and reading is
+    on, read it again."""
+    photo.printed, photo.printed_pending = None, available() and enabled(s)
     if photo.printed_pending:
         jobs.enqueue_once(s, "photo_ocr", photo.id)
+
+
+settings_router = APIRouter(
+    prefix="/api/settings/ocr", tags=["ocr"], dependencies=[Depends(require_session)]
+)
+
+
+class EnabledIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+@settings_router.get("")
+def get_ocr(db: Db) -> EnabledIn:
+    return EnabledIn(enabled=enabled(db))
+
+
+@settings_router.put("")
+def put_ocr(body: EnabledIn, db: Db) -> EnabledIn:
+    """Read printed dates off the borders of new cuts (photos cut before keep theirs)."""
+    db.merge(Setting(key=SETTING, value=body.enabled))
+    db.commit()
+    return body
 
 
 jobs.HANDLERS |= {"photo_ocr": photo_ocr}

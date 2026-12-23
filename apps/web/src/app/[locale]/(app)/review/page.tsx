@@ -189,7 +189,7 @@ function Review() {
 
   // EditorContext: child panels (e.g. Details autosave) register guards checked before leaving
   const guardsRef = useRef(new Set<BeforeLeaveHandler>());
-  const leavingRef = useRef(false);
+  const leavingRef = useRef<Promise<boolean> | null>(null);
   const registerBeforeLeave = useCallback((fn: BeforeLeaveHandler) => {
     guardsRef.current.add(fn);
     return () => {
@@ -206,13 +206,16 @@ function Review() {
 
   async function guardLeave(action: () => void | Promise<void>): Promise<boolean> {
     if (leavingRef.current) return false;
-    leavingRef.current = true;
-    try {
+    const leaving = (async () => {
       if (!(await beforeLeave())) return false;
       await action();
       return true;
+    })();
+    leavingRef.current = leaving;
+    try {
+      return await leaving;
     } finally {
-      leavingRef.current = false;
+      leavingRef.current = null;
     }
   }
 
@@ -443,8 +446,9 @@ function Review() {
     });
   }
 
-  function switchView(nextView: 'review' | 'ready') {
+  async function switchView(nextView: 'review' | 'ready') {
     if (editing || nextView === view) return;
+    await leavingRef.current?.catch(() => false); // a status change still loads the list: wait, do not drop the click
     void guardLeave(() => {
       setView(nextView);
       setSelected([]);
@@ -609,7 +613,7 @@ function Review() {
   const views = (
     <div className="toolbar" role="group" aria-label={t('review.show')}>
       {(['review', 'ready'] as const).map((v) => (
-        <button key={v} type="button" className="btn" aria-pressed={view === v} disabled={!!editing} onClick={() => switchView(v)}>
+        <button key={v} type="button" className="btn" aria-pressed={view === v} disabled={!!editing} onClick={() => void switchView(v)}>
           {t(v === 'review' ? 'review.showReview' : 'review.showReady')}
         </button>
       ))}

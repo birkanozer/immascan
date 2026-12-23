@@ -6,6 +6,8 @@ import os
 import stat
 import tempfile
 import threading
+from collections import Counter
+from collections.abc import Iterator
 from math import ceil
 from pathlib import Path
 from time import monotonic, time
@@ -19,6 +21,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
+from immascan_api import lowmem
 from immascan_api.db import Db
 from immascan_api.models import Setting
 
@@ -97,6 +100,59 @@ def require_session(request: Request, db: Db) -> None:
         raise HTTPException(401, "not_authenticated")
 
 
+ROOM_WAIT = 10.0  # seconds such a request waits for a running job; then the web asks again
+
+
+@contextlib.contextmanager
+def room(db: Session) -> Iterator[None]:
+    """For a request that decodes a photo or loads a model. In low-memory mode (m34) the API process
+    has no memory for that next to a job, nor to keep: it takes its turn and gives everything
+    back, or answers 503 `app_busy`. No DB connection is held meanwhile, so load rows inside."""
+    if not lowmem.active():
+        yield
+        return
+    db.rollback()
+    try:
+        with lowmem.room(ROOM_WAIT, or_busy=True):
+            yield
+    except lowmem.Busy:
+        raise HTTPException(503, "app_busy", {"Retry-After": "2"}) from None
+
+
+def with_room(db: Db) -> Iterator[None]:
+    """`room` as a route's dependency (after the router's `require_session`)."""
+    with room(db):
+        yield
+
+
+_hashing = threading.Lock()
+_waiting: Counter[str] = Counter()  # logins in `hash_turn`, by client IP
+_waiting_guard = threading.Lock()
+MAX_WAITING, MAX_WAITING_PER_IP = 8, 2
+
+
+@contextlib.contextmanager
+def hash_turn(ip: str) -> Iterator[None]:
+    """Around a password hash. In low-memory mode argon2's 64 MB fit once: it waits for a running
+    job, and those whose wait is over still go one by one. No password is needed to get here, so
+    few may wait, and fewer from one address: a flood from one leaves room for the user."""
+    if not lowmem.active():
+        yield
+        return
+    with _waiting_guard:
+        if _waiting[ip] >= MAX_WAITING_PER_IP or _waiting.total() >= MAX_WAITING:
+            raise HTTPException(503, "app_busy", {"Retry-After": "5"})
+        _waiting[ip] += 1
+    try:
+        with lowmem.turn(lowmem.LOGIN_WAIT), _hashing:
+            yield
+    finally:
+        with _waiting_guard:
+            _waiting[ip] -= 1
+            if not _waiting[ip]:
+                del _waiting[ip]
+
+
 class RateLimiter:
     """Failed-login limiter per client IP.
 
@@ -130,6 +186,10 @@ class RateLimiter:
                 self._attempts.pop(ip, None)
 
 
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
 router = APIRouter(prefix="/api", tags=["auth"])
 
 
@@ -143,13 +203,18 @@ def setup_state(db: Db) -> dict[str, bool]:
 
 
 @router.post("/setup", status_code=204)
-def setup(body: Credentials, db: Db) -> None:
+def setup(body: Credentials, request: Request, db: Db) -> None:
     """Sets the password once; the client logs in afterwards."""
     if len(body.password) < MIN_PASSWORD:
         raise HTTPException(422, "password_too_short")
     if db.get(Setting, PASSWORD_KEY) is not None:
         raise HTTPException(409, "password_already_set")
-    db.add(Setting(key=PASSWORD_KEY, value=hasher.hash(body.password)))
+    # ends the read: no connection is held while waiting, and a job may write meanwhile, after
+    # which SQLite refuses a write in the old transaction
+    db.rollback()
+    with hash_turn(client_ip(request)):
+        hashed = hasher.hash(body.password)
+    db.add(Setting(key=PASSWORD_KEY, value=hashed))
     try:
         db.commit()
     except IntegrityError, OperationalError:
@@ -163,14 +228,21 @@ def setup(body: Credentials, db: Db) -> None:
 
 @router.post("/login", status_code=204)
 def login(body: Credentials, request: Request, response: Response, db: Db) -> None:
-    ip = request.client.host if request.client else "unknown"
+    ip = client_ip(request)
     limiter: RateLimiter = request.app.state.limiter
     stamp = limiter.start(ip)
-    stored = db.get(Setting, PASSWORD_KEY)
+    row = db.get(Setting, PASSWORD_KEY)
+    stored = row.value if row else None
+    db.rollback()  # no connection is held while waiting
     try:
         if stored is None:
             raise VerifyMismatchError
-        hasher.verify(stored.value, body.password)
+        try:
+            with hash_turn(ip):
+                hasher.verify(stored, body.password)
+        except HTTPException:  # turned away: no guess was checked
+            limiter.forgive(ip, stamp)
+            raise
     except VerifyMismatchError:
         raise HTTPException(401, "invalid_password") from None
     limiter.forgive(ip, stamp)

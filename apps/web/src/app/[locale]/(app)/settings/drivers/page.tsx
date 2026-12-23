@@ -96,6 +96,12 @@ export default function Page() {
               {tr(`platform.workerState.${p.worker ?? 'app'}`)}
               {p.worker === null && <p>{tr('platform.workerHint')}</p>}
             </dd>
+            <dt>{tr('platform.lowMemory')}</dt>
+            <dd>
+              {tr(`platform.lowMemoryState.${p.low_memory.on ? 'on' : 'off'}_${p.low_memory.by}`, {
+                mb: p.low_memory.memory_mb ?? '?',
+              })}
+            </dd>
             <dt>{tr('platform.saneBackends')}</dt>
             <dd>{p.sane_backends.length ? p.sane_backends.join(', ') : tr('platform.none')}</dd>
             <dt>{tr('platform.usb')}</dt>
