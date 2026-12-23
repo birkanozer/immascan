@@ -15,11 +15,22 @@ pub(crate) const TIMEOUT_MS: u32 = 60_000;
 /// Between two questions to a drive that is spinning up.
 const WAIT: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 1000 });
 
-/// Sends a command, puts the answer in the buffer and returns its length.
-pub(crate) type Transport = Box<dyn FnMut(&[u8], &mut [u8]) -> Result<usize, Fault> + Send>;
+/// A system's way to a drive.
+pub(crate) trait Transport: Send {
+    /// Sends a command, puts the answer in the buffer and returns its length.
+    fn send(&mut self, cdb: &[u8], buf: &mut [u8]) -> Result<usize, Fault>;
+    /// See `MmcDrive::release`; the next command opens the drive again.
+    fn release(&mut self) {}
+}
+
+impl<F: FnMut(&[u8], &mut [u8]) -> Result<usize, Fault> + Send> Transport for F {
+    fn send(&mut self, cdb: &[u8], buf: &mut [u8]) -> Result<usize, Fault> {
+        self(cdb, buf)
+    }
+}
 
 pub struct MmcDrive {
-    send: Transport,
+    transport: Box<dyn Transport>,
     /// The description of the disc in the drive, forgotten when the drive reports another one or none.
     disc: Option<Result<DiscInfo, ReadError>>,
     /// The description that was forgotten last: the drive may announce the same disc again.
@@ -61,9 +72,9 @@ impl fmt::Display for Fault {
 }
 
 impl MmcDrive {
-    pub(crate) fn new(send: Transport) -> Self {
+    pub(crate) fn new(transport: impl Transport + 'static) -> Self {
         MmcDrive {
-            send,
+            transport: Box::new(transport),
             disc: None,
             last: None,
             lost: 0,
@@ -73,6 +84,12 @@ impl MmcDrive {
             news: false,
             faults: BTreeMap::new(),
         }
+    }
+
+    /// Nothing to ask for a while: where an open drive is in the way of other programs, it is closed until the next command.
+    /// What is known of the disc stays.
+    pub fn release(&mut self) {
+        self.transport.release();
     }
 
     /// The disc's description. Reads it after a disc change, which takes seconds, on a damaged disc minutes;
@@ -414,7 +431,7 @@ impl MmcDrive {
     }
 
     fn command(&mut self, cdb: &[u8], buf: &mut [u8]) -> Result<usize, Fault> {
-        let result = (self.send)(cdb, buf);
+        let result = self.transport.send(cdb, buf);
         if let Err(fault) = &result {
             let fault = format!("{:02x} {fault}", cdb[0]);
             *self.faults.entry(fault).or_default() += 1;
@@ -520,6 +537,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::map::{SectorMap, State};
+    use crate::recover::{Control, Outcome, Progress, Sink, SinkError, recover};
 
     #[test]
     fn sense_of_a_delivered_command() {
@@ -578,6 +597,10 @@ mod tests {
         ready: VecDeque<Fault>,
         reads: Vec<(u32, u16)>,
         largest: u16,
+        /// These do not read.
+        bad: Vec<u32>,
+        /// After so many commands there are only these answers.
+        dies: Option<(u32, VecDeque<Fault>)>,
         volume: u8,
         /// The volume descriptor does not read.
         no_volume: bool,
@@ -589,6 +612,11 @@ mod tests {
             let with_len =
                 |body: Vec<u8>| Ok([&(body.len() as u16).to_be_bytes()[..], &body].concat());
             let at = u32::from_be_bytes([cdb[2], cdb[3], cdb[4], cdb[5]]);
+            match &mut self.dies {
+                Some((0, faults)) => return Err(faults.pop_front().unwrap()),
+                Some((left, _)) => *left -= 1,
+                None => {}
+            }
             match cdb[0] {
                 0 => self.ready.pop_front().map_or(Ok(vec![]), Err),
                 0x46 => Ok(vec![0, 0, 0, 0, 0, 0, 0, 8]),
@@ -630,6 +658,13 @@ mod tests {
                     if self.no_volume && (at..at + u32::from(count)).contains(&13_416) {
                         return Err(Fault::Sense(3, 0x11, 0));
                     }
+                    if self
+                        .bad
+                        .iter()
+                        .any(|b| (at..at + u32::from(count)).contains(b))
+                    {
+                        return Err(Fault::Sense(3, 0x11, 0));
+                    }
                     let sectors = (at..at + u32::from(count)).flat_map(|lba| {
                         let mut s = sector(lba);
                         if lba == 13_416 {
@@ -668,12 +703,12 @@ mod tests {
     fn drive(fake: Fake) -> (MmcDrive, Arc<Mutex<Fake>>) {
         let fake = Arc::new(Mutex::new(fake));
         let shared = fake.clone();
-        let drive = MmcDrive::new(Box::new(move |cdb, buf| {
+        let drive = MmcDrive::new(move |cdb: &[u8], buf: &mut [u8]| {
             let answer = shared.lock().unwrap().answer(cdb)?;
             let len = answer.len().min(buf.len());
             buf[..len].copy_from_slice(&answer[..len]);
             Ok(len)
-        }));
+        });
         (drive, fake)
     }
 
@@ -768,6 +803,58 @@ mod tests {
         assert_eq!(read(&mut d, 0, 1), Err(ReadError::Device("timeout".into())));
     }
 
+    struct Nowhere;
+
+    impl Sink for Nowhere {
+        fn good(&mut self, _: u64, _: &[u8]) -> Result<(), SinkError> {
+            Ok(())
+        }
+
+        fn mark(&mut self, _: &[(u64, u64, State)]) -> Result<(), SinkError> {
+            Ok(())
+        }
+
+        fn progress(&mut self, _: Progress) -> Control {
+            Control::Continue
+        }
+    }
+
+    /// Windows 11 when a disc goes away during a read, from logs of a virtual drive: ejected, or gone with the drive.
+    #[test]
+    fn a_disc_that_goes_away_ends_the_run_and_marks_nothing_bad() {
+        let sectors = 200;
+        let ejected = |_| Fault::Sense(2, 0x3A, 2);
+        let gone = |n| match n {
+            0..5 => outcome(2, Ok(()), &[0; 64]).unwrap_err(),
+            _ => Fault::Os(io::Error::from_raw_os_error(55)),
+        };
+        for (fault, want) in [(&ejected as &dyn Fn(u32) -> Fault, true), (&gone, false)] {
+            for left in 0.. {
+                let fake = Fake {
+                    toc: vec![(1, 0, 0xA2, sectors), (1, 4, 1, 0)],
+                    largest: 32,
+                    bad: vec![100, 101],
+                    ..Default::default()
+                };
+                let (mut d, shared) = drive(fake);
+                d.info().unwrap();
+                shared.lock().unwrap().dies = Some((left, (0..200).map(fault).collect()));
+                let mut map = SectorMap::new(sectors.into());
+                let ended = recover(&mut d, &mut map, &mut Nowhere);
+                let bad: Vec<_> = map.ranges().filter(|r| r.2 == State::Bad).collect();
+                if ended == Outcome::Done {
+                    assert_eq!(bad, [(100, 2, State::Bad)]);
+                    assert!(left > 30, "{left}: all three passes were ended");
+                    break;
+                }
+                assert_eq!(ended == Outcome::NoMedium, want, "{left}: {ended:?}");
+                assert!(want || matches!(ended, Outcome::Device(_)), "{left}");
+                let real = |r: &(u64, u64, State)| r.0 >= 100 && r.0 + r.1 <= 102;
+                assert!(bad.iter().all(real), "{left}: {bad:?}");
+            }
+        }
+    }
+
     #[test]
     fn no_medium_needs_a_second_answer() {
         let none = || Fault::Sense(2, 0x3A, 0);
@@ -850,7 +937,7 @@ mod tests {
 
     #[test]
     fn a_read_that_brings_less_than_asked_is_a_bad_spot() {
-        let short = Box::new(|_: &[u8], buf: &mut [u8]| Ok(buf.len().saturating_sub(1)));
+        let short = |_: &[u8], buf: &mut [u8]| Ok(buf.len().saturating_sub(1));
         let read = MmcDrive::new(short).read_sectors(0, &mut [0; SECTOR]);
         assert_eq!(read, Err(ReadError::Medium));
     }

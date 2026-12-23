@@ -79,9 +79,9 @@ pub fn open(id: &DriveId) -> io::Result<MmcDrive> {
             .open(&id.dev)
     };
     let file = open(true).or_else(|_| open(false))?;
-    Ok(MmcDrive::new(Box::new(move |cdb, buf| {
+    Ok(MmcDrive::new(move |cdb: &[u8], buf: &mut [u8]| {
         sg_io(&file, cdb, buf)
-    })))
+    }))
 }
 
 /// Sends one command; the answer goes to `buf`. Returns the bytes received.

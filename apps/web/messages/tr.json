@@ -381,7 +381,7 @@
     "file_not_found": "Bu dosya artık listede değil. Sayfayı yeniden yükleyin.",
     "indexer_missing": "Diskteki dosyaları listeleyen program sunucuda yok. ImmaScan'i güncelleyin.",
     "index_invalid": "Bu diskin dosya listesi anlaşılamadı. Disk imajı saklanıyor.",
-    "no_permission": "Disk okuyucu programının bu sürücüyü açma izni yok. O bilgisayarda kullanıcıyı cdrom grubuna ekleyin.",
+    "no_permission": "Disk okuyucu programı bu sürücüyü açamıyor. Windows'ta sürücüyü başka bir program kullanıyor olabilir: o programı kapatın, disk okuyucu kendiliğinden yeniden dener; ya da o bilgisayarda doğrudan oturum açın. Linux'ta kullanıcıyı cdrom grubuna ekleyin.",
     "not_read": "Bu disk henüz okunmadı.",
     "photo_processing": "Bu fotoğraf hâlâ işleniyor. Biraz sonra yeniden deneyin.",
     "photo_export_open": "Bu fotoğrafın bekleyen veya başarısız bir dışa aktarması var. Önce onu tamamlayın ya da kaldırın.",

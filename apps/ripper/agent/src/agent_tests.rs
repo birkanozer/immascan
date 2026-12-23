@@ -527,12 +527,29 @@ fn the_drive_is_left_alone_until_the_map_is_there() {
 fn the_old_handle_is_closed_before_the_new_one_opens() {
     let test = Test::new(1);
     test.run(|s| s.finished("done"));
-    let want = Handles {
-        opened: 2,
-        now: 0,
-        most: 1,
-    };
-    assert_eq!(test.handles(), want);
+    let Handles {
+        opened, now, most, ..
+    } = test.handles();
+    assert_eq!((opened, now, most), (2, 0, 1));
+}
+
+#[test]
+fn an_idle_drive_is_released_and_a_dead_handle_replaced_without_an_error() {
+    let test = Test::new(1);
+    let mut idle = None;
+    test.run(|s| {
+        assert_eq!(s.drive["error"], Value::Null);
+        if !s.finished("done") || s.drive["state"] != "ready" {
+            return false;
+        }
+        let now = test.handles();
+        let before = *idle.get_or_insert_with(|| {
+            fs::write(test.disc.with_extension("dead"), "").unwrap();
+            now
+        });
+        // asked again on a new handle, and let go
+        now.opened > before.opened && now.released > before.released
+    });
 }
 
 #[test]
@@ -826,6 +843,8 @@ impl Drive for Damaged {
 }
 
 impl Device for Damaged {
+    fn release(&mut self) {}
+
     fn state(&mut self) -> DriveState {
         DriveState::Ready
     }

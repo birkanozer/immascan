@@ -62,6 +62,8 @@ pub trait Device: Drive {
     fn info(&mut self) -> Result<DiscInfo, ReadError>;
     /// Since the last call; for the log, the only trace of what a real drive says.
     fn faults(&mut self) -> Faults;
+    /// Nothing to ask for a while: lets other programs at the drive, and knows the disc again at the next question.
+    fn release(&mut self);
 }
 
 impl Device for MmcDrive {
@@ -75,6 +77,10 @@ impl Device for MmcDrive {
 
     fn faults(&mut self) -> Faults {
         std::mem::take(&mut self.faults)
+    }
+
+    fn release(&mut self) {
+        MmcDrive::release(self);
     }
 }
 
@@ -463,6 +469,7 @@ struct Notes {
 impl Watcher<'_> {
     fn watch(&self) {
         let mut device: Opened = None;
+        let mut asked = false; // did `device` answer since it was opened?
         let mut disc: Option<(DiscInfo, String)> = None;
         let mut over = None; // the last run that ended here; the server may still name it once
         let mut away = Backoff::default();
@@ -470,7 +477,10 @@ impl Watcher<'_> {
             device = device.filter(|(opened, _)| *opened == id);
             let Some((_, drive)) = device.as_mut() else {
                 match open(&id) {
-                    Ok(d) => device = Some((id, d)),
+                    Ok(d) => {
+                        device = Some((id, d));
+                        asked = false;
+                    }
                     Err(e) => {
                         self.cannot_open(&id, &e);
                         self.rest(TICK, |_| true);
@@ -479,6 +489,12 @@ impl Watcher<'_> {
                 continue;
             };
             let state = drive.state();
+            if std::mem::replace(&mut asked, true) && state == DriveState::Error {
+                // unplugged and back, or another program has it: a new handle tells
+                self.log_faults(&drive.faults());
+                device = None;
+                continue;
+            }
             let info = (state == DriveState::Ready)
                 .then(|| drive.info().ok())
                 .flatten();
@@ -498,9 +514,13 @@ impl Watcher<'_> {
                 if error.is_some() {
                     device = None; // plugged in again it is another device
                 }
+                if let Some((_, drive)) = &mut device {
+                    drive.release();
+                }
                 self.rest(TICK, |_| true);
                 continue;
             };
+            drive.release(); // a read opens it anew
             let known = disc.as_ref().filter(|(i, id)| {
                 same_description(i, &info)
                     && self.slot(|s| s.report.disc_id.as_ref() == Some(id)) == Some(true)
@@ -563,9 +583,11 @@ impl Watcher<'_> {
         let mut away = Backoff::default();
         loop {
             let end = self.attempt(device, info, want, &mut notes.strikes);
-            let faults = device.as_mut().map(|(_, drive)| drive.faults());
-            for (fault, n) in faults.unwrap_or_default() {
-                *notes.faults.entry(fault).or_default() += n;
+            if let Some((_, drive)) = device {
+                drive.release();
+                for (fault, n) in drive.faults() {
+                    *notes.faults.entry(fault).or_default() += n;
+                }
             }
             match end {
                 Ok(End::Unsure) => away = Backoff::default(),
@@ -853,7 +875,7 @@ impl Watcher<'_> {
         if self.report(DriveState::Error, None, Some(code)) {
             let hint = match denied {
                 true if cfg!(windows) => {
-                    "; sign in at the computer itself, not over Remote Desktop"
+                    "; either another program uses it, which is tried again, or you must sign in at the computer itself, not over Remote Desktop"
                 }
                 true => "; the user must be in the drive's group (cdrom)",
                 false => "",

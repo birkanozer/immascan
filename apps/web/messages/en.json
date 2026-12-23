@@ -381,7 +381,7 @@
     "file_not_found": "This file is no longer in the list. Load the page again.",
     "indexer_missing": "The program that lists a disc's files is missing on the server. Update ImmaScan.",
     "index_invalid": "The file list of this disc could not be understood. The disc image is kept.",
-    "no_permission": "The disc reader program may not open this drive. On that computer, add its user to the cdrom group.",
+    "no_permission": "The disc reader program cannot open this drive. On Windows another program may be using it: close that one, the disc reader tries again by itself; or sign in at that computer itself. On Linux, add its user to the cdrom group.",
     "not_read": "This disc has not been read yet.",
     "photo_processing": "This photo is still being processed. Try again in a moment.",
     "photo_export_open": "This photo has an export that is waiting or failed. Finish or remove it first.",

@@ -22,6 +22,8 @@ pub struct FileDrive {
     disc: Option<DiscInfo>,
     #[cfg(test)]
     hung: bool,
+    #[cfg(test)]
+    dead: bool,
     faults: Faults,
 }
 
@@ -35,6 +37,8 @@ pub struct Handles {
     pub opened: u32,
     pub now: u32,
     pub most: u32,
+    /// How often one was told that it is not needed for a while.
+    pub released: u32,
 }
 
 #[cfg(test)]
@@ -63,6 +67,8 @@ impl FileDrive {
             disc: None,
             #[cfg(test)]
             hung: false,
+            #[cfg(test)]
+            dead: false,
             faults: Faults::new(),
         }
     }
@@ -70,6 +76,14 @@ impl FileDrive {
 
 impl Device for FileDrive {
     fn state(&mut self) -> DriveState {
+        // the drive was unplugged and is back: this handle never answers again
+        #[cfg(test)]
+        {
+            self.dead |= std::fs::remove_file(self.path.with_extension("dead")).is_ok();
+            if self.dead {
+                return DriveState::Error;
+            }
+        }
         match self.path.metadata() {
             Ok(m) if m.len() >= SECTOR as u64 => DriveState::Ready,
             _ => {
@@ -109,6 +123,13 @@ impl Device for FileDrive {
 
     fn faults(&mut self) -> Faults {
         std::mem::take(&mut self.faults)
+    }
+
+    fn release(&mut self) {
+        #[cfg(test)]
+        if let Some(handles) = HANDLES.lock().unwrap().as_mut() {
+            handles.entry(self.path.clone()).or_default().released += 1;
+        }
     }
 }
 

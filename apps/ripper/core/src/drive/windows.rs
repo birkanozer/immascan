@@ -6,7 +6,7 @@ use std::io;
 use std::mem::offset_of;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Mutex;
 
@@ -30,7 +30,7 @@ use windows_sys::Win32::System::Ioctl::{
     STORAGE_PROPERTY_QUERY, StorageDeviceProperty,
 };
 
-use super::mmc::{Fault, MmcDrive, TIMEOUT_MS, outcome};
+use super::mmc::{Fault, MmcDrive, TIMEOUT_MS, Transport, outcome};
 use super::{DriveId, distinct};
 
 /// The drives with a letter; the folder only means something on Linux.
@@ -134,16 +134,43 @@ fn identify(letter: char, descriptor: &[u8]) -> (DriveId, String) {
     (drive, place)
 }
 
+/// ERROR_ACCESS_DENIED has two causes: the user is not signed in at the computer itself, or another program has locked the
+/// drive, as one that burns discs does.
 pub fn open(id: &DriveId) -> io::Result<MmcDrive> {
-    let file = OpenOptions::new()
+    Ok(MmcDrive::new(Volume {
+        file: Some(open_volume(&id.dev)?),
+        dev: id.dev.clone(),
+        pages: Vec::new(),
+    }))
+}
+
+fn open_volume(dev: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .read(true)
         .write(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .open(&id.dev)?;
-    let mut pages = Vec::new();
-    Ok(MmcDrive::new(Box::new(move |cdb, buf| {
-        send(&file, &mut pages, cdb, buf)
-    })))
+        .open(dev)
+}
+
+struct Volume {
+    dev: PathBuf,
+    /// While it is open no other program can lock the drive.
+    file: Option<File>,
+    pages: Vec<Page>,
+}
+
+impl Transport for Volume {
+    fn send(&mut self, cdb: &[u8], buf: &mut [u8]) -> Result<usize, Fault> {
+        let file = match &mut self.file {
+            Some(file) => file,
+            none => none.insert(open_volume(&self.dev).map_err(Fault::Os)?),
+        };
+        send(file, &mut self.pages, cdb, buf)
+    }
+
+    fn release(&mut self) {
+        self.file = None;
+    }
 }
 
 /// The adapter reads and writes memory itself and may ask for any alignment up to a page.
@@ -277,6 +304,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::drive::DriveState;
 
     #[test]
     fn windows_error_table() {
@@ -303,6 +331,7 @@ mod tests {
             (ERROR_NO_MEDIA_IN_DRIVE, "2/3a/0"),
             (ERROR_DEVICE_NOT_CONNECTED, "os"),
             (ERROR_NO_SUCH_DEVICE, "os"),
+            (ERROR_DEV_NOT_EXIST, "os"), // seen when a virtual drive went away
             (ERROR_ACCESS_DENIED, "os"),
         ] {
             assert_eq!(said(code), want, "{code}");
@@ -438,6 +467,14 @@ mod tests {
         std::env::var(name).ok()
     }
 
+    fn by_hand(dev: String) -> DriveId {
+        DriveId {
+            id: "by hand".into(),
+            model: String::new(),
+            dev: dev.into(),
+        }
+    }
+
     fn open_as(dev: &Path, read: bool, write: bool) -> io::Result<File> {
         let mut options = OpenOptions::new();
         options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
@@ -492,11 +529,7 @@ mod tests {
         let mut drives = list(Path::new(""));
         println!("list {drives:?}");
         if let Some(dev) = var("PROBE_DRIVE") {
-            drives = vec![DriveId {
-                id: "by hand".into(),
-                model: String::new(),
-                dev: dev.into(),
-            }];
+            drives = vec![by_hand(dev)];
         }
         let commands: [(&str, &[u8], usize); 15] = [
             ("TEST UNIT READY", &[0; 6], 0),
@@ -606,6 +639,33 @@ mod tests {
                 last = now;
             }
             std::thread::sleep(Duration::from_millis(number("PROBE_PAUSE")));
+        }
+    }
+
+    /// What the agent does with PROBE_DRIVE while there is nothing to read, for PROBE_SECONDS.
+    #[test]
+    #[ignore = "prints, checks nothing"]
+    fn probe_idle() {
+        let id = by_hand(var("PROBE_DRIVE").expect("PROBE_DRIVE"));
+        let seconds = var("PROBE_SECONDS").map_or(0, |s| s.parse().unwrap());
+        let (start, mut last, mut kept) = (Instant::now(), String::new(), None);
+        while start.elapsed() < Duration::from_secs(seconds) {
+            let now = match kept.take().map_or_else(|| open(&id), Ok) {
+                Ok(mut drive) => {
+                    let state = drive.state();
+                    drive.release();
+                    if state != DriveState::Error {
+                        kept = Some(drive);
+                    }
+                    format!("state {state:?}")
+                }
+                Err(e) => format!("open: {}", codes(&e)),
+            };
+            if now != last {
+                println!("{} ms: {now}", start.elapsed().as_millis());
+                last = now;
+            }
+            std::thread::sleep(Duration::from_millis(500));
         }
     }
 
