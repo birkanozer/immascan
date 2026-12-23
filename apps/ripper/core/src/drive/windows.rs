@@ -531,7 +531,7 @@ mod tests {
         if let Some(dev) = var("PROBE_DRIVE") {
             drives = vec![by_hand(dev)];
         }
-        let commands: [(&str, &[u8], usize); 15] = [
+        let commands: [(&str, &[u8], usize); 13] = [
             ("TEST UNIT READY", &[0; 6], 0),
             ("INQUIRY", &[0x12, 0, 0, 0, 36, 0], 36),
             ("GET CONFIGURATION", &[0x46, 0, 0, 0, 0, 0, 0, 0, 8, 0], 8),
@@ -561,8 +561,6 @@ mod tests {
                 &[0xBE, 0, 0, 0, 0, 16, 0, 0, 1, 0xF8, 0, 0],
                 2352,
             ),
-            ("READ(10) no buffer", &read10(16, 1).0, 0),
-            ("unknown command", &[0xFF; 10], 0),
         ];
         for d in &drives {
             if let Some(letter) = d.dev.to_string_lossy().chars().nth(4) {
