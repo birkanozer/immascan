@@ -54,5 +54,11 @@ at 13 38; sleep 2; shot 5-tooltip
 xdotool click 3; sleep 2; shot 6-menu
 at 80 91; xdotool click 1; sleep 3; shot 7-paused # by mouse: without a window manager the keys do not reach the menu here
 grep -q ' paused$' "$conf/log.txt" || fail "the menu did not pause"
+at 13 38; xdotool click 3; sleep 1; at 80 157; xdotool click 1; sleep 2; shot 8-unpair
+[ -e "$conf/config.json" ] || fail "unpaired without an answer"
+xdotool key Left Return; sleep 3 # "No" has the keyboard
+[ ! -e "$conf/config.json" ] || fail "the key is still there"
+n=$(grep -c poll /tmp/server.log); at 13 38; xdotool click 3; sleep 3; shot 9-unpaired
+[ "$(grep -c poll /tmp/server.log)" = "$n" ] || fail "it still talks to the server"
 cat "$conf/log.txt"
 echo "UI PASS"
