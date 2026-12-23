@@ -26,7 +26,15 @@ Not in scope: swap/zram on the host (a user's OS choice; may be mentioned in the
 
 ### m36-disc-photos — disc photos into ImmaScan without split: EXIF suggestions, bulk accept, exact copies skipped, original-bytes export, carving, retry replaces · status: designed
 ### m37-video — videos as a media kind with face recognition, lossless remux, VCD and DVD-VR · status: designed
-### m38-ripper-windows — Windows agent, pairing window, tray icon, installer · status: designed
+### m38-ripper-windows — Windows agent, pairing window, tray icon, installer · status: active, est. about 4.5 h plus a trial on a real Windows computer (basis: m35, 8 tasks), plan `plans/20261223_0520_m38-ripper-windows/`
+- [ ] t01 shared MMC layer
+- [ ] t02 Windows toolchain, the agent compiles
+- [ ] t03 host: status, pause, unpair
+- [ ] t04 Windows drives through SPTI
+- [ ] t05 pairing window and tray icon
+- [ ] t06 installer and release files
+- [ ] t07 test bench for Windows
+- [ ] t08 texts and documentation (after m36)
 ### m39-ripper-macos — macOS agent, code signing last · status: designed
 
 ## Fixes
