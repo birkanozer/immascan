@@ -31,7 +31,7 @@ Not in scope: swap/zram on the host (a user's OS choice; may be mentioned in the
 
 ## Fixes
 - Real optical drive trial of m35 (user plugs one in): a healthy and a scratched disc, a multi-session CD, an open CD; then correct the sense-code handling, the changelog's "emulated drives only" and the two empty end sectors of track-at-once CDs. How to read the result: `apps/ripper/CLAUDE.md`, `docker compose logs -t ripper`.
-- Disc reader, small leftovers from the m35 reviews: a pause of 3 s or more in the last pass repeats the second pass (slow on weak Wi-Fi); a second drive that reports another layout makes a second record; a Video CD that is recognised late ends as "disc not in the drive" on the page (the reason is only in the log), and if the app restarts between that report and Read, unread video tracks can show as good.
+- Disc reader, small leftovers from the m35 reviews: a pause of 3 s or more in the last pass repeats the second pass (slow on weak Wi-Fi); a second drive that reports another layout makes a second record; a Video CD that is recognised late ends as "disc not in the drive" on the page (the reason is only in the log), and if the app restarts between that report and Read, unread video tracks can show as good; two drives of the same model that report the same serial number are not told apart.
 - Gallery bulk move (user 2026-12-23): select several photos in the Gallery and move them to another album in one step (`AlbumMove` already takes many ids; exported photos stay where they are).
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
 
