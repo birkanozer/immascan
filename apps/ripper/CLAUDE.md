@@ -1,6 +1,6 @@
 # apps/ripper
 
-Optical disc reader in Rust. `core` (`ripper-core`, library): sector map, recovery engine, drives, disc description, ISO 9660 and UDF, file index. `agent` (binary `immascan-ripper`): `pair`, `run`, `index`. `desktop` (library `ripper-desktop`): what the window and tray icon of the Windows program show and ask for; no HTTP, no discs. In `core/src/drive`, `mmc.rs` holds the commands, recovery and sense handling for all systems; `linux.rs` only finds drives and sends commands. The core API owns image and map; the agent only polls and sends sectors.
+Optical disc reader in Rust. `core` (`ripper-core`, library): sector map, recovery engine, drives, disc description, ISO 9660 and UDF, file index. `agent` (binary `immascan-ripper`): `pair`, `run`, `index`. `desktop` (library `ripper-desktop`): what the window and tray icon of the Windows program show and ask for; no HTTP, no discs. In `core/src/drive`, `mmc.rs` holds the commands, recovery and sense handling for all systems; `linux.rs` (SG_IO) and `windows.rs` (SPTI, needs a handle for reading and writing) only find drives and send commands. The core API owns image and map; the agent only polls and sends sectors.
 
 ## Commands (repo root, no Rust on the host)
 

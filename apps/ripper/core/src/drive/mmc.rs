@@ -338,6 +338,7 @@ impl MmcDrive {
                 },
                 // it was reset
                 Fault::Sense(6, asc, _) if asc != 0x28 => {}
+                // also 5/64, a sector that is no plain data (CD-XA Form 2): the place to try READ CD, once for all systems
                 fault => return Err(self.read_error(fault)),
             }
         }
@@ -519,6 +520,33 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+
+    #[test]
+    fn sense_of_a_delivered_command() {
+        let read = |status, sense: &[u8]| match outcome(status, Ok(()), sense) {
+            Err(Fault::Sense(key, asc, _)) => Err(sense_error(key, asc)),
+            Err(fault) => Err(ReadError::Device(fault.to_string())),
+            Ok(()) => Ok(()),
+        };
+        for (key, asc, ascq, want) in [
+            (3, 0x11, 5, Err(ReadError::Medium)), // a Slimtype DS8A4S on an unreadable sector, after 4 s
+            (5, 0x64, 0, Err(ReadError::Medium)), // and on a sector of another kind (CD-XA Form 2)
+            (4, 0x09, 1, Err(ReadError::Medium)),
+            (2, 0x3A, 0, Err(ReadError::NoMedium)),
+            (6, 0x28, 0, Err(ReadError::Changed)),
+            (1, 0x17, 1, Ok(())), // read after retries
+        ] {
+            let mut fixed = [0; 64];
+            (fixed[0], fixed[2], fixed[12], fixed[13]) = (0x70, key, asc, ascq);
+            assert_eq!(read(2, &fixed), want, "fixed {key:x}/{asc:x}");
+            let mut descriptor = [0; 64];
+            descriptor[..4].copy_from_slice(&[0x72, key, asc, ascq]);
+            assert_eq!(read(2, &descriptor), want, "{key:x}/{asc:x}");
+        }
+        // a buffer that the drive did not write to
+        assert_eq!(read(0, &[0; 64]), Ok(()));
+        assert!(matches!(read(2, &[0; 64]), Err(ReadError::Device(_))));
+    }
 
     #[test]
     fn a_command_that_was_not_delivered_is_lost_unless_the_drive_says_why() {
