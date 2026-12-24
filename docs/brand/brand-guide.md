@@ -100,6 +100,9 @@ Three pillars, in this order:
   - `icon-glyph-light.svg` and `icon-glyph-dark.svg`: single colour, no tile.
   - `wordmark-on-dark.svg` and `wordmark-on-light.svg`.
   - `lockup-on-dark.svg` and `lockup-on-light.svg` (icon + wordmark).
+  - `disc-reader.svg` (and a 256 px PNG): the disc reader program. The four corners become parts of
+    a disc, and two reflections of light replace the scan line. Its `icon.ico` in
+    `apps/ripper/agent/packaging/` has simpler shapes at 16 and 24 px.
 - **Wordmark:** "Imma" in the text colour, "Scan" in carnelian, set in Space Grotesk Bold
   and converted to outlines.
 - **Clear space:** at least the height of the wedge (about ¼ of the tile) on every side.

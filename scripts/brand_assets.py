@@ -9,6 +9,7 @@ variable TTF works. Text is converted to paths, so the outputs need no installed
 
 import io
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -18,7 +19,8 @@ from fontTools.ttLib import TTFont  # type: ignore[import-not-found]
 from fontTools.varLib.instancer import instantiateVariableFont  # type: ignore[import-not-found]
 from PIL import Image
 
-OUT = Path(__file__).parents[1] / "docs" / "brand"
+ROOT = Path(__file__).parents[1]
+OUT = ROOT / "docs" / "brand"
 
 COLORS = {
     "night": {"hex": "#1B1B33", "name": "Ziggurat Night", "role": "primary background, deepest"},
@@ -49,19 +51,69 @@ WEDGE = '<path d="M186 196 h140 l-70 124 z"/>'
 SCAN = '<rect x="140" y="250" width="232" height="10" rx="5"/>'
 
 
+TILE = (
+    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+    f'<stop offset="0" stop-color="{C["indigo"]}"/><stop offset="1" stop-color="{C["night"]}"/>'
+    "</linearGradient></defs>"
+    '<rect x="24" y="24" width="464" height="464" rx="104" fill="url(#g)"/>'
+)
+
+
 def icon_body(corners: str, wedge: str, scan: str, bg: bool = True) -> str:
     """The mark in a 512 box: rounded tile (optional), viewfinder corners, wedge, scan line."""
-    tile = (
-        '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
-        f'<stop offset="0" stop-color="{C["indigo"]}"/><stop offset="1" stop-color="{C["night"]}"/>'
-        "</linearGradient></defs>"
-        '<rect x="24" y="24" width="464" height="464" rx="104" fill="url(#g)"/>'
-        if bg
-        else ""
-    )
     return (
-        f'{tile}<g fill="{corners}">{CORNERS}</g>'
+        f'{TILE if bg else ""}<g fill="{corners}">{CORNERS}</g>'
         f'<g fill="{wedge}">{WEDGE}</g><g fill="{scan}">{SCAN}</g>'
+    )
+
+
+def ring_part(outer: float, inner: float, middle: float, half: float, slant: float = 0) -> str:
+    """A part of a ring around the middle of the 512 box; `slant`: degrees less on its inside."""
+
+    def at(radius: float, deg: float) -> str:
+        a = math.radians(deg)
+        return f"{256 + radius * math.cos(a):.1f} {256 + radius * math.sin(a):.1f}"
+
+    a, b, c, d = middle - half, middle + half, middle + half - slant, middle - half + slant
+    return (
+        f'<path d="M{at(outer, a)} A{outer} {outer} 0 0 1 {at(outer, b)} '
+        f'L{at(inner, c)} A{inner} {inner} 0 0 0 {at(inner, d)} Z"/>'
+    )
+
+
+def disc_reader_body(small: bool = False) -> str:
+    """The disc reader's mark: the corners bent to a disc, light across it instead of the scan
+    line. `small`: fewer and thicker shapes, for 24 pixels and less."""
+    ring = (208, 160, 38, 0) if small else (164, 142, 33, 8)
+    light = (150, 84, 20) if small else (128, 76, 12)
+    parts = "".join(ring_part(ring[0], ring[1], m, *ring[2:]) for m in (45, 135, 225, 315))
+    shine = "".join(ring_part(*light[:2], m, light[2]) for m in (-45, 135))
+    size = 1 if small else 0.8
+    wedge = f'<g transform="translate(256 256) scale({size}) translate(-256 -237.3)">{WEDGE}</g>'
+    return (
+        f'{TILE}<g fill="{C["lavender"]}">{parts}</g>'
+        f'<g fill="{C["carnelian"]}">{wedge}</g><g fill="{C["teal"]}">{shine}</g>'
+    )
+
+
+def disc_reader_icon() -> None:
+    """Needs no font: `python -c "import brand_assets as b; b.disc_reader_icon()"` in scripts/."""
+    icon, small = (
+        svg(512, 512, disc_reader_body(small), "ImmaScan disc reader") for small in (False, True)
+    )
+    (OUT / "logo" / "disc-reader.svg").write_text(icon)
+    png(icon, OUT / "logo" / "disc-reader-256.png", 256)
+    sizes = (256, 64, 48, 32, 24, 16)
+    frames = [
+        Image.open(
+            io.BytesIO(cairosvg.svg2png((small if s < 32 else icon).encode(), output_width=s))
+        )
+        for s in sizes
+    ]
+    frames[0].save(
+        ROOT / "apps" / "ripper" / "agent" / "packaging" / "icon.ico",
+        sizes=[(s, s) for s in sizes],
+        append_images=frames[1:],
     )
 
 
@@ -135,6 +187,8 @@ def main(font_path: str) -> None:
     frames[2].save(logo / "favicon.ico", sizes=[(16, 16), (32, 32), (48, 48)])
     for name, col in (("glyph-light", C["lavender"]), ("glyph-dark", C["night"])):
         (logo / f"icon-{name}.svg").write_text(svg(512, 512, icon_body(col, col, col, bg=False)))
+
+    disc_reader_icon()
 
     # 2. Wordmark and horizontal lockups (dark and light backgrounds).
     size, h = 120, 200

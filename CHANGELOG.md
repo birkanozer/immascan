@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [v1.32.1] - 2026-12-25
+
+### Changed
+
+- The disc reader program for Windows has its own icon: a disc in the style of the ImmaScan icon, clear at small sizes too. The icon next to the clock still shows the state by its colour.
+
 ## [v1.32.0] - 2026-12-24
 
 ### Added
