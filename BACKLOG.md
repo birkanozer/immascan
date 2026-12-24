@@ -18,13 +18,16 @@
 
 ### m36-disc-photos — disc photos into ImmaScan without split: EXIF suggestions, bulk accept, exact copies skipped, original-bytes export, carving, retry replaces · status: active
 ### m37-video — videos as a media kind with face recognition, lossless remux, DVD-VR; Video CD as its own release after it · status: active
-### m38-ripper-windows — Windows agent, pairing window, tray icon, installer · status: active
 ### m39-ripper-macos — macOS agent, code signing last · status: designed
 
 ## Fixes
 - Real optical drive trial of m35: done with one drive (Slimtype DS8A4S, USB) and one damaged Video CD. Still open, when the user has more discs: a healthy disc, a multi-session CD, an open CD, a DVD; then correct the sense-code handling and the two empty end sectors of track-at-once CDs. How to read the result: `apps/ripper/CLAUDE.md`, `docker compose logs -t ripper`.
 - Disc reader: a drive let the Form 2 padding of sectors 0-15 through a normal read (2026-12-23, handled at the start of data tracks). Open: whether a drive does the same with Form 2 sectors that have content, elsewhere on the disc; they would count as good, cut to 2048 bytes.
 - Disc reader, small leftovers from the m35 reviews: a pause of 3 s or more in the last pass repeats the second pass (slow on weak Wi-Fi); a second drive that reports another layout makes a second record; a Video CD that is recognised late ends as "disc not in the drive" on the page (the reason is only in the log), and if the app restarts between that report and Read, unread video tracks can show as good; two drives of the same model that report the same serial number are not told apart.
+- Disc reader for Windows, trial with a real drive on a real Windows computer. Not covered by the runner and Wine: SmartScreen; error codes of a real drive on a scratched disc and what USB adapters ask of the buffer (`probe*` tests in `core/src/drive/windows.rs`); sleep during a read, also with Modern Standby (a USB drive may be back up to 30 s late); the tray menu by keyboard; a screen reader, high contrast, a scaling change while the window is open; notifications; the icon after Explorer restarts; "Open the Disc page"; an update during a read; Remote Desktop; pairing by command line with `--ca-cert` while the program runs.
+- Disc reader for Windows, signed release: the user wants it later. The place in the build is marked at the top of `agent/packaging/windows.nsi`; then the SmartScreen and Smart App Control notes in `deploy/README.md` go. Compare the ways with the signing of m39.
+- Disc reader for Windows, known gaps: a drive without a drive letter is not found; Windows on Arm is untried; the window has no field for a certificate of one's own authority (command line only).
+- Disc reader on Linux: control characters inside a drive's vendor, model or serial number (`identify` in `core/src/drive/linux.rs`; only the ends are trimmed) reach the log and the server; the Windows part drops them. Do the same with the next change there.
 - Gallery bulk move (user 2026-12-23): select several photos in the Gallery and move them to another album in one step (`AlbumMove` already takes many ids; exported photos stay where they are).
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
 

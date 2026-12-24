@@ -3,14 +3,18 @@
 # Build from the repo root: docker buildx bake ripper
 # Files for a Linux computer (.deb, .tar.gz):
 #   docker buildx build -f docker/Dockerfile.ripper --target packages --platform linux/amd64,linux/arm64 -o out .
-FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS build
-ARG TARGETARCH
+# The installer for a Windows computer (on an amd64 machine):
+#   docker buildx build -f docker/Dockerfile.ripper --target setup -o out/windows .
+FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS source
 ARG IMMASCAN_VERSION=dev
 ENV CARGO_TARGET_DIR=/target
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY apps/ripper apps/ripper
 COPY docker/build-ripper.sh /
+
+FROM source AS build
+ARG TARGETARCH
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/target,sharing=locked \
     /build-ripper.sh "$TARGETARCH"
 
@@ -52,6 +56,24 @@ EOF
 
 FROM scratch AS packages
 COPY --from=pack /packages /
+
+FROM source AS pack-windows
+# zlib licence; the installer carries its small runtime
+RUN apt-get update && apt-get install -y --no-install-recommends nsis
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/target,sharing=locked \
+    /build-ripper.sh windows
+COPY LICENSE.md /out/
+RUN <<'EOF'
+set -eu
+case $IMMASCAN_VERSION in [0-9]*.[0-9]*.[0-9]*) number=${IMMASCAN_VERSION%%-*}.0 ;; *) number=0.0.0.0 ;; esac
+mkdir /packages
+{ printf '\n===== NSIS, in the installer =====\n'; cat /usr/share/doc/nsis-common/copyright; } >> /out/THIRD-PARTY-LICENSES.txt
+makensis -V2 -WX "-DVERSION=$IMMASCAN_VERSION" "-DNUMBER=$number" -DBUILT=/out \
+  "-DOUT=/packages/immascan-ripper_${IMMASCAN_VERSION}_windows_amd64_setup.exe" apps/ripper/agent/packaging/windows.nsi
+EOF
+
+FROM scratch AS setup
+COPY --from=pack-windows /packages /
 
 FROM scratch
 ARG IMMASCAN_VERSION=dev

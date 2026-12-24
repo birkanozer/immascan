@@ -27,7 +27,7 @@ type Want = {drive: string; disc_id: string; mode: 'read' | 'retry'; run: string
 class FakeReader {
   private timer: ReturnType<typeof setInterval> | undefined;
   want: Want[] = [];
-  drive = {id: 'sr0', model: 'ACME DVD-RW', state: 'empty', disc_id: null as string | null, pass: null as number | null, lba: null as number | null, bytes_per_s: null as number | null, error: null};
+  drive = {id: 'sr0', model: 'ACME DVD-RW', state: 'empty', disc_id: null as string | null, pass: null as number | null, lba: null as number | null, bytes_per_s: null as number | null, error: null as string | null};
 
   private constructor(
     private readonly http: APIRequestContext,
@@ -114,7 +114,7 @@ test('pair a computer, read a disc, stop, continue, retry, files, delete', async
     await page.getByRole('button', {name: 'Log in'}).click();
     await page.getByRole('navigation', {name: 'Main'}).getByRole('link', {name: 'Disc', exact: true}).click();
 
-    // nothing connected: the page offers to add a computer, the dialog gives the command
+    // nothing connected: the page offers to add a computer; the dialog gives address and code, and the command for Linux
     await expect(page.getByRole('heading', {name: 'No computer connected'})).toBeVisible();
     await expect(page.getByText('No disc has been read yet.')).toBeVisible();
     await checkLooks(page, '/discs/', async () => {
@@ -125,23 +125,37 @@ test('pair a computer, read a disc, stop, continue, retry, files, delete', async
     const [made] = await Promise.all([page.waitForResponse('**/api/agents/code'), page.getByRole('button', {name: 'Add a computer'}).click()]);
     const until = new Intl.DateTimeFormat('en', {timeStyle: 'short', timeZone: ZONE}).format(new Date((await made.json()).expires_at));
     const pairing = page.getByRole('dialog', {name: 'Add a computer'});
+    const address = pairing.getByLabel('Address of ImmaScan');
+    const code = pairing.getByLabel('Pairing code');
     const command = pairing.getByLabel('Pairing command');
     // opened by a loopback address, which would lead the other computer to itself
-    await expect(command).toHaveValue(new RegExp(`^immascan-ripper pair http://SERVER-ADDRESS:${new URL(baseURL ?? '').port} [0-9A-Z]{8}$`));
+    await expect(address).toHaveValue(`http://SERVER-ADDRESS:${new URL(baseURL ?? '').port}`);
+    await expect(code).toHaveValue(/^[0-9A-Z]{8}$/);
+    await expect(command).toHaveValue(`immascan-ripper pair ${await address.inputValue()} ${await code.inputValue()}`);
+    await expect(pairing.getByRole('link', {name: 'Download it from GitHub'})).toHaveAttribute('href', /\/immascan\/releases$/);
     await expect(pairing.getByText('Replace SERVER-ADDRESS')).toBeVisible();
     await expect(pairing.getByText(until)).toBeVisible();
-    await command.focus();
-    expect(await command.evaluate((e: HTMLTextAreaElement) => e.value.slice(e.selectionStart, e.selectionEnd))).toBe(await command.inputValue());
-    reader = await FakeReader.pair(http, (await command.inputValue()).split(' ')[3]);
+    for (const field of [address, code, command]) {
+      await field.focus(); // selects it all, ready to copy
+      expect(await field.evaluate((e: HTMLInputElement) => e.value.slice(e.selectionStart ?? 0, e.selectionEnd ?? 0))).toBe(await field.inputValue());
+    }
+    reader = await FakeReader.pair(http, await code.inputValue());
     // the dialog says so, drops the used code, and stays: its last step is still to do
     await expect(pairing.getByText('attic-pc is connected.')).toBeVisible({timeout: 30_000});
     await expect(command).toHaveCount(0);
+    await expect(code).toHaveCount(0);
     await expect(page.locator('h3', {hasText: 'attic-pc – ACME DVD-RW'})).toBeAttached({timeout: 30_000});
     await expect(pairing.getByText('immascan-ripper run')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(pairing).toBeHidden();
     await expect(page.getByRole('heading', {name: 'attic-pc – ACME DVD-RW'})).toBeVisible();
     await expect(page.getByText('No disc', {exact: true})).toBeVisible();
+
+    // paused in the program's own menu: the drive says where to go on
+    Object.assign(reader.drive, {state: 'error', error: 'paused'});
+    await expect(page.getByText('Paused on that computer.')).toBeVisible({timeout: 30_000});
+    Object.assign(reader.drive, {state: 'empty', error: null});
+    await expect(page.getByText('No disc', {exact: true})).toBeVisible({timeout: 30_000});
 
     // a disc never read shows in its drive, not in the history; reading it opens its page
     await reader.insert();

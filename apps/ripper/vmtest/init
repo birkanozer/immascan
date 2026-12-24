@@ -1,9 +1,10 @@
 #!/bin/busybox sh
 # PID 1 of the bench. run.sh: reads the drives as an ordinary user and hands the results back on /dev/vda.
+# wintest/vm.sh gives wine=1: the Windows program under Wine on one drive, in the root file system on /dev/vdb.
 # agent.py gives address= and code= on the kernel command line, which arrive here as variables: runs the agent on one drive.
 /bin/busybox --install -s /bin
 export PATH=/bin
-mkdir -p /proc /sys /dev /tmp /etc
+mkdir -p /proc /sys /dev /tmp /etc /mnt
 mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev
@@ -15,7 +16,7 @@ echo 'root:x:0:
 cdrom:x:24:immascan
 immascan:x:10001:' >/etc/group
 n=0
-last=${code:+0}
+last=${code:+0}${wine:+0}
 while [ ! -b /dev/sr${last:-2} ] && [ $n -lt 20 ]; do sleep 1; n=$((n + 1)); done
 
 # as udev does on Debian
@@ -30,6 +31,15 @@ if [ -n "$code" ]; then
     echo 2000 >/sys/module/block/parameters/events_dfl_poll_msecs
     ifconfig eth0 10.0.2.15 up # leak-scan: allow (QEMU's own network)
     as_user "HOME=/tmp; export HOME; immascan-ripper pair $address $code && immascan-ripper run"
+    poweroff -f
+fi
+if [ -n "$wine" ]; then
+    mount -t ext4 /dev/vdb /mnt
+    for d in proc sys dev; do mount --rbind /$d /mnt/$d; done
+    chroot /mnt /usr/sbin/chroot --userspec=10001:10001 --groups=24 / bash /vm-inside.sh
+    tar cf /dev/vda -C /mnt/var/tmp out
+    sync
+    echo "== done"
     poweroff -f
 fi
 echo "== damaged"

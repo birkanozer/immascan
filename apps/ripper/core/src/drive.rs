@@ -1,9 +1,18 @@
 //! The drive as the recovery engine sees it.
 pub mod fake;
 #[cfg(target_os = "linux")]
-pub mod linux;
+mod linux;
+pub mod mmc;
+#[cfg(windows)]
+mod windows;
 
+use std::path::PathBuf;
+
+#[cfg(target_os = "linux")]
+pub use linux::{list, open};
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+pub use windows::{list, open};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadError {
@@ -40,4 +49,23 @@ pub enum DriveState {
     Encrypted,
     Unsupported,
     Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriveId {
+    /// The same after a restart and in another port when the drive has a serial number.
+    pub id: String,
+    pub model: String,
+    pub dev: PathBuf,
+}
+
+/// `found` holds each drive and its place in the computer: some USB adapters all have the same serial number.
+pub(crate) fn distinct(mut found: Vec<(DriveId, String)>) -> Vec<DriveId> {
+    let ids: Vec<String> = found.iter().map(|f| f.0.id.clone()).collect();
+    for (drive, place) in &mut found {
+        if ids.iter().filter(|id| **id == drive.id).count() > 1 {
+            drive.id = format!("{}:{place}", drive.id);
+        }
+    }
+    found.into_iter().map(|f| f.0).collect()
 }

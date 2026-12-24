@@ -1,6 +1,6 @@
 # Builds and publishes only; the tests are the local gate (ADR 0008).
 # v* tag push (or manual run with a tag): build the four images per arch natively, push by digest, merge into one manifest;
-# the disc reader's .deb and .tar.gz go to the GitHub release, which is created by hand right after the tag push.
+# the disc reader's .deb, .tar.gz and Windows installer go to the GitHub release, which is created by hand right after the tag push.
 # push to main: the release tag on that commit also becomes :latest.
 # A manual run publishes only vX.Y.Z, so it never moves dev or X.Y.
 name: release
@@ -165,10 +165,13 @@ jobs:
           ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Build the disc reader for Linux computers
+      - name: Build the disc reader for Linux and Windows computers
         run: |
           docker buildx build -f docker/Dockerfile.ripper --target packages --platform linux/amd64,linux/arm64 \
             --build-arg "IMMASCAN_VERSION=${TAG#v}" -o out .
+          # a manual run may be for a tag from before the Windows program
+          [ ! -f apps/ripper/agent/packaging/windows.nsi ] ||
+            docker buildx build -f docker/Dockerfile.ripper --target setup --build-arg "IMMASCAN_VERSION=${TAG#v}" -o out/windows .
       - name: Upload to the release
         env:
           GH_TOKEN: ${{ github.token }}

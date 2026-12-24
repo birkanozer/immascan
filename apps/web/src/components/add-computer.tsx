@@ -9,7 +9,7 @@ import {type Agent, HTTPS_HELP, pairAddress, RELEASES} from '@/lib/discs';
 type Agents = {items: Agent[]};
 const CODE_MS = 10 * 60_000; // how long the server takes a code; counted here, so a wrong clock on this device does not matter
 
-/** "Add a computer": a dialog with the command that pairs the disc reader program with this server.
+/** "Add a computer": a dialog with the address and code that pair the disc reader program with this server.
  * Each opening asks for a new code (single use, ten minutes). It says when the computer is there. */
 export function AddComputer({primary}: {primary?: boolean}) {
   const t = useTranslations('discReaders');
@@ -40,6 +40,12 @@ export function AddComputer({primary}: {primary?: boolean}) {
       );
     };
   const mono = (chunks: React.ReactNode) => <code>{chunks}</code>;
+  const copied = (label: string, value?: string) => (
+    <label>
+      {label}
+      <input readOnly aria-busy={code.isPending} value={value ?? '…'} onFocus={(e) => e.currentTarget.select()} />
+    </label>
+  );
   // only read once there is a code, so never while the page is built
   const to = code.data && pairAddress(window.location, t('serverAddress'));
   return (
@@ -60,6 +66,10 @@ export function AddComputer({primary}: {primary?: boolean}) {
         {!added && !expired && (
           <>
             <p>{t('addStep2')}</p>
+            {copied(t('address'), to?.address)}
+            {copied(t('code'), code.data?.code)}
+            {to?.loopback && <p>{t('loopbackHelp', {placeholder: t('serverAddress')})}</p>}
+            <p>{t('linuxStep')}</p>
             <textarea
               className="command"
               readOnly
@@ -69,7 +79,6 @@ export function AddComputer({primary}: {primary?: boolean}) {
               value={to ? `immascan-ripper pair ${to.address} ${code.data?.code}` : '…'}
               onFocus={(e) => e.currentTarget.select()}
             />
-            {to?.loopback && <p>{t('loopbackHelp', {placeholder: t('serverAddress')})}</p>}
             {to?.https && <p>{t.rich('caHelp', {code: mono, link: link(HTTPS_HELP)})}</p>}
           </>
         )}

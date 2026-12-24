@@ -6,7 +6,7 @@ Optional services (model runner, worker container) and Epson Scan 2: [Optional p
 
 ## CD and DVD reader
 
-ImmaScan can read old backup CDs and DVDs, damaged ones too. The disc goes into a drive on the server or on a Linux computer in the same network; everything else happens on the Disc page. Only data discs are read: no copy-protected films, no audio CDs.
+ImmaScan can read old backup CDs and DVDs, damaged ones too. The disc goes into a drive on the server or on a Windows or Linux computer in the same network; everything else happens on the Disc page. Only data discs are read: no copy-protected films, no audio CDs.
 
 ### A drive on the server
 
@@ -26,6 +26,27 @@ ImmaScan can read old backup CDs and DVDs, damaged ones too. The disc goes into 
 - If your override gives `immascan` `network_mode: host`, the name `immascan` does not work between the containers any more. Set `IMMASCAN_URL` of `ripper` to `http://<address of the server>:8470`.
 - The container can open the CD and DVD drives of the server, but no disk or other drive, although it sees their names in `/dev`. It has no ports, no capabilities and a read-only file system.
 - What it is doing: `docker compose logs ripper`.
+
+### A drive on a Windows computer
+
+You need 64-bit Windows 10 or later. No administrator rights are needed.
+
+1. Download `immascan-ripper_<version>_windows_amd64_setup.exe` from the [latest release](https://github.com/birkanozer/immascan/releases/latest) and open it.
+2. Windows probably shows "Windows protected your PC", because the file is not signed yet. Choose "More info", then "Run anyway". This comes again with every new version.
+3. The setup installs the program for your user only and opens its window. In ImmaScan, open Settings > Disc readers, choose "Add a computer" and copy the address and the code into that window. Copying the whole Linux command into the first field works too.
+4. The program now sits next to the clock, perhaps behind the small arrow there. Insert a disc: it appears on the Disc page of ImmaScan.
+
+- **Smart App Control.** Where this Windows 11 feature is on, it blocks the program, as it blocks other unsigned programs, and it has no exception for a single one. Please do not switch it off for ImmaScan: use a drive on the server or on another computer instead, until there is a signed version.
+- **The icon** is grey when paused or not connected, green when ready, blue while reading and orange when a disc is done but parts of it could not be read. Its menu opens the Disc page, pauses reading, and switches off "Start with the computer".
+- **Closing the window or quitting loses nothing.** Reading goes on without the window; after quitting it continues where it was when the program runs again. While it reads, the computer does not go to sleep by itself.
+- **"Cannot open this drive":** another program may be using the drive; close it and the disc reader tries again by itself. Sign in at the computer itself: over Remote Desktop Windows may refuse the drive.
+- **What it is doing:** `%LOCALAPPDATA%\immascan-ripper\log.txt` (paste this into the address bar of Explorer).
+- **Update:** open the new setup file. It closes the running program, keeps the pairing and starts the program again.
+- **Remove:** uninstall "ImmaScan Disc Reader" in the Windows settings under Apps. The program, its key and its log are deleted. Then remove the computer in ImmaScan under Settings > Disc readers.
+- **https with a certificate authority of your own:** the window has no field for its certificate. Pair in a command prompt: `"%LOCALAPPDATA%\Programs\ImmaScan Disc Reader\immascan-ripper.exe" pair https://<address> <code> --ca-cert root.crt`. The running program picks it up within a minute. How to get that file: [http and https](#http-and-https).
+- The program opens no port and talks only to the ImmaScan it is paired with. Its key is in `%LOCALAPPDATA%\immascan-ripper\config.json`.
+
+How far this is tested: on GitHub's Windows machine with a virtual DVD drive, and under Wine on Linux. It has not run with a real drive on a real Windows PC yet; if something does not work there, please [open an issue](https://github.com/birkanozer/immascan/issues).
 
 ### A drive on a Linux computer
 

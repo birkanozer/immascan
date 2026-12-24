@@ -117,6 +117,7 @@ dialog { max-width: min(28rem, calc(100vw - 2rem)); box-sizing: border-box; bord
 dialog::backdrop { background: rgb(0 0 0 / 40%); }
 dialog h2 { margin-top: 0; }
 dialog form { margin: 0; max-width: none; }
+dialog > label + label { margin-top: 0.75rem; }
 .dropzone { display: grid; gap: 0.5rem; justify-items: start; padding: 1rem; border: 2px dashed var(--line); border-radius: 8px; }
 .dropzone.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .jobs { list-style: none; padding: 0; }

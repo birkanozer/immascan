@@ -129,6 +129,7 @@ export const knownErrors = [
   'no_medium',
   'drive_error',
   'no_permission',
+  'paused',
   'index_failed',
   'disc_not_found',
   'disc_not_in_drive',

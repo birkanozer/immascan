@@ -1,7 +1,11 @@
 //! An image file in place of a drive, for tests of the whole path without a disc.
+#[cfg(test)]
+use std::collections::HashMap;
 use std::fs::File;
-use std::os::unix::fs::FileExt;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -18,16 +22,53 @@ pub struct FileDrive {
     disc: Option<DiscInfo>,
     #[cfg(test)]
     hung: bool,
+    #[cfg(test)]
+    dead: bool,
     faults: Faults,
+}
+
+/// How often a file was opened as a drive, and how many handles it has now and had at most. By path, since tests run side by
+/// side.
+#[cfg(test)]
+pub static HANDLES: Mutex<Option<HashMap<PathBuf, Handles>>> = Mutex::new(None);
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Handles {
+    pub opened: u32,
+    pub now: u32,
+    pub most: u32,
+    /// How often one was told that it is not needed for a while.
+    pub released: u32,
+}
+
+#[cfg(test)]
+impl Drop for FileDrive {
+    fn drop(&mut self) {
+        let mut all = HANDLES.lock().unwrap();
+        all.get_or_insert_default()
+            .entry(self.path.clone())
+            .or_default()
+            .now -= 1;
+    }
 }
 
 impl FileDrive {
     pub fn open(path: PathBuf) -> Self {
+        #[cfg(test)]
+        {
+            let mut all = HANDLES.lock().unwrap();
+            let handles = all.get_or_insert_default().entry(path.clone()).or_default();
+            handles.opened += 1;
+            handles.now += 1;
+            handles.most = handles.most.max(handles.now);
+        }
         Self {
             path,
             disc: None,
             #[cfg(test)]
             hung: false,
+            #[cfg(test)]
+            dead: false,
             faults: Faults::new(),
         }
     }
@@ -35,6 +76,14 @@ impl FileDrive {
 
 impl Device for FileDrive {
     fn state(&mut self) -> DriveState {
+        // the drive was unplugged and is back: this handle never answers again
+        #[cfg(test)]
+        {
+            self.dead |= std::fs::remove_file(self.path.with_extension("dead")).is_ok();
+            if self.dead {
+                return DriveState::Error;
+            }
+        }
         match self.path.metadata() {
             Ok(m) if m.len() >= SECTOR as u64 => DriveState::Ready,
             _ => {
@@ -75,6 +124,13 @@ impl Device for FileDrive {
     fn faults(&mut self) -> Faults {
         std::mem::take(&mut self.faults)
     }
+
+    fn release(&mut self) {
+        #[cfg(test)]
+        if let Some(handles) = HANDLES.lock().unwrap().as_mut() {
+            handles.entry(self.path.clone()).or_default().released += 1;
+        }
+    }
 }
 
 impl Drive for FileDrive {
@@ -99,8 +155,9 @@ impl Drive for FileDrive {
                 return Err(ReadError::Medium);
             }
         }
-        let file = File::open(&self.path).map_err(|_| ReadError::NoMedium)?;
-        file.read_exact_at(buf, lba * SECTOR as u64)
+        let mut file = File::open(&self.path).map_err(|_| ReadError::NoMedium)?;
+        file.seek(SeekFrom::Start(lba * SECTOR as u64))
+            .and_then(|_| file.read_exact(buf))
             .map_err(|_| ReadError::Medium)
     }
 

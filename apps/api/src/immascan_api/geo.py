@@ -393,6 +393,7 @@ def _nominatim_cached[K, V](
         with outbound.stream(f"{url.rstrip('/')}{path}?{query}", headers, timeout=8) as r:
             deadline = time.monotonic() + 15
             data = b"".join(outbound.chunks(r, deadline, 1 << 20, "unsupported", "unreachable"))
+        _nom_last = time.monotonic()  # a slow request may have arrived late: count from its end
         value = parse(json.loads(data))
         cache[key] = value
         if len(cache) > NOMINATIM_CACHE:

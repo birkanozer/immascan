@@ -2,13 +2,12 @@
 //! For the VM bench (apps/ripper/vmtest) and for trying a real drive: `read_disc DEVICE FOLDER [retry]`.
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
-use std::os::unix::fs::FileExt;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ripper_core::SECTOR;
-use ripper_core::drive::linux::{LinuxDrive, list};
-use ripper_core::drive::{Drive, DriveState};
+use ripper_core::drive::{self, Drive, DriveId, DriveState};
 use ripper_core::info::DiscInfo;
 use ripper_core::map::{SectorMap, State};
 use ripper_core::recover::{Control, Progress, Sink, SinkError, recover};
@@ -32,7 +31,8 @@ impl Folder {
 
 impl Sink for Folder {
     fn good(&mut self, lba: u64, data: &[u8]) -> Result<(), SinkError> {
-        let written = self.image.write_all_at(data, lba * SECTOR as u64);
+        let at = SeekFrom::Start(lba * SECTOR as u64);
+        let written = self.image.seek(at).and_then(|_| self.image.write_all(data));
         written.map_err(|e| SinkError(e.to_string()))?;
         let count = (data.len() / SECTOR) as u64;
         self.map.mark(lba, count, State::Good);
@@ -73,10 +73,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("usage: read_disc DEVICE FOLDER [retry]".into());
     };
     let folder = Path::new(folder);
-    let drives = list(Path::new("/dev"));
+    let drives = drive::list(Path::new("/dev"));
     println!("drives {drives:?}");
-    let id = drives.iter().find(|d| d.dev == Path::new(dev));
-    let mut drive = LinuxDrive::open(id.ok_or("no such drive")?)?;
+    let found = drives.into_iter().find(|d| d.dev == Path::new(dev));
+    // a drive that `list` misses is opened as named (Wine calls them fixed disks)
+    let id = found.unwrap_or_else(|| DriveId {
+        id: "by hand".into(),
+        model: String::new(),
+        dev: dev.into(),
+    });
+    let mut drive = drive::open(&id)?;
     let started = Instant::now();
     let mut state = drive.state();
     while state == DriveState::Loading && started.elapsed() < Duration::from_secs(60) {

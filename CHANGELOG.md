@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [v1.29.0] - 2026-12-24
+
+### Added
+
+- **Disc reader for Windows:** the drive of a Windows computer can read discs for ImmaScan too. The setup file (`immascan-ripper_<version>_windows_amd64_setup.exe`, 64-bit Windows 10 or later) installs the program for your user, without administrator rights. A small window takes the address and the pairing code; after that an icon next to the clock shows by its colour and in words whether the reader is ready, reading (with percent) or done, and tells you when a disc is finished, damaged or was taken out too early. Its menu opens the Disc page, pauses reading, unpairs the computer and switches off the start with the computer. Quitting, an update or a restart loses nothing: the read goes on where it was. English and Turkish, after the language of Windows. Set-up: `deploy/README.md`.
+
+### Changed
+
+- **Add a computer:** the dialog shows the address and the code as two fields for the Windows program, and the command for Linux below them.
+- **Disc page:** says when reading is paused on a computer, and when a drive cannot be opened, what may be the reason on Windows and on Linux.
+
+### Fixed
+
+- Online place search: the one-second pause between two requests counts from the end of the last one, also when that one was slow.
+
+### Known limits
+
+- The Windows program is not signed yet: Windows warns before the setup starts ("More info", then "Run anyway"), and Smart App Control, where it is on, blocks it.
+- It is tested on GitHub's Windows machine with a virtual DVD drive and under Wine, not yet with a real drive on a real Windows PC.
+
 ## [v1.28.0] - 2026-12-23
 
 ### Added
