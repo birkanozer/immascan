@@ -122,6 +122,12 @@ def meta_out(p: Photo) -> MetaOut:
     )
 
 
+def no_video(p: Photo) -> None:
+    """Before a change that only a picture can take."""
+    if p.media == "video":
+        raise HTTPException(409, "not_for_video")
+
+
 def album_ref(db: Db, album_id: str | None) -> str | None:
     """A client's album id as the column value (None: Default); unknown → 422."""
     if album_id in (None, DEFAULT_ALBUM):

@@ -720,6 +720,29 @@ def test_a_crop_goes_first_and_low_priority_kinds_wait_for_the_rest(
         crop_id = add_job(c, kind="scan_crop", payload={"scan_id": "x"})
         order = [jobs._claim(engine, "w", true())[0] for _ in range(3)]  # type: ignore[index]
         assert order == [crop_id, later_id, ocr_id]
+        # videos after all that, whichever job works on them; those take turns
+        videos = [
+            add_job(c, kind="disc_import", payload={"last": True}),
+            add_job(c, kind="video_scan", payload={}),
+        ]
+        ocr_id = add_job(c, kind="photo_ocr", payload={"photo_id": "y"})
+        order = [jobs._claim(engine, "w", true())[0] for _ in range(3)]  # type: ignore[index]
+        assert order == [ocr_id, *videos]
+
+
+def test_a_job_remembers_for_its_next_slice(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _authed_client(monkeypatch) as c:
+        engine: Engine = c.app.state.engine  # type: ignore[attr-defined]
+        add_job(c, kind="tile_region", payload={"a": 1})
+        for want in ({"a": 1}, {"a": 1, "b": 2}):
+            job_id, _, payload, owner = jobs._claim(engine, "w", true())  # type: ignore[misc]
+            assert payload == want
+            with Session(engine) as s, s.begin():
+                jobs.remember(s, payload | {"_job": [job_id, "w:other"]}, b=3)  # not its job
+                jobs.remember(s, payload | {"_job": [job_id, owner]}, b=2)
+            jobs._again(engine, job_id, owner)
 
 
 def test_again_requeues_and_keeps_progress(data_dir: Path) -> None:

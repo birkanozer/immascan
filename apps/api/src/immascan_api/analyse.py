@@ -53,12 +53,17 @@ def enqueue(s: Session) -> None:
 
 
 def again(s: Session, photo_ids: Iterable[str]) -> None:
-    """At start: analyse these disc photos once more (ids of others are ignored, and a photo that
-    crashed the job is not tried again), and go on with those still waiting."""
+    """At start: analyse these disc photos once more (ids of others and of videos are ignored, and
+    a photo that crashed the job is not tried again), and go on with those still waiting."""
     for ids in itertools.batched(photo_ids, 500, strict=False):
         s.execute(
             update(PhotoOriginal)
-            .where(PhotoOriginal.photo_id.in_(ids), PhotoOriginal.analysed == DONE)
+            .where(
+                PhotoOriginal.photo_id.in_(
+                    select(Photo.id).where(Photo.id.in_(ids), Photo.media == "photo")
+                ),
+                PhotoOriginal.analysed == DONE,
+            )
             .values(analysed=WAITING | SEARCHED)
         )
     if _next(s) or s.scalar(_working().limit(1)):

@@ -447,7 +447,8 @@ def test_an_export_takes_its_turn_per_photo_and_not_while_it_uploads(
         s.add(photo := Photo(scan_id=scan.id, index=0, rect={}, master_path="m.tif", **known))
         s.flush()
         row = Export(photo_id=photo.id)
-        exports._send_one(s, Path(), Target(), row, {}, exports.DEFAULT_TEMPLATE, 90)  # type: ignore[arg-type]
+        line = exports.Line(Target)  # type: ignore[arg-type]
+        exports._send_one(s, Path(), line, row, {}, exports.DEFAULT_TEMPLATE, 90)
         s.rollback()
     assert seen == ["make False", "put True"]
 

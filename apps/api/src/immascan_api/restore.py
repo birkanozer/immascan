@@ -28,7 +28,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, object_session
 from starlette.exceptions import HTTPException
 
-from immascan_api import embeddings, imaging, jobs, lowmem
+from immascan_api import embeddings, imaging, jobs, lowmem, photo_meta
 from immascan_api.auth import require_session, with_room
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, new_id
@@ -1601,6 +1601,7 @@ MAX_MASK_BYTES = 8 * 1024 * 1024  # a 3000 px PNG mask is far smaller
 def _mask_of(db: Session, photo_id: str) -> tuple[Photo, Path]:
     if (photo := db.get(Photo, photo_id)) is None:
         raise HTTPException(404, "photo_not_found")
+    photo_meta.no_video(photo)
     path = mask_path(Settings.from_env().data, photo)
     if not DustOut.model_validate(photo.dust or {}).mask or not path.is_file():
         raise HTTPException(404, "dustmask_not_found")

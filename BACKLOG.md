@@ -16,7 +16,7 @@
 - [x] preset strip thumbnails: dropped (user 2026-12-18: not needed)
 - [ ] user test pending (user 2026-12-18: will test and report): Strong colour cast now also takes a scene's own tint, and Dark's milder lift on the real dark scans (numbers in reports/20261217_0727_presets; no contact sheets were made unattended); whether automatic restoration should pick Dark for dark prints again (still Faded colour, user 2026-12-14)
 
-### m37-video — videos as a media kind with face recognition, lossless remux, DVD-VR; Video CD as its own release after it · status: active
+### m40-video-cd — films on Video CDs, and discs of DVD recorders (DVD-VR) · status: next; outline: "Release 2" in `plans/archive/20261223_0708_m37-video/plan.md`; needs a raw copy of the user's disc (TOX_VCD) again
 ### m39-ripper-macos — macOS agent, code signing last · status: designed
 
 ## Fixes
@@ -29,14 +29,19 @@
   - The better copy of a damaged photo that the user deleted comes back as new (it has another hash).
   - Two discs with differently damaged copies of a photo give two photos; a whole copy completes one, the other stays partly recovered.
   - `discs.mismatch` starts a read of a disc that is being imported, and Retry on the Jobs page reopens a failed import outside `disc_store.lock`. No harm found; close both when the disc routes are next touched.
+  - Stop during the import of a video takes effect only after its probe, tags and first poster (up to 7 minutes for a hostile file): `video_tools.run` has no way to be asked. A probe reads through zeros at 70 MB/s here, so a DVD title that lost its first GB may time out on a Pi; let `PROBE_SECONDS` grow with the size.
+  - Disc page: the tiles and chips above the file list count files, so a DVD title of five VOBs counts as five while the import counts it as one video. Count per video there too.
   - An export target that is edited while a job sends to it: the job goes on to the old place, and what it sends from then on is noted as sent to the new one, so a later retry may take a wrong file for its own.
 - Tests that kill the API (`test_read_survives_a_killed_server`, the ripper's VM bench) leave its forkserver children running: end them in the tests, and check whether production does the same.
 - Disc reader for Windows, trial with a real drive on a real Windows computer. Not covered by the runner and Wine: SmartScreen; error codes of a real drive on a scratched disc and what USB adapters ask of the buffer (`probe*` tests in `core/src/drive/windows.rs`); sleep during a read, also with Modern Standby (a USB drive may be back up to 30 s late); the tray menu by keyboard; a screen reader, high contrast, a scaling change while the window is open; notifications; the icon after Explorer restarts; "Open the Disc page"; an update during a read; Remote Desktop; pairing by command line with `--ca-cert` while the program runs.
 - Disc reader for Windows, signed release: the user wants it later. The place in the build is marked at the top of `agent/packaging/windows.nsi`; then the SmartScreen and Smart App Control notes in `deploy/README.md` go. Compare the ways with the signing of m39.
 - Disc reader for Windows, known gaps: a drive without a drive letter is not found; Windows on Arm is untried; the window has no field for a certificate of one's own authority (command line only).
 - Disc reader on Linux: control characters inside a drive's vendor, model or serial number (`identify` in `core/src/drive/linux.rs`; only the ends are trimmed) reach the log and the server; the Windows part drops them. Do the same with the next change there.
+- Export of videos: the preparation of one (minutes for a large file) holds the turn of low-memory mode, so a login waits up to 50 s for it, and with one worker a scan waits for the upload too. It cannot be stopped. Give the turn back between its steps if it bothers.
+- Photos on discs in formats ImmaScan does not import (HEIC, camera RAW) are listed as other files: the delete offer counts them, but does not say that they are photos. Name them there, or import them (see HEIC under Later).
 - Gallery bulk move (user 2026-12-23): select several photos in the Gallery and move them to another album in one step (`AlbumMove` already takes many ids; exported photos stay where they are).
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
+- Videos, leftovers from the last m37 review: a file made of nothing but camcorder date marks takes minutes to check (4 GB: about 12); a first name of two letters ("Su Yılmaz") is not searched on its own when names are left out.
 
 ## Later
 - Phone shots and other scans (was m29; user 2026-12-17: moved to Later, wants to think it over): perspective (keystone) correction, glare handling, HEIC (only with a permissively licensed decoder) and EXIF orientation; multi-page TIFF/PDF, very large files, original EXIF date as a date hint

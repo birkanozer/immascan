@@ -14,7 +14,13 @@ import os
 import signal
 import sys
 
-from immascan_api import jobs, main, orientation, zygote  # noqa: F401  main imports every handler module
+from immascan_api import (
+    jobs,
+    main,  # noqa: F401  imports every handler module
+    orientation,
+    video_scan,
+    zygote,
+)
 from immascan_api.config import Settings
 from immascan_api.db import at_head, make_engine
 from immascan_api.models import Job
@@ -35,6 +41,7 @@ async def serve() -> None:
         assert task is not None
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
         jobs.sweep_parts(settings.data, "tiles", "geo")  # its own jobs' crash debris
+        video_scan.sweep(engine)
         orientation.note_env(
             engine
         )  # it cuts, so its IMMASCAN_ORIENTATION is the one Settings shows

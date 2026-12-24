@@ -5,7 +5,7 @@ import {useId, useState} from 'react';
 import {useDiscText} from '@/components/disc-text';
 import {Err} from '@/components/err';
 import {api} from '@/lib/api';
-import {conditions, type Disc, type DiscFile, type FileKind, fileState, filesPath, listNotice, photosBusy, useDiscPhotos} from '@/lib/discs';
+import {conditions, type Disc, type DiscFile, type FileKind, fileRows, fileState, filesPath, listNotice, photosBusy, useDiscPhotos} from '@/lib/discs';
 
 const KINDS: FileKind[] = ['photo', 'video', 'other'];
 
@@ -17,7 +17,7 @@ function FileState({file}: {file: DiscFile}) {
       {t(`file.${condition}`)}
       {notes.map((n) => (
         <span key={n} className="hint">
-          {t(`fileNote.${n}`)}
+          {t(`fileNote.${n}`, {kind: file.kind})}
         </span>
       ))}
     </td>
@@ -108,16 +108,18 @@ export function DiscFiles({disc}: {disc: Disc}) {
               </tr>
             </thead>
             <tbody>
-              {items.map((f) => (
+              {fileRows(items, files.hasNextPage).map(({file: f, title, parts, menu}) => (
                 <tr key={f.id}>
                   <td className="file-name">
-                    <a href={`/api/discs/${disc.id}/files/${f.id}`} download>
-                      {f.path}
+                    <a href={`/api/discs/${disc.id}/files/${f.id}${title === null ? '' : '?item=true'}`} download>
+                      {title === null ? f.path : t('dvdTitle', {title, count: parts})}
                     </a>
+                    {/* two DVDs copied to one disc have the same titles */}
+                    {title !== null && f.path.split('/').length > 2 && <span className="hint">{f.path.split('/').slice(0, -2).join('/')}</span>}
                   </td>
                   <FileState file={f} />
                   <td className="nowrap">{text.size(f.size)}</td>
-                  <td>{t(`kinds.${f.kind}`)}</td>
+                  <td>{menu ? t('dvdMenu') : t(`kinds.${f.kind}`)}</td>
                 </tr>
               ))}
             </tbody>

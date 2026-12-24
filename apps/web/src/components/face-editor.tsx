@@ -3,6 +3,7 @@ import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {useTranslations} from 'next-intl';
 import {useEffect, useRef, useState} from 'react';
 import {useBeforeLeave} from '@/components/editor-tabs';
+import {useFaceNames} from '@/components/face-naming';
 import {FacePanel} from '@/components/face-panel';
 import {api} from '@/lib/api';
 import {errorCode} from '@/lib/errors';
@@ -77,6 +78,7 @@ export function useFaceEditor(photoId: string | null, active: boolean, rotation 
     queryFn: () => api<Person[]>('/people'),
     enabled: !!photoId,
   });
+  const {nameOf, isAuto, label} = useFaceNames(people.data);
 
   // Refetch faces when the Faces tab becomes active so background detection shows up at once
   useEffect(() => {
@@ -353,14 +355,6 @@ export function useFaceEditor(photoId: string | null, active: boolean, rotation 
     e.preventDefault();
     e.stopPropagation(); // the Review screen's arrow keys browse photos
   }
-
-  const nameOf = (f: Face) => people.data?.find((p) => p.id === (f.person_id ?? f.auto_person_id))?.name;
-  const isAuto = (f: Face) => !f.person_id && !!f.auto_person_id;
-  const label = (f: Face, i: number) => {
-    const name = nameOf(f);
-    if (name && isAuto(f)) return t('faceAuto', {n: i + 1, name});
-    return name ? t('faceNamed', {n: i + 1, name}) : t('faceUnnamed', {n: i + 1});
-  };
 
   const overlay =
     photoId && active ? (

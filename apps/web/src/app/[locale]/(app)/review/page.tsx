@@ -1,7 +1,7 @@
 'use client';
 import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {useSearchParams} from 'next/navigation';
-import {useTranslations} from 'next-intl';
+import {useLocale, useTranslations} from 'next-intl';
 import {Suspense, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AlbumMove} from '@/components/album-move';
 import {Compare, type DiffSide} from '@/components/compare';
@@ -15,6 +15,8 @@ import {MetadataPanel} from '@/components/metadata-panel';
 import {OverlayBadge} from '@/components/overlay-badge';
 import {PhotoDelete} from '@/components/photo-delete';
 import {type Colour, ColourControls, type Dust, DustControls, DuplicateChip} from '@/components/restore-panel';
+import {VideoFaces} from '@/components/video-faces';
+import {VideoBadge, VideoFacts, VideoStage} from '@/components/video-stage';
 import {Link} from '@/i18n/navigation';
 import {api, apiAll, apiBytes, ApiError, batchIds} from '@/lib/api';
 import {lutKey, sameColour} from '@/lib/colour';
@@ -55,6 +57,7 @@ import {
 } from '@/lib/looks';
 import {mergeTurned, photosPath} from '@/lib/review';
 import {isBatchSelection, nextPhotoAfterReady, reviewPollMs} from '@/lib/selection';
+import {looking, type Video, withLength} from '@/lib/video';
 
 type Photo = PhotoMeta & {
   scan_id: string | null; // null: from a disc (`original`)
@@ -70,8 +73,10 @@ type Photo = PhotoMeta & {
   duplicate_of: string | null;
   duplicate_level: string | null;
   duplicate_reason: string | null;
+  video: Video | null; // null: a photo
 };
 
+const VIDEO_POLL_MS = 3000; // the open video while it is looked through
 const POLL_MS = 10 * 60_000; // a render on a Pi takes seconds to a minute; a long queue more
 const RENDER_SPINNER_DELAY_MS = 300;
 const TAB_STORAGE_KEY = 'immascan:review:tab';
@@ -125,6 +130,7 @@ const previewQuery = (photoId: string | undefined, geometry: string | null, colo
   gcTime: 60_000,
 });
 const MULTI_DISABLED_TABS: TabId[] = ['colour', 'dust', 'faces', 'crop'];
+const NOT_FOR_VIDEO: TabId[] = ['colour', 'dust', 'crop'];
 
 function readSavedTab(): TabId {
   try {
@@ -172,6 +178,7 @@ function DiscFilter({id, unsure}: {id: string; unsure: boolean}) {
 
 function Review({start, disc, unsure}: {start: string | null; disc: string | null; unsure: boolean}) {
   const t = useTranslations();
+  const locale = useLocale();
   const qc = useQueryClient();
   // polling for pending renders and dust masks: from the page's open or the last change, for
   // a while (a failed job would otherwise leave it polling for good)
@@ -222,7 +229,23 @@ function Review({start, disc, unsure}: {start: string | null; disc: string | nul
     () => (batchMode ? items.filter((p) => activeSelected.includes(p.id)) : []),
     [batchMode, items, activeSelected],
   );
-  const effectiveTab: TabId = batchMode ? 'details' : tab;
+  const video = photo?.video ?? null;
+  const effectiveTab: TabId = batchMode || (video && NOT_FOR_VIDEO.includes(tab)) ? 'details' : tab;
+
+  // the list is not polled for as long as a film can take; this also draws the search's progress
+  useQuery({
+    queryKey: ['video', photo?.id],
+    queryFn: async () => {
+      const now = await loadPhoto(photo!.id);
+      // only this: the rest may have an edit that is being saved
+      if (now) qc.setQueryData<{items: Photo[]}>(listKey, (d) => d && {items: d.items.map((p) => (p.id === now.id ? {...p, video: now.video} : p))});
+      if (!looking(now?.video)) await qc.invalidateQueries({queryKey: ['photos']}); // it may have a better picture
+      return now?.video ?? null;
+    },
+    enabled: looking(video),
+    refetchInterval: VIDEO_POLL_MS,
+    gcTime: 0,
+  });
 
   const openRef = useRef<{photoId: string | null; selected: string[]}>({photoId: null, selected: []});
   useEffect(() => {
@@ -422,7 +445,7 @@ function Review({start, disc, unsure}: {start: string | null; disc: string | nul
     enabled: Boolean(photo && previewGeometry && needsServerPreview(peekLook)),
   });
 
-  const faces = useFaceEditor(photo?.id ?? null, !batchMode && effectiveTab === 'faces' && !editing, photo?.rotation ?? 0);
+  const faces = useFaceEditor(video ? null : (photo?.id ?? null), !batchMode && effectiveTab === 'faces' && !editing, photo?.rotation ?? 0);
 
   const renderKey = !batchMode && photo && !photo.rendered && editing !== photo.id ? `${photo.id}:${pendingSince}` : null;
   if (spinnerState.key !== renderKey) {
@@ -501,7 +524,7 @@ function Review({start, disc, unsure}: {start: string | null; disc: string | nul
   }
 
   async function rotate(by: number) {
-    if (!photo || batchMode || editing) return;
+    if (!photo || video || batchMode || editing) return;
     if (!(await faces.flushPending())) return;
     setError(null);
     const rotation = (photo.rotation + by + 360) % 360;
@@ -713,6 +736,7 @@ function Review({start, disc, unsure}: {start: string | null; disc: string | nul
   const stripItems = items.map((p) => ({
     id: p.id,
     thumb: `/api/photos/${p.id}/image?variant=preview&r=${p.rotation}&v=${p.updated_at}`,
+    video: p.video,
   }));
 
   const overlayChips =
@@ -757,7 +781,7 @@ function Review({start, disc, unsure}: {start: string | null; disc: string | nul
             {batchMode ? t('review.selectedCount', {count: activeSelected.length}) : t('review.position', {n: i + 1, total: items.length})}
           </span>
           <span className="spacer" />
-          <small className="editor-hint">{t('review.hint')}</small>
+          <small className="editor-hint">{t(video && !batchMode ? 'review.hintVideo' : 'review.hint')}</small>
         </div>
         {disc && <DiscFilter id={disc} unsure={unsure} />}
         <Err error={error} />
@@ -772,10 +796,11 @@ function Review({start, disc, unsure}: {start: string | null; disc: string | nul
                       {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
                       <img
                         src={`/api/photos/${p.id}/image?variant=preview&r=${p.rotation}&v=${p.updated_at}`}
-                        alt={t('review.photoN', {n: pos})}
+                        alt={p.video ? withLength(t('review.videoN', {n: pos}), p.video, locale) : t('review.photoN', {n: pos})}
                         loading="lazy"
                         decoding="async"
                       />
+                      {p.video && <VideoBadge video={p.video} />}
                     </li>
                   );
                 })}
@@ -796,6 +821,8 @@ function Review({start, disc, unsure}: {start: string | null; disc: string | nul
                       }
                     }}
                   />
+                ) : video ? (
+                  <VideoStage key={photo.id} id={photo.id} video={video} poster={`${src('preview')}&v=${photo.updated_at}`} label={t('review.videoN', {n: i + 1})} />
                 ) : (
                   <Compare
                     key={`${photo.id}:${comparing}`}
@@ -839,7 +866,7 @@ function Review({start, disc, unsure}: {start: string | null; disc: string | nul
           </div>
 
           <aside className="editor-panel" aria-label={t('review.tools')}>
-            <EditorTabs active={effectiveTab} onChange={handleTabChange} disabled={batchMode ? MULTI_DISABLED_TABS : undefined}>
+            <EditorTabs active={effectiveTab} onChange={handleTabChange} disabled={batchMode ? MULTI_DISABLED_TABS : undefined} hidden={video && !batchMode ? NOT_FOR_VIDEO : undefined}>
               {{
                 colour: batchMode ? null : (
                   <ColourControls
@@ -857,6 +884,7 @@ function Review({start, disc, unsure}: {start: string | null; disc: string | nul
                 ),
                 details: (
                   <div className="editor-details">
+                    {video && !batchMode && <VideoFacts video={video} name={photo.original?.name ?? ''} damaged={photo.original?.damaged ?? false} />}
                     <MetadataPanel
                       photos={batchMode ? selectedPhotos : [photo]}
                       mapVisible={effectiveTab === 'details'}
@@ -880,11 +908,24 @@ function Review({start, disc, unsure}: {start: string | null; disc: string | nul
                     <PhotoDelete
                       key={`delete-${batchMode ? activeSelected.join(',') : photo.id}`}
                       ids={batchMode ? activeSelected : [photo.id]}
+                      videos={(batchMode ? selectedPhotos : [photo]).filter((p) => p.video).length}
                       onDone={() => afterDelete(batchMode ? activeSelected : [photo.id])}
                     />
                   </div>
                 ),
-                faces: batchMode ? null : faces.panel,
+                faces: batchMode ? null : video ? (
+                  <VideoFaces
+                    key={photo.id}
+                    photoId={photo.id}
+                    video={video}
+                    onLook={() => {
+                      touched();
+                      return qc.invalidateQueries({queryKey: ['photos']});
+                    }}
+                  />
+                ) : (
+                  faces.panel
+                ),
                 crop: batchMode ? null : (
                   <div className="editor-crop">
                     <fieldset className="panel">

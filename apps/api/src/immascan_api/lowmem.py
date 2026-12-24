@@ -46,7 +46,8 @@ ENV = {
     "OPENBLAS_NUM_THREADS": "1",
 }
 
-# job kinds whose peak leaves no room for a login's 64 MB (reports/*_m34-zero2w-sim)
+# job kinds whose peak leaves no room for a login's 64 MB (reports/*_m34-zero2w-sim). `disc_import`
+# takes its turns itself: not while it copies a video, which takes minutes and no memory
 HEAVY = frozenset(
     [
         "scan_split",
@@ -57,8 +58,8 @@ HEAVY = frozenset(
         "photo_ocr",
         "re_embed",
         "orientation_benchmark",
-        "disc_import",
         "photo_analyse",
+        "video_scan",
     ]
 )
 LOGIN_WAIT = 50.0  # seconds a login waits for such a job; proxies often give up at 60

@@ -197,6 +197,7 @@ class Photo(Base):
         CheckConstraint(
             "status IN ('processing', 'review', 'ready', 'exported')", name="photos_status"
         ),
+        CheckConstraint("media IN ('photo', 'video')", name="photos_media"),
         Index("photos_scan_id", "scan_id"),
         Index("photos_place_id", "place_id"),
         Index("photos_status", "status"),
@@ -208,6 +209,9 @@ class Photo(Base):
     scan_id: Mapped[str | None] = mapped_column(
         ForeignKey("scans.id", ondelete="CASCADE"), default=None
     )
+    # video: a disc photo whose file is a video (m37), with its row in `video`; `master_path` is
+    # then its poster
+    media: Mapped[str] = mapped_column(String, default="photo", server_default="photo")
     index: Mapped[int] = mapped_column(Integer)
     rect: Mapped[dict[str, Any]] = mapped_column(JSON)  # cx, cy, w, h, angle in scan px
     master_path: Mapped[str] = mapped_column(String)
@@ -256,6 +260,9 @@ class Photo(Base):
     original: Mapped[PhotoOriginal | None] = relationship(
         lazy="selectin", cascade="all, delete-orphan", passive_deletes=True
     )
+    video: Mapped[Video | None] = relationship(
+        lazy="selectin", cascade="all, delete-orphan", passive_deletes=True
+    )
 
 
 class PhotoOriginal(Base):
@@ -300,6 +307,37 @@ class PhotoOriginal(Base):
     # photo_analyse: 0 waiting, 1 being worked on, 2 done, 3 crashed; + 4 its faces were looked for
     # before, + 8 a run died on it once
     analysed: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Video(Base):
+    """What a photo with `media = 'video'` has besides (m37), 1:1 with it; its file, hash, dates
+    and damage are in `photo_originals`."""
+
+    __tablename__ = "videos"
+    __table_args__ = (
+        CheckConstraint("export_as IN ('mp4', 'mov', 'original')", name="videos_export_as"),
+        CheckConstraint("scan IN ('waiting', 'running', 'done', 'failed')", name="videos_scan"),
+    )
+
+    photo_id: Mapped[str] = mapped_column(
+        ForeignKey("photos.id", ondelete="CASCADE"), primary_key=True
+    )
+    container: Mapped[str] = mapped_column(String)  # the demuxer name of `video_tools`
+    video_codec: Mapped[str] = mapped_column(String)
+    audio_codecs: Mapped[list[str]] = mapped_column(JSON)  # one per sound track
+    # None until looked through
+    duration_ms: Mapped[int | None] = mapped_column(Integer, default=None)
+    width: Mapped[int] = mapped_column(Integer)  # stored pixels, which need not be square
+    height: Mapped[int] = mapped_column(Integer)
+    interlaced: Mapped[bool] = mapped_column(Boolean)
+    export_as: Mapped[str] = mapped_column(String)
+    subtitles: Mapped[bool] = mapped_column(Boolean)
+    scan: Mapped[str] = mapped_column(String, default="waiting")  # the video_scan job
+    scan_faces: Mapped[bool] = mapped_column(Boolean)
+    position_ms: Mapped[int] = mapped_column(Integer, default=0)  # looked through up to here
+    # up when a slice starts, 0 when it ends: a slice that kills its process counts
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    scan_error: Mapped[str | None] = mapped_column(String, default=None)
 
 
 class KnownFile(Base):
@@ -378,6 +416,9 @@ class PhotoFace(Base):
     )
     # people the user said this face is not ("Not this person"): never guessed for it again
     rejected: Mapped[list[str] | None] = mapped_column(JSON, default=None)
+    # in a video (m37): the frame `box` is in, and about how long the face is on screen
+    at_ms: Mapped[int | None] = mapped_column(Integer, default=None)
+    seconds: Mapped[int | None] = mapped_column(Integer, default=None)
 
 
 class ExportTarget(Base):
@@ -417,6 +458,11 @@ class Export(Base):
     error: Mapped[str | None] = mapped_column(Text, default=None)
     remote_ref: Mapped[str | None] = mapped_column(String, default=None)
     size: Mapped[int | None] = mapped_column(Integer, default=None)  # of the file sent last
+    # of the XMP beside it; 0: there was one, but its target was changed since
+    sidecar: Mapped[int | None] = mapped_column(Integer, default=None)
+    # the user's yes to an original that keeps what was taken back, for the next send only: the
+    # digest of what the user saw (`exports._digest`)
+    agreed: Mapped[str | None] = mapped_column(String, default=None)
     finished_at: Mapped[str | None] = mapped_column(String, default=None)
 
 
@@ -597,8 +643,12 @@ class DiscFile(Base):
     extents: Mapped[list[list[int | None]]] = mapped_column(JSON)
     bad: Mapped[list[list[int]]] = mapped_column(JSON)  # [file offset, length]
     damaged_bytes: Mapped[int] = mapped_column(Integer, default=0)
-    sha256: Mapped[str | None] = mapped_column(String, default=None)  # photos only, by disc_hash
-    # trying (being decoded now), crashed, unreadable, too_large, too_large_lowmem, animated
+    # path of the first file of the video this file belongs to (m37), its own for a single file;
+    # None: a photo, another file, a DVD menu. An item's hash and import error are on its first row
+    item: Mapped[str | None] = mapped_column(String, default=None)
+    sha256: Mapped[str | None] = mapped_column(String, default=None)  # photos, videos; by disc_hash
+    # trying (being decoded now), crashed, unreadable, too_large, too_large_lowmem, animated,
+    # not_video
     import_error: Mapped[str | None] = mapped_column(String, default=None)
     # found in unlisted sectors, without a file name
     carved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())

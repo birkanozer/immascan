@@ -48,17 +48,20 @@ export function EditorTabs({
   active,
   onChange,
   disabled,
+  hidden,
   children,
 }: {
   active: TabId;
   onChange: (t: TabId) => void | Promise<boolean | void>;
   disabled?: TabId[];
+  hidden?: readonly TabId[];
   children: Record<TabId, React.ReactNode>;
 }) {
   const t = useTranslations('review');
   const baseId = useId();
   const hintId = `${baseId}-hint`;
   const disabledSet = new Set(disabled ?? []);
+  const ids = TAB_IDS.filter((id) => !hidden?.includes(id));
   const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
   const pendingFocus = useRef<TabId | null>(null);
 
@@ -81,12 +84,12 @@ export function EditorTabs({
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLButtonElement>, current: TabId) {
-    const idx = TAB_IDS.indexOf(current);
+    const idx = ids.indexOf(current);
     let target: TabId | null = null;
-    if (e.key === 'ArrowRight') target = TAB_IDS[(idx + 1) % TAB_IDS.length];
-    else if (e.key === 'ArrowLeft') target = TAB_IDS[(idx - 1 + TAB_IDS.length) % TAB_IDS.length];
-    else if (e.key === 'Home') target = TAB_IDS[0];
-    else if (e.key === 'End') target = TAB_IDS[TAB_IDS.length - 1];
+    if (e.key === 'ArrowRight') target = ids[(idx + 1) % ids.length];
+    else if (e.key === 'ArrowLeft') target = ids[(idx - 1 + ids.length) % ids.length];
+    else if (e.key === 'Home') target = ids[0];
+    else if (e.key === 'End') target = ids[ids.length - 1];
     else return;
 
     e.preventDefault();
@@ -113,7 +116,7 @@ export function EditorTabs({
           if (!e.currentTarget.contains(e.relatedTarget)) pendingFocus.current = null;
         }}
       >
-        {TAB_IDS.map((id) => {
+        {ids.map((id) => {
           const isSelected = active === id;
           const isDisabled = disabledSet.has(id);
           return (
@@ -148,7 +151,7 @@ export function EditorTabs({
           <small>{t('oneAtATime')}</small>
         </p>
       )}
-      {TAB_IDS.map((id) => {
+      {ids.map((id) => {
         const isActive = active === id;
         return (
           <div

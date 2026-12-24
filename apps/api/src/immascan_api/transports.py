@@ -48,9 +48,23 @@ class Transport:
         """Delete the file `name`, which is there."""
         raise NotImplementedError
 
-    def put(self, src: Path, name: str, *, created: str | None = None, ident: str = "") -> str:
+    def put(
+        self,
+        src: Path,
+        name: str,
+        *,
+        created: str | None = None,
+        ident: str = "",
+        sidecar: Path | None = None,
+    ) -> str:
         """Upload `src` as `name`, verify it arrived, return the reference stored on the export.
-        `created` (UTC ISO) and `ident` (the photo id) are for targets that keep metadata."""
+        `created` (UTC ISO) and `ident` (the photo id) are for targets that keep metadata.
+        `sidecar`: an XMP file for it, there as `<name>.xmp` before `src` is."""
+        if sidecar:
+            self._put(sidecar, f"{name}.xmp")
+        return self._put(src, name)
+
+    def _put(self, src: Path, name: str) -> str:
         raise NotImplementedError
 
     def close(self) -> None:
@@ -123,7 +137,7 @@ class FolderTransport(Transport):
         except OSError:
             raise TransportError("upload_failed") from None
 
-    def put(self, src: Path, name: str, **_: Any) -> str:
+    def _put(self, src: Path, name: str) -> str:
         dest, tmp = self.dir / name, self.dir / f".{name}.part"
         if dest.parent != self.dir:
             raise TransportError("path_outside_root")
@@ -279,7 +293,7 @@ class SftpTransport(Transport):
         except OSError:
             raise TransportError("upload_failed") from None
 
-    def put(self, src: Path, name: str, **_: Any) -> str:
+    def _put(self, src: Path, name: str) -> str:
         tmp = f".{name}.part"
         try:
             self.sftp.put(str(src), tmp, confirm=True)  # confirm compares the remote size
@@ -365,7 +379,7 @@ class FtpTransport(Transport):
         except OSError, ftplib.Error:
             raise TransportError("upload_failed") from None
 
-    def put(self, src: Path, name: str, **_: Any) -> str:
+    def _put(self, src: Path, name: str) -> str:
         tmp = f".{name}.part"
         try:
             with src.open("rb") as f:
@@ -429,7 +443,7 @@ class SmbTransport(Transport):
         except OSError, smbprotocol.exceptions.SMBException:
             raise TransportError("upload_failed") from None
 
-    def put(self, src: Path, name: str, **_: Any) -> str:
+    def _put(self, src: Path, name: str) -> str:
         tmp = self._p(f".{name}.part")
         try:
             with src.open("rb") as r, smbclient.open_file(tmp, mode="wb") as w:
@@ -455,7 +469,22 @@ MIME = {
     ".tif": "image/tiff",
     ".tiff": "image/tiff",
     ".png": "image/png",
+    ".mp4": "video/mp4",
+    ".m4v": "video/x-m4v",
+    ".mov": "video/quicktime",
+    ".3gp": "video/3gpp",
+    ".avi": "video/x-msvideo",
+    ".mpg": "video/mpeg",
+    ".mpeg": "video/mpeg",
+    ".vob": "video/mpeg",
+    ".mts": "video/mp2t",
+    ".m2ts": "video/mp2t",
+    ".wmv": "video/x-ms-wmv",
+    ".mkv": "video/x-matroska",
+    ".webm": "video/webm",
+    ".dv": "video/x-dv",
 }
+VIDEO_TIMEOUT = httpx.Timeout(60, read=600)  # Immich answers when it has read all of it
 
 
 class ImmichTransport(Transport):
@@ -493,7 +522,15 @@ class ImmichTransport(Transport):
             self.close()
             raise TransportError("auth_failed")
 
-    def put(self, src: Path, name: str, *, created: str | None = None, ident: str = "") -> str:
+    def put(
+        self,
+        src: Path,
+        name: str,
+        *,
+        created: str | None = None,
+        ident: str = "",
+        sidecar: Path | None = None,
+    ) -> str:
         when = created or datetime.now(UTC).isoformat()
         fields = {
             "deviceAssetId": ident or name,
@@ -503,14 +540,20 @@ class ImmichTransport(Transport):
             "filename": name,
         }
         try:
-            with src.open("rb") as f:
+            with contextlib.ExitStack() as opened:
+                mime = MIME.get(Path(name).suffix.lower(), "image/jpeg")
+                files = {"assetData": (name, opened.enter_context(src.open("rb")), mime)}
+                if sidecar:
+                    xmp = opened.enter_context(sidecar.open("rb"))
+                    files["sidecarData"] = (f"{name}.xmp", xmp, "application/xml")
                 req = self.dev.request(
                     self.http,
                     "POST",
                     f"{self.base}/api/assets",
                     headers=self.headers,
                     data=fields,
-                    files={"assetData": (name, f, MIME.get(src.suffix.lower(), "image/jpeg"))},
+                    files=files,
+                    timeout=VIDEO_TIMEOUT if mime.startswith("video/") else self.http.timeout,
                 )
                 r = self.http.send(req)
             asset = r.json()["id"] if r.status_code in (200, 201) else None

@@ -13,7 +13,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import faces
+from immascan_api import faces, video_scan
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db
@@ -254,8 +254,11 @@ def delete_all_face_data(db: Db) -> None:
     """ "Delete all face data": every sample, embedding and crop. People (names, birth dates)
     stay; their face samples are gone."""
     db.execute(delete(FaceSample))  # embeddings and boxes cascade
+    video_scan.forget_faces(db)
     db.commit()
-    shutil.rmtree(Settings.from_env().data / "faces", ignore_errors=True)
+    data = Settings.from_env().data
+    shutil.rmtree(data / "faces", ignore_errors=True)
+    video_scan.drop_state(data)
 
 
 class SampleOut(BaseModel):

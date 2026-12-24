@@ -45,9 +45,10 @@ A shoebox of prints is a weekend of cropping, rotating and typing dates into a p
 ## Features
 
 - **Scan or import.** Several prints in one scan: network scanners via eSCL (AirScan), USB scanners via SANE, Epson Scan 2 from Epson's own files. Or drop in JPEG, PNG and TIFF files from any other tool.
-- **Old CDs and DVDs.** Read home backup discs, scratched ones included, in a drive on the server or on another computer (Windows or Linux). A stopped or interrupted read goes on where it was. Their photos come in with one click, each exact copy once, with the camera's date and place; photos without a file name are found on damaged discs too. All other files can be listed and downloaded.
+- **Old CDs and DVDs.** Read home backup discs, scratched ones included, in a drive on the server or on another computer (Windows or Linux). A stopped or interrupted read goes on where it was. Their photos and videos come in with one click, each exact copy once, with the camera's date and place; photos without a file name are found on damaged discs too. All other files can be listed and downloaded.
 - **Automatic split.** Prints are found, straightened, cut from the full-resolution scan and turned upright (face vote plus an orientation model). Every box can be fixed by mouse or keyboard.
 - **Non-destructive restoration.** Optional colour restoration with every step adjustable, instant in-browser colour preview, dust and scratch repair from a mask you approve, zoom and a full-resolution loupe. The scan is never altered: settings are stored and the photo is re-rendered from the master crop.
+- **Home videos.** The films of a video DVD and the video files of a disc get a date, a place and names like photos, and ImmaScan can look for faces in them. They leave as MP4 or MOV with the same picture and sound, never recompressed.
 - **Fuzzy dates.** `1975`, `summer 1975`, `12.06.1975`, `1970s`, `c. 1960`, in English or Turkish. No precision is invented.
 - **Printed dates.** A date a photo lab printed on the white border ("JUN 74", "12.08.1983") is read and offered as a hint you apply or dismiss; it is never written by itself.
 - **Places and maps.** Offline GeoNames place packs, favourites, a map picker with online or offline (Protomaps) tiles, and Nominatim search if you turn it on.
@@ -368,7 +369,7 @@ Passwords and keys are stored encrypted and are never shown again. "Test connect
 
 Then choose the photos (ready ones are preselected) and the file format: JPEG (with its quality), or TIFF, which is lossless and made from the master with your edits applied (8-bit). Also choose whether to send the master as well and whether to leave out face regions and names, then press Export. Both files carry the date, place, description and keywords. The master copy also carries the names and its rotation, but no face regions, because it is not turned. Each photo has its own status, and failed ones can be retried.
 
-Photos from discs go out as their original files, so format, quality and master apply only to those you corrected. A photo that Immich already has keeps the file name of its first upload there, also when a retry sends it under a new one.
+Photos from discs go out as their original files, so format, quality and master apply only to those you corrected; to [videos](#videos-from-a-disc) they never apply. A photo that Immich already has keeps the file name of its first upload there, also when a retry sends it under a new one.
 
 #### Targets from the compose file
 
@@ -410,7 +411,7 @@ People, named face samples and duplicate hashes always stay. Unnamed faces go wi
 
 - **Jobs** lists background work (splitting, rendering, faces, exports) with its status, newest first; filter it by status or kind and load older ones with **Load more**. Long jobs (exports, cleanup, re-embedding faces) show how far they are. A failed job shows what went wrong, with a Retry button.
 - **Settings** has these tabs:
-  - **General:** workflow, appearance (light, dark or as the device), automatic restoration and its default preset, automatic dust removal, orientation model (with its benchmark), cleanup after export, life-stage ages, automatic face tags, models, face data.
+  - **General:** workflow, appearance (light, dark or as the device), automatic restoration and its default preset, automatic dust removal, orientation model (with its benchmark), cleanup after export, life-stage ages, automatic face tags, faces in videos, models, face data.
   - **Scanners**
   - **Drivers & platform:** what this install detects, scanner drivers and the support matrix.
   - **Places & maps:** place packs, offline map regions, online map and search settings, and favourites.
@@ -468,10 +469,10 @@ The Disc page reads data CDs and DVDs, home video DVDs included, into a disc ima
 
 - **The drive.** A drive in the server, or a USB one connected to it, appears on the Disc page by itself. For a drive in another computer, install the small disc reader program there (Windows or Linux) and pair it with a code. Details, and what to do when the drive does not appear: [`deploy/README.md`](deploy/README.md).
 - **Damaged discs.** Unreadable parts are skipped first and tried again in smaller steps at the end, which can take hours on a bad disc. Stop whenever you like: what was read stays on the server. "Try the damaged parts again" works later too, also in another drive, which often reads what the first one could not.
-- **Photos.** When the disc is read, its photos are compared with what is already in ImmaScan or was exported before, and only new ones are offered. [Importing them](#photos-from-a-disc) is described below.
+- **Photos and videos.** When the disc is read, they are compared with what is already in ImmaScan or was exported before, and only new ones are offered. Importing [photos](#photos-from-a-disc) and [videos](#videos-from-a-disc) is described below.
 - **Files.** The file list marks every file as whole or partly recovered. Download single files, everything as a ZIP, or the image itself. A notice appears when parts of the disc's directory could not be read, because files may then be missing from the list.
-- **Disk space.** An image takes the size of the disc (up to 700 MB for a CD, 8.5 GB for a DVD) until you delete the disc on the Disc page. Images are kept in `data/discs/`, so a backup of `./data` includes them.
-- **Not yet.** Importing videos, Video CD tracks, and the disc reader program for macOS. Copy-protected films and music CDs are not read.
+- **Disk space.** An image takes the size of the disc (up to 700 MB for a CD, 8.5 GB for a DVD) until you delete the disc on the Disc page. Images are kept in `data/discs/`, so a backup of `./data` includes them. Imported videos need their size a second time until you delete the disc, and twice the largest one while it is looked through or exported.
+- **Not yet.** The films on Video CDs, single recordings on discs from a DVD recorder in "VR mode" (the whole file comes in as one video), and the disc reader program for macOS. Copy-protected films and music CDs are not read.
 
 #### Photos from a disc
 
@@ -480,7 +481,7 @@ The Disc page reads data CDs and DVDs, home video DVDs included, into a disc ima
 - **The picture is not changed.** A disc photo has no split step, and it is exported as the file it was, in its own format, with your date, place, people and keywords added. Only when you correct its colours or dust is a new JPEG or TIFF made. BMP and GIF pictures are sent as PNG, because they cannot hold a date.
 - **Exact copies** are skipped, also when you exported or deleted the photo before. Deleted ones can be brought back with a checkbox. The same picture saved in another size or quality is another file: it comes in and is shown as a possible duplicate.
 - **Damaged photos** come in as far as they were recovered, marked "Partly recovered". When another try or another disc brings the whole file, it takes the damaged one's place, unless you exported the photo already; then it comes in as a new one.
-- **Deleting the disc** keeps the imported photos. The page says when you have exported or deleted every photo of a disc, so that the image can go.
+- **Deleting the disc** keeps the imported photos and videos. The page says when you have exported or deleted all of them, so that the image can go, and how many other files on the disc (documents, music, formats ImmaScan does not know) go with it.
 
 Limits:
 
@@ -489,6 +490,23 @@ Limits:
 - **TIFF.** One that holds its picture as a single large progressive JPEG (rare) may have about 35 megapixels, 10 in low-memory mode. Only the first page is shown.
 - **Too large or not readable.** Such files stay on the disc's list with the reason and can be downloaded. What was too large in low-memory mode is tried again by the next import without it.
 - **Changed dates, places and names.** When you change or remove the date or place of a disc photo, replace its caption, or leave names out of the export, no old copy of them may stay hidden in the file. Its metadata is then written anew: camera settings, copyright and keywords stay; the camera maker's private notes, small preview pictures, a second picture in the file and tags ImmaScan does not know are left out. A TIFF whose old tags cannot be removed is sent as a PNG.
+
+#### Videos from a disc
+
+- **What is taken.** The films of a home video DVD, and the video files of a data disc: MP4, MOV, M4V, 3GP, AVI, MPEG, VOB, MTS and M2TS (AVCHD camcorders), MOD, TOD and TS (other camcorders), DV, DivX, WMV, ASF, MKV and WebM. The files of one DVD title become one video, so a camcorder DVD often gives a single long one. The menus of a DVD are left out.
+- **Together with the photos.** "Accept all" and "Review one by one" take the videos too; untick **Also import the videos** to leave them out. Exact copies are skipped, and damaged videos come in as far as they were recovered, as for photos.
+- **Photos first.** A long video is copied and looked through when nothing else is waiting, in steps, so you can scan and work on photos meanwhile. After the copy ImmaScan reads it once more and compares it with the disc.
+- **In Review** you see ten pictures from the video and give it a date, a place, a description and names. The browser plays MP4 and MOV files with H.264 picture and AAC or MP3 sound; anything else can be downloaded.
+- **Faces.** ImmaScan looks at one picture every two seconds and shows each person it finds once, with the time. Turn this on or off under Settings > General, **Look for faces in videos**; it is off by default in low-memory mode. In Review you can also start it for a single video. It takes long on a small computer: an estimated 3 to 9 minutes for an hour of video on a Pi 5, 11 to 31 minutes on a Pi 4, and much longer in low-memory mode.
+- **What goes out.** An MP4, or a MOV where MP4 cannot hold the picture or the sound (DV, Motion JPEG, uncompressed sound). Picture and sound are the same data as on the disc: ImmaScan compares them before it sends the file. Date, place, description and names are written into it. WMV files, and those that cannot be packed anew safely, are sent as they are, with a small `.xmp` file next to them that holds the details. Trimming, turning, colours and dust are only for photos.
+
+Limits:
+
+- **Subtitles** of a DVD are not exported.
+- **Dates, places and names you removed** are taken out of the file. Some camcorders (AVCHD, DV) also write the date and place into the picture itself, where ImmaScan cannot take them out. When it finds one that you removed, or a name in a file it cannot change, that video is held back, and the Export page asks you; it is sent only when you agree. It cannot see such a date in every file: not in HDV, and not in a DV recording that has it in a few places only. Camcorder files can also carry a recording time that ImmaScan does not show; it does not ask about that one.
+- **Size.** Pictures up to 4K. In low-memory mode with about 320 MB, 4K video with 10-bit HEVC picture (newer phones and cameras) needs more memory than there is: such a video comes in and can be exported, but without its pictures and faces. Of one disc at most 5,000 video files are taken; the page says how many were left out.
+- **Films it cannot open.** Some old formats (Flash video, RealVideo, Ogg, MXF) are not imported. They stay on the disc's page for download, and such a disc is never called finished.
+- **Game CDs and other `.dat` files.** Video CDs keep their films in `.dat` files, and so do many games and programs, for anything. When ImmaScan cannot tell whether such a file is a film, it says so and never calls the disc finished, also when everything else on it is exported. Download the file and look; if it is no film, you can delete the disc yourself.
 
 ### Offline places and maps
 
@@ -531,12 +549,14 @@ These come from simulations on an amd64 PC (memory caps, estimated speed), not f
 - Orientation uses v1, without the test at the first start. Printed dates are read only if you turn that on in Settings (it fits a Zero 2 W).
 - Larger dust and scratch defects are filled with the simple method: one MI-GAN run needs about 350 MB on its own.
 - Faces and dust are searched on a smaller copy of the photo.
+- Faces in videos are not looked for unless you turn that on in Settings.
 - Jobs run one by one, and logging in waits for the running one, 50 seconds at most (checking the password takes 64 MB, and that is not lowered).
 - Colour previews and face boxes you draw in Review wait for the running job too. After 10 seconds the server answers "busy": the colour preview asks again by itself, a face box you moved stays on the screen and you save it again, and a new one has to be drawn again.
 
 **On a Zero 2 W:**
 
 - Use the 64-bit Raspberry Pi OS Lite. In a simulation with 320 MB for the container and no swap, 54 jobs (nine A4 pages at 300 dpi with 18 photos, logging in meanwhile) ran without running out of memory; the most in use was about 270 MB, and about 300 MB when colours and face boxes were changed in Review while photos rendered. In a harder test (constant changes in Review during eight page imports) one photo render ran out of memory; the app went on, and such a job can be started again on the Jobs page. A disc with 200 photos of 8 megapixels was imported and analysed with at most 290 MB in use; the one job that ran out of memory there, on one of the two largest photos, went through at the second try, which it makes on its own. The margin is thin, so keep other programs off the board. Swap or zram on the host gives more room; that is your system's setting, not ImmaScan's.
+- Videos: in the same simulation a disc with a one-hour DVD title of 1 GB and five photos was read, imported, searched for faces and exported without running out of memory; the most in use was about 265 MB. These are times of a desktop PC, busy with other work: the face search took 13 minutes, and a page scanned meanwhile waited up to 35 seconds, or a minute and a half while the video was exported. The board is much slower: expect hours for the faces and minutes for such a page.
 - Scan at 300 dpi. One A4 page at 600 dpi fitted in the simulation, with less room to spare.
 - Be patient: splitting a page was estimated at 4 to 9 seconds, and low-memory mode itself, which trades speed for memory, was not timed.
 - Set `IMMASCAN_FACE_RUNNER=0` in `.env`, and do not use the `worker` container.
@@ -666,6 +686,7 @@ To stop updates: `systemctl --user disable --now immascan-update.timer`. `docker
 - **End-to-end tests.** In `apps/web`, run `bun run build && bun run e2e` (Playwright with axe). They need uv, Chrome and exiftool; see `apps/web/CLAUDE.md`.
 - **Smoke test.** `scripts/smoke.py IMAGE [platform]` drives a built image through import, split and export.
 - **Model weights.** `scripts/dev_models.sh` fetches the pinned weights for local runs.
+- **FFmpeg.** `scripts/dev_ffmpeg.sh` builds our ffmpeg for the video tests (needs Docker), or copies it out of an image of the same version.
 - **Decisions.** Recorded in [`docs/DECISIONS.md`](docs/DECISIONS.md); the roadmap is in [`BACKLOG.md`](BACKLOG.md), and releases are listed in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Contributing
@@ -695,3 +716,7 @@ ImmaScan is source-available under the [PolyForm Noncommercial License 1.0.0](LI
 | InsightFace buffalo_l, buffalo_s | more accurate recognition | non-commercial | never in an image: the face recognition runner downloads them into its volume after you accept the licence in Settings |
 
 Licence texts ship next to the weights in the image. No model weights are downloaded at run time unless you accept InsightFace's licence for the face recognition runner. Exiftool and SANE (`scanimage`) are used as separate programs, never linked.
+
+### FFmpeg
+
+The app image has its own small build of [FFmpeg](https://ffmpeg.org) (`ffmpeg` and `ffprobe`, unchanged, under the LGPL 2.1 or later), which ImmaScan runs as separate programs. It is built without GPL parts and without network code. The licence text and the build options are next to it in `/app/bin`; the source code and the build script are attached to each [release](https://github.com/birkanozer/immascan/releases) that contains it. FFmpeg is based in part on the work of the Independent JPEG Group.

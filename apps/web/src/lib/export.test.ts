@@ -8,6 +8,7 @@ import {
   inFlight,
   initialValues,
   kinds,
+  onlyHeld,
   secretLabel,
   summary,
   targetBody,
@@ -47,7 +48,7 @@ describe('kinds', () => {
 });
 
 describe('progress', () => {
-  const send = {queued: 0, running: 1, done: 1, failed: 1, errors: []};
+  const send = {queued: 0, running: 1, done: 1, failed: 1, held: 0, errors: []};
   test('polling continues while something is queued or running', () => {
     expect(inFlight(send)).toBe(true);
     expect(inFlight({...send, queued: 2, running: 0})).toBe(true);
@@ -60,6 +61,14 @@ describe('progress', () => {
     expect(canRetry({status: 'failed', error: 'cancelled'})).toBe(false);
     expect(canRetry({status: 'running', error: null})).toBe(false);
     expect(canRetry(undefined)).toBe(false);
+  });
+  test('only the user can send a video that keeps something they removed: "Retry failed" is not offered for it', () => {
+    const over = {...send, running: 0};
+    expect(onlyHeld(over)).toBe(false);
+    expect(onlyHeld({...over, held: 1})).toBe(true);
+    expect(onlyHeld({...over, failed: 2, held: 1})).toBe(false);
+    expect(onlyHeld({...over, failed: 1, held: 1, queued: 3})).toBe(false); // the worker died: the others go on
+    expect(onlyHeld({...over, failed: 0})).toBe(false);
   });
   test('counts', () => expect(summary({...send, queued: 4})).toEqual({done: 1, failed: 1, total: 7}));
 });

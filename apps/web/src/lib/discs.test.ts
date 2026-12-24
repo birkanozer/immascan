@@ -1,6 +1,6 @@
 import {describe, expect, test} from 'bun:test';
 import type {Album} from './albums';
-import {type Agent, albumPreset, conditions, type Disc, discAlbum, type DiscFile, type DiscImport, type DiscPhotos, type Drive, discStatus, driveAction, fileState, filesPath, goodShare, holder, discsWithJob, listNotice, listState, pairAddress, photosBusy, photosState, pollMs, skippedDiscs, readShare, remainingTime, shown, sizeUnit, stripLabel} from './discs';
+import {type Agent, albumPreset, conditions, type Disc, discAlbum, type DiscFile, type DiscImport, type DiscPhotos, type Drive, discStatus, driveAction, fileRows, fileState, filesPath, goodShare, holder, discsWithJob, listNotice, listState, pairAddress, photosBusy, photosPollMs, photosState, pollMs, skippedDiscs, readShare, remainingTime, shown, sizeUnit, stripLabel} from './discs';
 
 const disc = (over: Partial<Disc> = {}): Disc => ({
   id: 'd1',
@@ -135,9 +135,15 @@ const imported = (over: Partial<DiscImport> = {}): DiscImport => ({
   held: 0,
   sideways: 0,
   failed: 0,
+  videos_total: 0,
+  videos_added: 0,
+  videos_copies: 0,
+  videos_completed: 0,
+  videos_failed: 0,
   error: null,
   ...over,
 });
+const clips = (over: Partial<DiscPhotos['videos']> = {}): DiscPhotos['videos'] => ({new: 0, new_bytes: 0, known: 0, deleted: 0, lost: 0, failed: 0, retry: 0, partly: 0, unchecked: 0, unknown: 0, skipped: 0, ...over});
 const photos = (over: Partial<DiscPhotos> = {}): DiscPhotos => ({
   checking: false,
   checked: 10,
@@ -150,7 +156,9 @@ const photos = (over: Partial<DiscPhotos> = {}): DiscPhotos => ({
   failed: 0,
   new_partly: 0,
   new_carved: 0,
+  videos: clips(),
   finished: false,
+  others: 0,
   import: null,
   ...over,
 });
@@ -169,7 +177,7 @@ describe('photosState', () => {
   });
   test('only photos deleted before: an offer that starts with the checkbox', () => {
     expect(photosState(photos({deleted: 2, known: 8}))).toMatchObject({offer: true, ready: false, nothing: false});
-    expect(photosState(photos({deleted: 2, known: 8}), true)).toMatchObject({offer: true, ready: true});
+    expect(photosState(photos({deleted: 2, known: 8}), {withDeleted: true})).toMatchObject({offer: true, ready: true});
   });
   test('files whose check was cancelled are offered: the import checks them', () =>
     expect(photosState(photos({checked: 7, known: 7}))).toMatchObject({offer: true, ready: true, unchecked: 3, nothing: false}));
@@ -214,6 +222,59 @@ describe('photosState', () => {
   });
 });
 
+describe('photosState with videos', () => {
+  const none = {checked: 0, total: 0};
+  test('both: a choice about the videos, and what the chips count follows it', () => {
+    const s = photos({new: 4, new_partly: 1, videos: clips({new: 2, partly: 1, unchecked: 1})});
+    expect(photosState(s)).toMatchObject({offer: true, ready: true, choice: 3, videos: true, whole: 4, partly: 2});
+    expect(photosState(s, {withVideos: false})).toMatchObject({ready: true, choice: 3, videos: false, whole: 3, partly: 1});
+  });
+  test('videos only: no choice, they are what there is to import', () => {
+    expect(photosState(photos({...none, videos: clips({new: 2})}), {withVideos: false})).toMatchObject({offer: true, ready: true, choice: 0, videos: true, whole: 2, empty: false});
+    expect(photosState(photos({known: 10, videos: clips({unchecked: 1})}))).toMatchObject({offer: true, ready: true, choice: 0, nothing: false});
+  });
+  test('only videos deleted before: an offer that starts with the checkbox', () => {
+    const s = photos({known: 10, videos: clips({deleted: 1})});
+    expect(photosState(s)).toMatchObject({offer: true, ready: false, nothing: false});
+    expect(photosState(s, {withDeleted: true})).toMatchObject({ready: true});
+  });
+  test('the photos come first, then the videos: checked or copied', () => {
+    const run = (over: Partial<DiscImport>) => imported({status: 'running', total: 3, added: 3, videos_total: 4, ...over});
+    expect(photosState(photos({import: run({added: 2}), videos: clips({new: 4})})).copying).toBe(null);
+    expect(photosState(photos({checking: true, import: run({total: 0, added: 0})})).copying).toBe(null);
+    expect(photosState(photos({import: run({}), videos: clips({unchecked: 4})})).copying).toEqual({step: 'check', done: 0, n: 1, total: 4});
+    expect(photosState(photos({import: run({videos_added: 1}), videos: clips({new: 1, unchecked: 2})})).copying).toEqual({step: 'copy', done: 1, n: 2, total: 4});
+    expect(photosState(photos({import: run({videos_added: 1, videos_copies: 1, videos_completed: 1, videos_failed: 1})})).copying).toEqual({step: 'copy', done: 4, n: 4, total: 4});
+    expect(photosState(photos({import: run({videos_total: 0})})).copying).toBe(null);
+  });
+  test('an import of videos alone has a result', () => {
+    const run = imported({total: 0, added: 0, videos_total: 1, videos_added: 1});
+    expect(photosState(photos({...none, videos: clips({known: 1}), import: run}))).toMatchObject({result: run, offer: false, nothing: false});
+  });
+  test('nothing new', () => expect(photosState(photos({...none, videos: clips({known: 1})}))).toMatchObject({nothing: true, offer: false}));
+  test('a video that timed out failed; it is no new one and is tried again only when asked', () => {
+    const s = photos({known: 10, videos: clips({failed: 2, retry: 1}), import: imported({added: 0, videos_total: 2, videos_failed: 2})});
+    expect(photosState(s)).toMatchObject({failedVideos: 2, retry: 1, offer: false, ready: false, failed: 0});
+    // next to something new it is a choice of the import
+    const more = {...s, videos: {...s.videos, deleted: 1}};
+    expect(photosState(more)).toMatchObject({offer: true, ready: false, retry: 1});
+    expect(photosState(more, {withRetry: true})).toMatchObject({ready: true, videos: true});
+    expect(photosState({...s, import: imported({status: 'running'})})).toMatchObject({retry: 0});
+  });
+  test('a disc whose only video is a data file has nothing to show', () => {
+    expect(photosState(photos(none)).empty).toBe(true);
+    expect(photosState(photos({...none, checking: true})).empty).toBe(false);
+    expect(photosState(photos({...none, lost: 1})).empty).toBe(false);
+    for (const over of [{lost: 1}, {unknown: 1}, {skipped: 1}]) expect(photosState(photos({...none, videos: clips(over)})).empty).toBe(false);
+  });
+  test('asked again while something runs, slower while only videos are checked', () => {
+    expect(photosPollMs(photos({checking: true}))).toBe(2000);
+    expect(photosPollMs(photos({videos: clips({unchecked: 1})}))).toBe(5000);
+    expect(photosPollMs(photos({known: 10}))).toBe(false);
+    expect(photosPollMs(undefined)).toBe(false);
+  });
+});
+
 test('discAlbum: the name the API gives when it makes the albums itself', () => {
   expect(discAlbum(disc())).toBe('FOTO_2006');
   expect(discAlbum(disc({label: ` ${'x'.repeat(79)} yz`}))).toBe('x'.repeat(79));
@@ -234,7 +295,7 @@ test('conditions: the chips above the files count them as the rows do', () => {
 });
 
 describe('fileState', () => {
-  const file = (over: Partial<DiscFile> = {}): DiscFile => ({id: 'f', path: 'a.jpg', size: 100, mtime: null, kind: 'photo', damaged_bytes: 0, carved: false, import_error: null, ...over});
+  const file = (over: Partial<DiscFile> = {}): DiscFile => ({id: 'f', path: 'a.jpg', size: 100, mtime: null, kind: 'photo', damaged_bytes: 0, carved: false, import_error: null, item: null, ...over});
   test('condition', () => {
     expect(fileState(file())).toEqual({condition: 'whole', notes: []});
     expect(fileState(file({size: 0}))).toEqual({condition: 'whole', notes: []});
@@ -248,6 +309,45 @@ describe('fileState', () => {
     for (const code of ['unreadable', 'too_large', 'animated', 'trying', 'copy'] as const) expect(fileState(file({import_error: code})).notes).toEqual([code]);
     expect(fileState(file({import_error: 'some_new_code'})).notes).toEqual(['unreadable']);
   });
+  test('videos: the same, and data files that only look like one; a DVD menu is never imported', () => {
+    const video = {kind: 'video', path: 'a.dat', item: 'a.dat'} as const;
+    expect(fileState(file({...video, damaged_bytes: 100})).notes).toEqual(['lost']);
+    expect(fileState(file({...video, item: null, damaged_bytes: 100})).notes).toEqual([]);
+    for (const code of ['not_video', 'unknown_data', 'too_many'] as const) expect(fileState(file({...video, import_error: code})).notes).toEqual([code]);
+  });
+});
+
+describe('fileRows', () => {
+  const file = (path: string, item: string | null, over: Partial<DiscFile> = {}): DiscFile => ({id: path, path, size: 100, mtime: null, kind: 'video', damaged_bytes: 0, carved: false, import_error: null, item, ...over});
+  const vob = (n: number, over: Partial<DiscFile> = {}, first = 1) => file(`VIDEO_TS/VTS_02_${n}.VOB`, `VIDEO_TS/VTS_02_${first}.VOB`, over);
+  test('a DVD title is one line with all its bytes, menus and other files stay', () => {
+    const rows = fileRows([file('VIDEO_TS/VIDEO_TS.VOB', null), vob(2, {size: 50, damaged_bytes: 10}), vob(1, {import_error: 'unreadable'}), file('a.jpg', null, {kind: 'photo'}), file('b.avi', 'b.avi')], false);
+    expect(rows.map(({file: f, title, parts, menu}) => [f.id, title, parts, menu])).toEqual([
+      ['VIDEO_TS/VIDEO_TS.VOB', null, 1, true],
+      ['VIDEO_TS/VTS_02_1.VOB', 2, 2, false],
+      ['a.jpg', null, 1, false],
+      ['b.avi', null, 1, false],
+    ]);
+    expect(rows[1]?.file).toMatchObject({size: 150, damaged_bytes: 10, import_error: 'unreadable'});
+  });
+  test('no item is not always a menu: the server stops at some thousand videos', () => {
+    const paths = ['VIDEO_TS/VTS_01_0.VOB', 'dvd/video_ts/video_ts.vob', 'clips/a.avi', 'VIDEO_TS/VTS_01_1.VOB', 'clips/VIDEO_TS.VOB'];
+    expect(fileRows(paths.map((p) => file(p, null)), false).map((r) => r.menu)).toEqual([true, true, false, false, false]);
+  });
+  test('a missing file of a title is damage, but what is there is not lost', () => {
+    expect(fileState(fileRows([vob(1), vob(3)], false)[0]!.file).condition).toBe('partly');
+    expect(fileState(fileRows([vob(9, {}, 9)], false)[0]!.file).condition).toBe('partly');
+    expect(fileState(fileRows([vob(1, {damaged_bytes: 100}), vob(2, {damaged_bytes: 100})], false)[0]!.file).condition).toBe('lost');
+  });
+  test('a file that is listed twice is a line of its own, as the server has it', () => {
+    expect(fileRows([vob(1), vob(2), vob(2, {id: 'again'})], false).map((r) => r.parts)).toEqual([2, 1]);
+    expect(fileRows([file('video_ts/vts_01_1.vob', 'video_ts/vts_01_1.vob')], false)[0]).toMatchObject({title: 1, parts: 1});
+    expect(fileRows([file('Movies/VTS_01_1.VOB', 'Movies/VTS_01_1.VOB')], false)[0]).toMatchObject({title: null});
+  });
+  test('a title that may go on in the next page waits for it', () => {
+    expect(fileRows([file('b.avi', 'b.avi'), vob(1), vob(2)], true).map((r) => r.file.id)).toEqual(['b.avi']);
+    expect(fileRows([vob(1), file('b.avi', 'b.avi')], true)).toHaveLength(2);
+  });
 });
 
 test('discsWithJob: open jobs only, of every disc kind or of one', () => {
@@ -258,17 +358,20 @@ test('discsWithJob: open jobs only, of every disc kind or of one', () => {
 });
 
 describe('listState', () => {
-  const row = (id: string, n: number, finished = false) => ({id, new: n, finished, image_bytes: 100});
+  const row = (id: string, n: number, finished = false, clips = 0) => ({id, new: n, new_videos: clips, finished, others: 2, image_bytes: 100});
   test('discs with new photos and finished ones', () =>
-    expect(listState({discs: [row('a', 3), row('b', 0, true), row('c', 0), row('d', 5), row('e', 0, true)], new: 6}, new Set())).toEqual({
+    expect(listState({discs: [row('a', 3), row('b', 0, true), row('c', 0), row('d', 5), row('e', 0, true)], new: 6, new_videos: 0}, new Set())).toEqual({
       pending: 2,
       startable: true,
       finished: ['b', 'e'],
+      others: 4,
       bytes: 200,
     }));
+  test('a disc with nothing but new videos counts too', () =>
+    expect(listState({discs: [row('a', 0, false, 2), row('b', 0)], new: 0, new_videos: 2}, new Set())).toMatchObject({pending: 1, startable: true}));
   test('nothing to start while every one of them is being imported', () => {
-    expect(listState({discs: [row('a', 3)], new: 3}, new Set(['a']))).toMatchObject({pending: 1, startable: false});
-    expect(listState({discs: [row('a', 3), row('b', 1)], new: 3}, new Set(['a'])).startable).toBe(true);
+    expect(listState({discs: [row('a', 3)], new: 3, new_videos: 0}, new Set(['a']))).toMatchObject({pending: 1, startable: false});
+    expect(listState({discs: [row('a', 3), row('b', 1)], new: 3, new_videos: 0}, new Set(['a'])).startable).toBe(true);
   });
 });
 

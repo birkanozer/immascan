@@ -1,4 +1,4 @@
-"""Photos of a read disc (m36): the import job and its routes.
+"""Photos and videos of a read disc (m36, m37): the import job and its routes.
 
 A photo file is known by the sha256 of its bytes, so each is imported once however often it is on
 the discs. Its place on this machine is made of ids and that hash; the name on the disc is only
@@ -12,7 +12,10 @@ on.
 A partly recovered photo is completed in place when a better copy of its file turns up: the same
 file after another read of the disc, or one of the same name and size on another disc. That it is
 the same file is seen from the bytes: equal wherever the damaged one has any. A photo that was ever
-sent out keeps its bytes. How the files are exchanged: `_Import.swap` and `_tidy`."""
+sent out keeps its bytes. How the files are exchanged: `_Import.swap` and `_tidy`.
+
+Videos follow after all photos, on the same way: a `_File` with `parts` is one, `video_import`
+makes its row and first poster. Only another read of its disc completes one."""
 
 import contextlib
 import errno
@@ -22,10 +25,11 @@ import mmap
 import os
 import shutil
 import time
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
+from itertools import accumulate
 from pathlib import Path
-from typing import IO, Any, Literal
+from typing import IO, Any, Literal, NamedTuple
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -59,6 +63,8 @@ from immascan_api import (
     originals,
     photo_meta,
     restore,
+    video_import,
+    video_scan,
 )
 from immascan_api.albums import Name
 from immascan_api.auth import require_session
@@ -86,12 +92,18 @@ FIRST_BATCH, MAX_BATCH = 10, 50  # files copied out and read by exiftool togethe
 BATCH_BYTES = 256 << 20
 WAIT_SECONDS = 2.0  # before it looks again whether the disc is indexed and checked
 TRIES = 20  # photos of one name and size that a file is compared with
+VIDEO_TRIES = 3  # earlier copies of a video, which are read whole
 JPEG_SEGMENTS = 1000  # in the header of a file that is no trick
 ROOM = 1.3  # originals plus previews, as a share of the originals
 CHECKS = {"disc_index", "disc_hash"}  # jobs that say which photos there are
 # an `import_error` that is none: the file is a damaged copy of a photo that is here
 COPY = "copy"
 DONE = ("added", "copies", "completed", "failed")  # what the import counts files as
+# `import_state` for the videos, also of an import that v1.30.0 began: it takes none
+VIDEO_STATE: dict[str, Any] = {
+    "videos": False, "videos_total": 0, "after_video": "", "part": None,
+    **{f"videos_{k}": 0 for k in DONE},
+}  # fmt: skip
 # its bytes may still change: it never went anywhere, and no export is open or can be retried
 REPLACEABLE = and_(
     Photo.status != "exported",
@@ -104,7 +116,8 @@ REPLACEABLE = and_(
 
 
 def retried() -> tuple[str, ...]:
-    """The `import_error`s that the next import clears."""
+    """The `import_error`s of photos that the next import clears. A `crashed` video waits until the
+    user asks for it, or another read brings other bytes."""
     return ("trying", "crashed", *(() if lowmem.active() else (TOO_LARGE_LOWMEM,)))
 
 
@@ -113,6 +126,15 @@ def standing(sha256: Any) -> ColumnElement[str]:
     why = select(KnownFile.why).where(KnownFile.sha256 == sha256).scalar_subquery()
     here = exists().where(PhotoOriginal.sha256 == sha256)
     return case((here | (why == "exported"), "known"), (why == "deleted", "deleted"), else_="new")
+
+
+def photo_jobs(db: Session, disc_id: str) -> set[str]:
+    """`open_jobs`, but a check that has only videos left is none for the photos."""
+    kinds = open_jobs(db, disc_id)
+    unhashed = select(DiscFile.id).where(DiscFile.disc_id == disc_id, *HASHABLE, *UNHASHED)
+    if "disc_hash" in kinds and db.scalar(unhashed.limit(1)) is None:
+        kinds.remove("disc_hash")
+    return kinds
 
 
 def hashes(*where: ColumnElement[bool]) -> Select[Any]:
@@ -136,6 +158,63 @@ def hashes(*where: ColumnElement[bool]) -> Select[Any]:
     state = case((h.c.error.is_(None), stands), (known, "known"), else_="failed")
     delivered = exists().where(KnownFile.sha256 == h.c.sha256)
     return select(h, state.label("state"), delivered.label("delivered"))
+
+
+class DiscVideo(NamedTuple):
+    """A video of a disc, each content once. `state`: `new`, `known`, `deleted` or `failed` as for
+    a photo, or `lost`, `unchecked` (it has no hash yet), `not_video` or `unknown` (data that may
+    be one, for all we know)."""
+
+    state: str
+    sha256: str | None
+    path: str
+    size: int
+    damaged: int
+    error: str | None
+    delivered: bool
+    parts: list[str]  # the ids of its rows
+
+    @property
+    def again(self) -> bool:
+        """It timed out or crashed, and is tried again when the user says so."""
+        return self.state == "failed" and self.error == "crashed"
+
+
+def videos(db: Session, disc_id: str) -> list[DiscVideo]:
+    """Of at most `disc_files.MAX_VIDEOS` rows. Not under the write lock."""
+    # shortcut: read anew at each look at the disc; aggregate in SQL to raise that limit
+    stmt = select(
+        DiscFile.id, DiscFile.path, DiscFile.item, DiscFile.size, DiscFile.damaged_bytes,
+        DiscFile.sha256, DiscFile.import_error,
+    ).where(DiscFile.disc_id == disc_id, DiscFile.item.is_not(None))  # fmt: skip
+    items = disc_files.item_rows(db.execute(stmt.order_by(DiscFile.id)).all())
+    hashed = select(DiscFile.sha256).where(
+        DiscFile.disc_id == disc_id, DiscFile.kind == "video", DiscFile.sha256.is_not(None)
+    )
+    h = hashed.distinct().subquery()
+    delivered = exists().where(KnownFile.sha256 == h.c.sha256)
+    stands = {r[0]: r[1:] for r in db.execute(select(h.c.sha256, standing(h.c.sha256), delivered))}
+    found: dict[str, DiscVideo] = {}
+    for rows in items:
+        first, size = rows[0], sum(r.size for r in rows)
+        if not size:
+            continue
+        error = None if first.import_error == "trying" else first.import_error
+        state, out = stands.get(first.sha256, ("unchecked", False))
+        if disc_files.item_lost(rows):
+            state = "lost"
+        elif error == COPY:
+            state = "known"
+        elif error and state != "known":
+            state = {"not_video": error, "unknown_data": "unknown"}.get(error, "failed")
+        damaged = disc_files.item_damaged(rows)
+        key = first.sha256 or first.id
+        if key not in found or damaged < found[key].damaged:
+            found[key] = DiscVideo(
+                state, first.sha256, first.path, size, damaged, first.import_error, out,
+                [r.id for r in rows],
+            )  # fmt: skip
+    return list(found.values())
 
 
 def wanted(with_deleted: bool) -> tuple[str, ...]:
@@ -196,12 +275,12 @@ def _laid_out(db: Session, photo: Photo) -> bool:
     return bool(photo.rotation or marked or _automatic(db, photo.id)[1])
 
 
-def completable(disc_id: str) -> tuple[ColumnElement[bool], ...]:
-    """New files of the disc under the path of a partly recovered photo from it."""
+def completable(disc_id: str, kind: str = "photo") -> tuple[ColumnElement[bool], ...]:
+    """New files of the disc under the path of a partly recovered photo (or video) from it."""
     partly = select(PhotoOriginal.path).join(Photo, Photo.id == PhotoOriginal.photo_id)
     return (
         DiscFile.disc_id == disc_id,
-        *HASHABLE,
+        DiscFile.kind == kind,  # what has a hash was recovered, a part of it at least
         DiscFile.sha256.is_not(None),
         DiscFile.import_error.is_(None),
         DiscFile.path.in_(
@@ -227,7 +306,7 @@ class _Later(Exception):
 
 @dataclass
 class _File:
-    """A photo file to import. A copy of its row, which an index may replace at any time."""
+    """A photo or video to import. A copy of its rows, which an index may replace at any time."""
 
     sha256: str
     path: str
@@ -244,6 +323,16 @@ class _File:
     old_sha256: str = ""
     crops: list[str] = field(default_factory=list)  # files to delete once the exchange is in
     swaps: bool = False  # `old` gets this file's bytes; else the new photo takes over its data
+    parts: Sequence[Any] = ()  # of a video: the rows of its files (extents, bad, size)
+
+    @property
+    def rows(self) -> tuple[ColumnElement[bool], ...]:
+        """Where its hash is."""
+        kind = "video" if self.parts else "photo"
+        return DiscFile.kind == kind, DiscFile.sha256 == self.sha256
+
+    def count(self, state: dict[str, Any], what: str) -> None:
+        state[f"videos_{what}" if self.parts else what] += 1
 
 
 def _is_full(e: BaseException) -> bool:
@@ -262,7 +351,8 @@ def _sync(path: Path) -> None:
 
 
 def _set_error(db: Session, disc_id: str, error: str | None, *where: ColumnElement[bool]) -> None:
-    """By hash, not by row: an index replaces the rows, and a photo can be listed twice."""
+    """By hash (`_File.rows`), not by row: an index replaces the rows, and a photo can be listed
+    twice."""
     db.execute(
         update(DiscFile).where(DiscFile.disc_id == disc_id, *where).values(import_error=error)
     )
@@ -273,13 +363,23 @@ def _settle(db: Session, disc_id: str, state: dict[str, Any]) -> bool:
     that it died while preparing them, and any may be the cause: the next slice takes them one by
     one (`careful`). False when there was no mark. Changes `state`; the caller saves it."""
     trying = DiscFile.import_error == "trying"
-    marked = select(func.count(DiscFile.sha256.distinct()))
-    n = db.scalar(marked.where(DiscFile.disc_id == disc_id, trying)) or 0
+    marked = select(DiscFile.kind, DiscFile.sha256).distinct()
+    kinds = [kind for kind, _ in db.execute(marked.where(DiscFile.disc_id == disc_id, trying))]
+    n = len(kinds)
     if n:
         _set_error(db, disc_id, "crashed" if n == 1 else None, trying)
-        state["failed"] += n == 1
+        if n == 1:
+            state["videos_failed" if kinds == ["video"] else "failed"] += 1
         state["careful"] = n > 1
     return n > 0
+
+
+def _follow_up(db: Session, state: dict[str, Any]) -> None:
+    """The jobs that look at what the import brought."""
+    if state["added"] or state["completed"]:
+        analyse.enqueue(db)
+    if state["videos_added"] or state["videos_completed"]:
+        video_scan.enqueue(db)
 
 
 def _tidy(db: Session, data: Path, photo_id: str) -> None:
@@ -294,23 +394,39 @@ def _tidy(db: Session, data: Path, photo_id: str) -> None:
 
 
 def _tidy_folder(photo: Photo, data: Path) -> None:
-    if photo.original is None or not (data / photo.master_path).is_file():
+    if photo.original is None:
+        return
+    named = [p for p in (photo.master_path, photo.original.source_path) if p]
+    if not all((data / p).is_file() for p in named):
         return  # never take away what may be the last copy
     folder = data / "photos" / photo.id
     before = folder / f"preview-{photo.original.sha256[:12]}.jpg"
     if before.is_file():  # the exchange did not happen
         before.replace(folder / "preview.jpg")
-    keep = {Path(p).name for p in (photo.master_path, photo.original.source_path) if p}
-    for pattern in ("original-*", "source*", "preview-*"):
+    keep = {Path(p).name for p in named}
+    for pattern in ("original-*", "source*", "video-*", "preview-*"):
         for f in folder.glob(pattern):
             if f.name not in keep:
                 f.unlink(missing_ok=True)
 
 
-def _sweep(db: Session, data: Path, disc_id: str) -> None:
+def _part(data: Path, disc_id: str, sha256: str) -> Path:
+    """The copy of the video in hand, which can take many slices: under its hash, so that no other
+    video goes on in it."""
+    return disc_store.folder(data, disc_id) / f"video-{sha256}.part"
+
+
+def _drop_parts(data: Path, disc_id: str) -> None:
+    for part in disc_store.folder(data, disc_id).glob("video-*.part"):
+        part.unlink(missing_ok=True)
+
+
+def _sweep(db: Session, data: Path, disc_id: str, over: bool = True) -> None:
     """Empties the work folder of the disc's import, and clears up behind a run that died: a
     photo folder that was moved out of it and has no row, a half exchanged file."""
     work = disc_store.folder(data, disc_id) / "import"
+    if over:
+        _drop_parts(data, disc_id)
     for moved in work.glob("*.moved"):
         if db.get(Photo, moved.stem) is None:
             shutil.rmtree(data / "photos" / moved.stem, ignore_errors=True)
@@ -351,41 +467,71 @@ class _Import:
         job = self.payload.get("_job")
         if row is None or row[0] is None or (job and row[0]["job_id"] != job[0]):
             raise _Over
-        return dict(row[0])
+        state: dict[str, Any] = VIDEO_STATE | row[0]
+        return state
 
     def save(self, db: Session, state: dict[str, Any]) -> None:
         db.execute(update(Disc).where(Disc.id == self.disc_id).values(import_state=state))
 
     def finish(self, db: Session, state: dict[str, Any]) -> None:
         """The job is done in the commit that says so: a new import can start at once."""
-        if state["added"] or state["completed"]:
-            analyse.enqueue(db)
+        _follow_up(db, state)
         jobs.complete(db, self.payload)
+        if (was := state.pop("was", None)) and state["status"] == "done":
+            state |= was
+        self.save(db, state)
+        _drop_parts(self.data, self.disc_id)
+        if state["status"] == "done" and not state["complete"]:
+            _queue_better(db, self.disc_id)  # a check that ended meanwhile left it to this one
 
     def run(self) -> None:
-        self.limit = time.monotonic() + jobs.SLICE_SECONDS
         self.handled, self.looked = 0, 0.0
         self.sweep()
         if (files := self.start()) is None:
             return
         pause = False
-        self.decoder = originals.Decoder(self.work)
+        self.limit = time.monotonic() + jobs.SLICE_SECONDS
         try:
-            self.take(files)
+            if files[0].parts:
+                self.take_videos(files)
+            else:
+                self.take_photos(files)
         except _Later as e:
             pause = bool(e.args)
-        finally:
-            self.decoder.stop()
         self.sweep()
         if self.end(self.handled if self.handled < len(files) else 2 * self.handled):
             if pause:
                 time.sleep(WAIT_SECONDS)
             raise jobs.Again
 
+    def take_photos(self, files: list[_File]) -> None:
+        self.decoder = originals.Decoder(self.work)
+        with lowmem.turn():
+            self.limit = time.monotonic() + jobs.SLICE_SECONDS
+            try:
+                self.take(files)
+            finally:
+                self.decoder.stop()
+
+    def take_videos(self, files: list[_File]) -> None:
+        """One by one. `build_video` marks each when it has its turn: a restart while it is copied,
+        or while it waits, is not its fault."""
+        for f in files:
+            if self.handled and time.monotonic() >= self.limit:
+                return
+            self.prepare([f])
+            photo = self.make(f) if f.error is None else None
+            going = jobs._retry(self.commit, f, photo, None)
+            self.handled += 1
+            if f.swaps and f.old:
+                with Session(self.engine) as db, db.begin():
+                    _tidy(db, self.data, f.old)
+            if not going:
+                return
+
     def take(self, files: list[_File]) -> None:
         # `careful`: each file is marked before anything reads it
-        groups = [[f] for f in files] if self.careful else [files]
-        for group in groups:
+        for group in [[f] for f in files] if self.careful else [files]:
             if self.handled and time.monotonic() >= self.limit:
                 return
             if not self.mark(group):
@@ -409,17 +555,18 @@ class _Import:
     def sweep(self) -> None:
         with Session(self.engine) as db, db.begin():
             self.state(db)  # an old job of the disc must not take the files of the new one
-            _sweep(db, self.data, self.disc_id)
+            _sweep(db, self.data, self.disc_id, over=False)
 
     def start(self) -> list[_File] | None:
         """The files of this slice in the order of their paths; None when the import is over."""
         files: list[_File] = []
+        photos_in = False
         with Session(self.engine) as db, db.begin():
             state = self.state(db)
             _settle(db, self.disc_id, state)
             if state["status"] == "failed":  # the user retried the job
                 state |= {"status": "running", "error": None}
-            waits = pause = bool(open_jobs(db, self.disc_id) & CHECKS)
+            waits = pause = bool(photo_jobs(db, self.disc_id) & CHECKS)
             if state["status"] == "running" and not waits:
                 # better bytes for a photo that is here: its album stands
                 first = {} if state["complete"] else self.first(db)
@@ -427,23 +574,61 @@ class _Import:
                 if left and not files:
                     waits = True
                     pause = JobStatus.QUEUED not in first.values()  # else that one runs now
+                    for disc_id in first:
+                        disc_files.renew(db, "disc_import", disc_id)
+                elif not files and state["videos"]:
+                    photos_in = True
                 elif not files:
                     state["status"] = "done"
             over = state["status"] != "running"
             if over:
                 self.finish(db, state)
-            self.save(db, state)
+            else:
+                self.save(db, state)
         if over:
             return None
         if waits:
             if pause:
                 time.sleep(WAIT_SECONDS)
             raise jobs.Again
+        if photos_in:
+            return self.start_videos()
+        return self.begin(state, files)
+
+    def start_videos(self) -> list[_File] | None:
+        """The videos of this slice, after all photos. From the first one on the job lets all others
+        go first: the photos have their faces, colours and turn before it goes on."""
+        with Session(self.engine) as db:  # reading them all takes a while: before the write lock
+            checking = "disc_hash" in open_jobs(db, self.disc_id)
+            found = videos(db, self.disc_id)
+        with Session(self.engine) as db, db.begin():
+            state = self.state(db)
+            files, waits = self.pick_videos(db, state, found, checking)
+            if not (files or waits) and state["status"] == "running":
+                state["status"] = "done"
+            if over := state["status"] != "running":
+                self.finish(db, state)
+            else:
+                if first := not self.payload.get("last"):
+                    _follow_up(db, state)
+                    jobs.remember(db, self.payload, last=True)
+                self.save(db, state)
+        if over:
+            return None
+        if first and "_job" in self.payload:
+            raise jobs.Again
+        if not files:
+            time.sleep(WAIT_SECONDS)
+            raise jobs.Again
+        return self.begin(state, files)
+
+    def begin(self, state: dict[str, Any], files: list[_File]) -> list[_File]:
         self.careful: bool = state["careful"]
-        self.done = sum(state[k] for k in DONE)
-        self.total: int = state["total"]
+        self.done = sum(state[k] + state[f"videos_{k}"] for k in DONE)
+        self.total: int = state["total"] + state["videos_total"]
         self.accept: bool = state["accept"]
         self.complete: bool = state["complete"]
+        self.part: dict[str, Any] = state["part"] or {}
         return files
 
     def first(self, db: Session) -> dict[str, str]:
@@ -519,14 +704,57 @@ class _Import:
         )
         return files, len(left)
 
+    def pick_videos(
+        self, db: Session, state: dict[str, Any], found: list[DiscVideo], checking: bool
+    ) -> tuple[list[_File], bool]:
+        """The next ones of these videos, and whether to wait: none is ready, but the check of
+        some goes on.
+        shortcut: one that two discs bring at the same time may be copied twice, and goes to the
+        first that has it; `pick` shares out photos when that takes too long."""
+        waits = sum(v.state == "unchecked" for v in found) if checking else 0
+        if state["complete"]:
+            if waits:  # the end of that check brings another import: nobody waits for this one
+                return [], False
+            better = select(DiscFile.sha256).where(*completable(self.disc_id, "video"))
+            these = set(db.scalars(better.where(DiscFile.sha256 > state["after_video"])))
+            todo = sorted((v for v in found if v.sha256 in these), key=lambda v: v.sha256 or "")
+        else:
+            states = wanted(state["with_deleted"])
+            todo = [v for v in found if v.state in states]
+            todo.sort(key=lambda v: v.path)
+        state["videos_total"] = sum(state[f"videos_{k}"] for k in DONE) + len(todo) + waits
+        files = []
+        for v in todo[: state["batch"]]:
+            stmt = select(
+                DiscFile.id, DiscFile.path, DiscFile.size, DiscFile.mtime, DiscFile.extents,
+                DiscFile.bad, DiscFile.carved,
+            ).where(DiscFile.id.in_(v.parts))  # fmt: skip
+            by_id = {r.id: r for r in db.execute(stmt)}
+            if len(by_id) < len(v.parts):  # an index has replaced them since: `CHECKS` waits for it
+                return [], True
+            parts = [by_id[i] for i in v.parts]
+            files.append(
+                _File(
+                    v.sha256 or "",
+                    v.path,
+                    v.size,
+                    parts[0].mtime,
+                    parts[0].extents,
+                    disc_files.item_bad(parts),
+                    v.damaged,
+                    any(p.carved for p in parts),
+                    parts=parts,
+                )
+            )
+        return files, bool(waits and not files)
+
     def mark(self, files: list[_File]) -> bool:
         """`trying` for these files and no other; False when the user stopped the import."""
         with Session(self.engine) as db, db.begin():
             going = bool(self.state(db)["status"] == "running")
             _set_error(db, self.disc_id, None, DiscFile.import_error == "trying")
-            if going:
-                these = DiscFile.sha256.in_([f.sha256 for f in files])
-                _set_error(db, self.disc_id, "trying", these)
+            for f in files if going else ():
+                _set_error(db, self.disc_id, "trying", *f.rows)
         return going
 
     def room(self, size: int) -> None:
@@ -538,23 +766,92 @@ class _Import:
         self.work.mkdir(exist_ok=True)  # no parents: it does not bring a deleted disc back
         with disc_store.image(self.data, self.disc_id).open("rb") as image:
             for f in files:
-                self.room(f.size)
+                self.room(f.size - self.copied(f))
                 try:
                     f.error = self.copy(image, f)
                 except OSError as e:
                     if _is_full(e):
                         raise
                     f.error = self.failed(e)
-        raw = {f.id: self.work / f"{f.id}.raw" for f in files if f.error is None}
+        raw = {f.id: self.work / f"{f.id}.raw" for f in files if not (f.error or f.parts)}
         tags = originals.read_tags(list(raw.values()), self.between)
         for f in files:
             if f.id in raw:
                 f.tags = tags[raw[f.id]]
 
+    def raw(self, f: _File) -> Path:
+        """Where its copy is."""
+        if f.parts:
+            return _part(self.data, self.disc_id, f.sha256)
+        return self.work / f"{f.id}.raw"
+
+    def copied(self, f: _File) -> int:
+        """The bytes of this video that earlier slices copied; 0 unless the file is as they left it:
+        a run that died has written more, or less, than it noted."""
+        path = self.raw(f)
+        if self.part.get("sha256") != f.sha256 or not path.is_file():
+            return 0
+        size = path.stat().st_size
+        return size if size == (f.size if self.part["whole"] else self.part["mark"][0]) else 0
+
+    def keep(self, f: _File, whole: bool, mark: tuple[int, str]) -> None:
+        """Where the next slice goes on: with the copy, or once that is whole with its proof."""
+        with Session(self.engine) as db, db.begin():
+            state = self.state(db)
+            state["part"] = self.part = {"sha256": f.sha256, "whole": whole, "mark": mark}
+            self.save(db, state)
+
+    def copy_video(self, image: IO[bytes], f: _File) -> str | None:
+        """Copies it and reads the copy once: the disc is offered for deletion when it is in. Ends
+        the slice when its time is over, and goes on there in the next one."""
+        path, size, begun = self.raw(f), f.size, self.copied(f)
+        if not begun:
+            _drop_parts(self.data, self.disc_id)
+        if begun < size:
+            chain = disc_files.Chain(*self.part["mark"]) if begun else disc_files.Chain()
+            with path.open("r+b" if begun else "wb") as out:
+                out.seek(begun)
+                for block in disc_files.item_content(image, f.parts, begun):
+                    self.watch()
+                    chain.add(block)
+                    out.write(block)
+                    if self.ends(begun, chain, size):
+                        break
+                whole = chain.at == size
+                out.truncate(size if whole else chain.mark[0])
+                os.fsync(out.fileno())
+                # the proof reads the disk, not what is still in memory
+                os.posix_fadvise(out.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+            if whole and chain.hexdigest() != f.sha256:
+                return "unreadable"  # as in `copy`
+            self.keep(f, whole, (0, "") if whole else chain.mark)
+            if not whole:
+                raise _Later
+        chain = disc_files.Chain(*self.part["mark"])
+        begun = chain.at
+        with path.open("rb") as copy:
+            copy.seek(begun)
+            while block := copy.read(disc_files.BLOCK):
+                self.watch()
+                chain.add(block)
+                if self.ends(begun, chain, size):
+                    self.keep(f, True, chain.mark)
+                    raise _Later
+        if chain.hexdigest() == f.sha256:
+            return None
+        path.unlink()
+        return self.failed(ValueError("the copy is not what was written"))
+
+    def ends(self, begun: int, chain: disc_files.Chain, size: int) -> bool:
+        """The slice's time is over, and it did a step that the next one need not do again."""
+        return begun < chain.mark[0] < size and time.monotonic() >= self.limit
+
     def copy(self, image: IO[bytes], f: _File) -> str | None:
+        if f.parts:
+            return self.copy_video(image, f)
         digest = hashlib.sha256()
-        with (self.work / f"{f.id}.raw").open("xb") as out:
-            for block in disc_files.content(image, f.extents, f.bad, f.size):
+        with self.raw(f).open("xb") as out:
+            for block in disc_files.item_content(image, [f]):
                 self.pulse()
                 digest.update(block)
                 out.write(block)
@@ -565,7 +862,7 @@ class _Import:
 
     def failed(self, e: Exception) -> str:
         """Not the file's fault for sure: the next import tries it again."""
-        log.warning("disc %s: a photo failed: %s", self.disc_id, type(e).__name__)
+        log.warning("disc %s: a file failed: %s", self.disc_id, type(e).__name__)
         return "crashed"
 
     def report(self) -> None:
@@ -582,10 +879,13 @@ class _Import:
     def pulse(self) -> None:
         """Between the blocks of a long file: ends the slice when the user stopped the import, or
         when its time is over and it did something already."""
+        if self.handled and time.monotonic() >= self.limit:
+            raise _Later
+        self.watch()
+
+    def watch(self) -> None:
         self.report()
         clock = time.monotonic()
-        if self.handled and clock >= self.limit:
-            raise _Later
         if clock - self.looked >= 1:
             self.looked = clock
             with Session(self.engine) as db:
@@ -660,16 +960,53 @@ class _Import:
                 f.old, f.old_sha256, f.swaps = p.photo_id, p.sha256, p.free
                 return
 
+    def match_video(self, f: _File) -> None:
+        """Is it a better copy of a video that is here? Another read of its disc brings those."""
+        o = PhotoOriginal
+        found = (
+            select(o.photo_id, o.sha256, o.size, o.bad, o.source_path, REPLACEABLE.label("free"))
+            .join(Photo, Photo.id == o.photo_id)
+            .where(
+                Photo.media == "video",
+                o.disc_id == self.disc_id, o.path == f.path, o.offset == _begins(f.extents),
+                o.damaged_bytes > f.damaged_bytes,
+            )
+            .order_by(REPLACEABLE.desc(), o.photo_id)
+            .limit(VIDEO_TRIES)
+        )  # fmt: skip
+        with Session(self.engine) as db:
+            here = db.execute(found).all()
+        starts = [0, *accumulate(p.size for p in f.parts)]
+        for p in here:
+            if not (self.data / p.source_path).is_file():
+                continue
+            with (self.data / p.source_path).open("rb") as theirs:
+
+                def same(i: int, at: int, theirs: IO[bytes] = theirs, bad: Any = p.bad) -> bool:
+                    blocks = self.piece(self.raw(f), starts[i], f.parts[i].size)
+                    return originals.agrees(blocks, theirs, bad, at)
+
+                if video_import.places([r.size for r in f.parts], p.size, same) is not None:
+                    f.old, f.old_sha256, f.swaps = p.photo_id, p.sha256, p.free
+                    return
+
+    def piece(self, path: Path, start: int, size: int) -> Iterator[bytes]:
+        with path.open("rb") as f:
+            f.seek(start)
+            for at in range(0, size, disc_files.BLOCK):
+                self.pulse()
+                yield f.read(min(disc_files.BLOCK, size - at))
+
     def make(self, f: _File) -> Photo | None:
         """The photo's folder at its final place and its row, not added yet. None when there is
         nothing to add; `f.error` says why, when it is the file."""
         self.report()
         self.room(0)
         try:
-            self.match(f)
+            self.match_video(f) if f.parts else self.match(f)
             if f.error or (self.complete and not f.swaps):
                 return None
-            photo = self.build(f)
+            photo = self.build_video(f) if f.parts else self.build(f)
             return photo if f.swaps or not self.complete else None  # `_sweep` takes the folder
         except _Later, JobError:
             raise
@@ -711,16 +1048,44 @@ class _Import:
         photo.master_path, original.format = f"{home}/{master.name}", fmt
         if source:
             original.source_path = f"{home}/{source.name}"
+        self.move_in(f, folder)
+        return photo
+
+    def build_video(self, f: _File) -> Photo:
+        folder = self.work / f.id
+        folder.mkdir()
+        with lowmem.turn():
+            if not self.mark([f]):
+                raise _Later
+            made = video_import.make(self.raw(f), folder, f.path, f.sha256, not f.damaged_bytes)
+        self.mark([])  # a restart from here on is not its fault either
+        _sync(folder / "preview.jpg")
+        _sync(folder)
+        f.tags = made.tags
+        photo, original = self.photo(f, originals.Picture("jpeg", *made.shown, 1))
+        photo.media, photo.video, photo.colour = "video", made.row, {"enabled": False}
+        with Session(self.engine) as db:
+            made.row.scan_faces = video_scan.wanted(db)
+        original.format = made.file.suffix[1:]
+        original.width, original.height = made.row.width, made.row.height
+        original.analysed = analyse.DONE  # `video_scan` looks at it instead
+        home = f"photos/{f.old if f.swaps else f.id}"
+        photo.master_path = f"{home}/preview.jpg"
+        original.source_path = f"{home}/{made.file.name}"
+        self.move_in(f, folder)
+        return photo
+
+    def move_in(self, f: _File, folder: Path) -> None:
+        """The finished folder becomes the photo's, or its files go next to those of `f.old`."""
         if f.swaps:
-            self.lay_beside(f, folder, self.data / home)
-            return photo
+            self.lay_beside(f, folder, self.data / "photos" / str(f.old))
+            return
         (self.work / f"{f.id}.moved").touch()  # see `_sweep`
         _sync(self.work)
         photos = self.data / "photos"
         photos.mkdir(exist_ok=True)
         folder.rename(photos / f.id)
         _sync(photos)
-        return photo
 
     def lay_beside(self, f: _File, folder: Path, home: Path) -> None:
         """Before an exchange: the new files next to the old ones, which stay as they are, and the
@@ -776,7 +1141,15 @@ class _Import:
                 setattr(o, name, getattr(n, name))
             o.hint_open = True  # its tags were in a hole: offered now, not applied
         # faces too, but a search would double a box that the user moved
-        o.analysed = analyse.WAITING | (analyse.SEARCHED if touched else 0)
+        if photo.video and new.video:
+            for name in ("container", "video_codec", "audio_codecs", "width", "height",
+                         "interlaced", "export_as", "subtitles"):  # fmt: skip
+                setattr(photo.video, name, getattr(new.video, name))
+            # not `video_scan.look`: it lets a search in the old file go on
+            photo.video.scan, photo.video.scan_error = "waiting", None
+            photo.video.duration_ms, photo.video.position_ms, photo.video.tries = None, 0, 0
+        else:
+            o.analysed = analyse.WAITING | (analyse.SEARCHED if touched else 0)
         photo.master_path, photo.rect = new.master_path, new.rect
         # as for a new photo: not `deleted` any more, or it would count as done with
         db.execute(delete(KnownFile).where(KnownFile.sha256 == f.sha256))
@@ -849,16 +1222,18 @@ class _Import:
         with Session(self.engine) as db, db.begin():
             state = self.state(db)
             if f.error == COPY:
-                state["copies"] += 1
+                f.count(state, "copies")
+            elif f.error in ("not_video", "unknown_data"):
+                pass  # nothing is missing, and `pick_videos` counts it no more
             elif f.error:
-                state["failed"] += 1
+                f.count(state, "failed")
             elif photo is None:
                 pass  # `complete`: another file under that path
             elif db.scalar(select(standing(f.sha256))) not in wanted(state["with_deleted"]):
-                state["copies"] += 1  # another disc brought it meanwhile; `_sweep` clears up
+                f.count(state, "copies")  # another disc brought it meanwhile; `_sweep` clears up
             elif f.swaps:
                 self.swap(db, f, photo)
-                state["completed"] += 1
+                f.count(state, "completed")
             else:
                 photo.album_id = state["album_id"]
                 if old := db.get(Photo, f.old) if f.old else None:
@@ -871,16 +1246,17 @@ class _Import:
                     photo.colour = {"enabled": False}
                 photo.index = state["seq"]
                 state["seq"] += 1
-                state["added"] += 1
+                f.count(state, "added")
                 state["held"] += self.accept and photo.status == "review"
                 db.add(photo)
                 # deleted once and wanted again: from now on its export says when it is done with
                 db.execute(delete(KnownFile).where(KnownFile.sha256 == f.sha256))
-            _set_error(db, self.disc_id, f.error, DiscFile.sha256 == f.sha256)
+            _set_error(db, self.disc_id, f.error, *f.rows)
             going = bool(state["status"] == "running")
             if going and next_:
-                _set_error(db, self.disc_id, "trying", DiscFile.sha256 == next_.sha256)
-            state["after"] = f.sha256
+                _set_error(db, self.disc_id, "trying", *next_.rows)
+            state["after_video" if f.parts else "after"] = f.sha256
+            state["part"] = None
             self.save(db, state)
         faces.unlink_crops(self.data, f.crops)
         self.done += 1
@@ -893,9 +1269,10 @@ class _Import:
             state = self.state(db)
             state |= {"careful": False, "batch": min(max(batch, 1), MAX_BATCH)}
             _set_error(db, self.disc_id, None, DiscFile.import_error == "trying")
-            if not (going := bool(state["status"] == "running")):
+            if going := bool(state["status"] == "running"):
+                self.save(db, state)
+            else:
                 self.finish(db, state)
-            self.save(db, state)
         return going
 
     def give_up(self) -> None:
@@ -907,7 +1284,7 @@ class _Import:
 
 
 def import_job(payload: dict[str, Any]) -> None:
-    """Job handler: the new photos of the disc, a slice at a time."""
+    """Job handler: the new photos of the disc, then its new videos, a slice at a time."""
     work = _Import(payload)
     try:
         try:
@@ -934,7 +1311,7 @@ def import_failed(db: Session, payload: dict[str, Any]) -> None:
     disc = db.get(Disc, payload["disc_id"])
     if disc is None or disc.import_state is None:
         return
-    state = dict(disc.import_state)
+    state = VIDEO_STATE | disc.import_state
     job = db.get(Job, state["job_id"])
     if job is None or job.status != JobStatus.FAILED:  # an older job of the disc
         return
@@ -950,39 +1327,53 @@ def import_failed(db: Session, payload: dict[str, Any]) -> None:
         if state["status"] == "running":
             code = job.error or ""
             state |= {"status": "failed", "error": code if code.isidentifier() else "import_failed"}
-        if state["added"] or state["completed"]:
-            analyse.enqueue(db)
+        _follow_up(db, state)
     disc.import_state = state
 
 
 def hash_job(payload: dict[str, Any]) -> None:
-    """Job handler: `disc_files.hash_job`, and then an import of only the better copies of photos
-    that are here: nobody has to ask for those."""
-    disc_files.hash_job(payload)
+    """Job handler: `disc_files.hash_job`, and as soon as the photos have their hashes an import of
+    only the better copies of what is here: nobody has to ask for those. The same when the videos
+    have theirs."""
+    disc_files.hash_job(payload, lambda: _import_better(payload))
+    _import_better(payload)
+
+
+def _import_better(payload: dict[str, Any]) -> None:
     disc_id = payload["disc_id"]
     engine = make_engine(Settings.from_env().data / "immascan.db")
     try:
         with Session(engine) as db, db.begin():
-            if not jobs.complete(db, payload):  # first: it takes the write lock
+            # first: it takes the write lock
+            db.execute(update(Disc).where(Disc.id == disc_id).values(label=Disc.label))
+            if not jobs.owns(db, payload):
                 raise JobLost("job_lost")
-            disc = db.get(Disc, disc_id)
-            if disc is None or disc.import_state is None:
-                return
-            if disc.want or open_jobs(db, disc_id):  # they bring another hash job, or do it
-                return
-            better = select(DiscFile.id).where(*completable(disc_id)).limit(1)
-            if db.scalar(better) is not None:
-                keep = {k: disc.import_state[k] for k in ("accept", "album_id")}
-                _queue(db, disc, **keep, complete=True)
+            _queue_better(db, disc_id)
     finally:
         engine.dispose()
+
+
+def _queue_better(db: Session, disc_id: str) -> None:
+    disc = db.get(Disc, disc_id)
+    if disc is None or disc.import_state is None:
+        return
+    if disc.want or photo_jobs(db, disc_id):  # they bring another hash job, or look at their end
+        return
+    better = (select(DiscFile.id).where(*completable(disc_id, k)) for k in ("photo", "video"))
+    if any(db.scalar(b.limit(1)) is not None for b in better):
+        # what the page says of the user's own import stays, and this one counts on
+        old = VIDEO_STATE | disc.import_state
+        told = {k: old[k] for k in ("accept", "album_id", "total", "held", "videos_total")}
+        told |= {k: old[k] for k in (*DONE, *(f"videos_{k}" for k in DONE))}
+        was = {k: old[k] for k in ("status", "error")}
+        _queue(db, disc, **told, was=was, complete=True, videos=True)
 
 
 def _queue(db: Session, disc: Disc, **options: Any) -> None:
     job = Job(kind="disc_import", payload={"disc_id": disc.id})
     db.add(job)
     db.flush()
-    disc.import_state = {
+    disc.import_state = VIDEO_STATE | {
         "job_id": job.id, "status": "running", "album_id": None, "total": 0, "added": 0,
         "copies": 0, "completed": 0, "held": 0, "failed": 0, "error": None,
         # the job's own: `seq` numbers the photos of a disc over all its imports
@@ -997,6 +1388,13 @@ jobs.ON_FAIL["disc_import"] = import_failed
 
 
 # --- routes ---
+
+# a file that nobody would miss: parts of a DVD's menu, and what computers leave on every disc
+NOISE = ("%.ifo", "%.bup", "%thumbs.db", "%desktop.ini", "%.ds!_store", ".!_%", "%/.!_%")
+OTHERS = or_(
+    and_(DiscFile.kind == "other", *(DiscFile.path.not_ilike(n, escape="!") for n in NOISE)),
+    func.coalesce(DiscFile.import_error, "") == "not_video",
+)
 
 # included before discs.router: /discs/photos is no disc id
 router = APIRouter(prefix="/api/discs", tags=["discs"], dependencies=[Depends(require_session)])
@@ -1014,7 +1412,30 @@ class ImportOut(BaseModel):
     held: int  # accepted, but in Review: the camera's date looks wrong
     sideways: int
     failed: int
+    # the same for videos; `held` counts both. An import that v1.30.0 began has none
+    videos_total: int = 0
+    videos_added: int = 0
+    videos_copies: int = 0
+    videos_completed: int = 0
+    videos_failed: int = 0
     error: str | None
+
+
+class VideosOut(BaseModel):
+    """The distinct videos of a disc, a DVD title is one. What cannot be a video is in none of
+    these."""
+
+    new: int
+    new_bytes: int
+    known: int
+    deleted: int
+    lost: int
+    failed: int
+    retry: int  # of the failed ones: these timed out or crashed, an import with `retry` takes them
+    partly: int  # of the new ones
+    unchecked: int  # without a hash; an import takes those too, after their check
+    unknown: int  # .dat files that may be videos, for all we know
+    skipped: int  # files after the first `disc_files.MAX_VIDEOS`: only in the disc's file list
 
 
 class DiscPhotosOut(BaseModel):
@@ -1032,11 +1453,13 @@ class DiscPhotosOut(BaseModel):
     failed: int
     new_partly: int
     new_carved: int  # whole ones only: with `new_partly` and the rest they add up to `new`
+    videos: VideosOut
     finished: bool
+    others: int  # files that are no photo or video, or none we know: gone with the disc
     import_: ImportOut | None = Field(serialization_alias="import")
 
 
-def summary(db: Session, disc: Disc) -> DiscPhotosOut:
+def summary(db: Session, disc: Disc, clips: list[DiscVideo] | None = None) -> DiscPhotosOut:
     def count(*where: ColumnElement[bool]) -> Any:
         return func.count().filter(*where)
 
@@ -1050,7 +1473,8 @@ def summary(db: Session, disc: Disc) -> DiscPhotosOut:
             ).label("failed"),
             count(photo, DiscFile.damaged_bytes > 0).label("damaged"),
             count(photo, DiscFile.size > 0, DiscFile.size <= DiscFile.damaged_bytes).label("lost"),
-            count(DiscFile.kind == "video").label("videos"),
+            count(DiscFile.kind == "video", DiscFile.import_error == "too_many").label("skipped"),
+            count(DiscFile.size > 0, OTHERS).label("others"),
         ).where(DiscFile.disc_id == disc.id)
     ).one()  # fmt: skip
     h = hashes(DiscFile.disc_id == disc.id).subquery()
@@ -1070,6 +1494,8 @@ def summary(db: Session, disc: Disc) -> DiscPhotosOut:
     n = {k: groups[k].n if k in groups else 0 for k in ("new", "known", "deleted", "failed")}
     new = groups.get("new")
     opened = [g for state, g in groups.items() if state != "failed"]
+    clips = videos(db, disc.id) if clips is None else clips
+    fresh = [v for v in clips if v.state == "new"]
     running = open_jobs(db, disc.id)
     out = None
     if state := disc.import_state:
@@ -1084,7 +1510,7 @@ def summary(db: Session, disc: Disc) -> DiscPhotosOut:
             state | {"album_id": album, "sideways": db.scalar(sideways) or 0}
         )
     return DiscPhotosOut(
-        checking=bool(running & CHECKS),
+        checking=bool(photo_jobs(db, disc.id) & CHECKS),
         checked=files.total - files.unhashed,
         total=files.total,
         new=n["new"],
@@ -1095,11 +1521,24 @@ def summary(db: Session, disc: Disc) -> DiscPhotosOut:
         failed=n["failed"] + files.failed,
         new_partly=new.partly if new else 0,
         new_carved=new.carved if new else 0,
-        # the user is told to delete the disc: not while a photo may still be on it, seen or not
-        finished=bool(opened)
+        videos=VideosOut(
+            new_bytes=sum(v.size for v in fresh),
+            partly=sum(v.damaged > 0 for v in fresh),
+            retry=sum(v.again for v in clips),
+            skipped=files.skipped,
+            **{
+                state: sum(v.state == state for v in clips)
+                for state in ("new", "known", "deleted", "lost", "failed", "unchecked", "unknown")
+            },
+        ),
+        # the user is told to delete the disc: not while a photo or video may still be on it, seen
+        # or not. A video that does not open is one: another program may play it
+        finished=bool(opened or any(v.delivered for v in clips))
         and all(g.delivered == g.n for g in opened)
-        and not (files.unhashed or files.damaged or files.videos or running)
+        and all(v.state == "not_video" or (v.delivered and not v.damaged) for v in clips)
+        and not (files.unhashed or files.damaged or files.skipped or running)
         and not (disc.want or disc.warnings),
+        others=files.others,
         import_=out,
     )
 
@@ -1115,25 +1554,35 @@ def _disc(db: Session, disc_id: str) -> Disc:
 class ListedDisc(BaseModel):
     id: str
     new: int
+    new_videos: int
     finished: bool
+    others: int
     image_bytes: int
 
 
 class DiscsPhotosOut(BaseModel):
     discs: list[ListedDisc]
     new: int  # each photo once, however many discs have it
+    new_videos: int  # the same for videos
 
 
 @router.get("/photos")
 def list_photos(db: Db) -> DiscsPhotosOut:
-    data, listed = Settings.from_env().data, []
+    data, listed, fresh = Settings.from_env().data, [], set[str | None]()
     for disc in db.scalars(select(Disc).order_by(Disc.id)).all():
-        s = summary(db, disc)
+        clips = videos(db, disc.id)
+        fresh |= {v.sha256 for v in clips if v.state == "new"}
+        s = summary(db, disc, clips)
         size = disc_store.image_bytes(data, disc.id)
-        listed.append(ListedDisc(id=disc.id, new=s.new, finished=s.finished, image_bytes=size))
+        listed.append(
+            ListedDisc(
+                id=disc.id, new=s.new, new_videos=s.videos.new, finished=s.finished,
+                others=s.others, image_bytes=size,
+            )
+        )  # fmt: skip
     h = hashes().subquery()
     new = db.scalar(select(func.count()).select_from(h).where(h.c.state == "new")) or 0
-    return DiscsPhotosOut(discs=listed, new=new)
+    return DiscsPhotosOut(discs=listed, new=new, new_videos=len(fresh))
 
 
 class ImportIn(BaseModel):
@@ -1144,6 +1593,8 @@ class ImportIn(BaseModel):
     album_id: str | None = None
     new_album: Name | None = None  # an album of that name is used if there is one
     with_deleted: bool = False
+    videos: bool = True
+    retry: bool = False  # with `videos`: also those that timed out or crashed
 
     @model_validator(mode="after")
     def _one_album(self) -> ImportIn:
@@ -1155,7 +1606,7 @@ class ImportIn(BaseModel):
 def _start(db: Session, disc_id: str, body: ImportIn) -> None:
     with disc_store.lock(disc_id):
         disc = _disc(db, disc_id)
-        running = open_jobs(db, disc_id)
+        running = photo_jobs(db, disc_id)
         if "disc_import" in running:
             raise HTTPException(409, "disc_importing")
         if disc.want or running:
@@ -1173,20 +1624,37 @@ def _start(db: Session, disc_id: str, body: ImportIn) -> None:
             row = db.execute(stmt.where(h.c.state.in_(wanted(body.with_deleted)))).one()
             return row[0], row[1]
 
+        def clips(of: str, with_deleted: bool, retry: bool = False) -> list[DiscVideo]:
+            states = (*wanted(with_deleted), "unchecked")
+            return [v for v in videos(db, of) if v.state in states or (retry and v.again)]
+
         total = new(here)[0] + unhashed
-        if not total:
+        ours = clips(disc_id, body.with_deleted, body.retry) if body.videos else []
+        if not (total or ours):
             raise HTTPException(409, "nothing_to_import")
         # what the imports that are under way still need counts too
         others = select(Job.payload["disc_id"].as_string()).where(
             Job.kind == "disc_import", Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING))
         )
         size += new(here | DiscFile.disc_id.in_(others))[1]
-        if disc_store.free(Settings.from_env().data) < ROOM * size + START_FREE:
+        busy = select(Disc.id).where(
+            Disc.id.in_(others), Disc.import_state["videos"].as_boolean(), Disc.id != disc_id
+        )
+        theirs = [v for other in db.scalars(busy).all() for v in clips(other, False)]
+        clip_bytes = [v.size for v in {v.sha256 or v.parts[0]: v for v in ours + theirs}.values()]
+        # a video is repacked when it is looked through, and once more when it is exported
+        need = ROOM * size + sum(clip_bytes) + 2 * max(clip_bytes, default=0)
+        if disc_store.free(Settings.from_env().data) < need + START_FREE:
             raise HTTPException(507, "disk_full")
         # from here on it holds the write lock: nothing slow
         # a restart in the middle of a decode looks like a crash: such a file gets another try
-        _set_error(db, disc_id, None, DiscFile.import_error.in_(retried()))
-        if unhashed:  # left by a cancelled or failed check; the import waits for the new one
+        again = DiscFile.import_error.in_(retried())
+        _set_error(db, disc_id, None, again, DiscFile.kind == "photo")
+        if body.videos and body.retry:
+            _set_error(db, disc_id, None, again, DiscFile.kind == "video")
+        # left by a cancelled or failed check; the import waits for the photos of the new one
+        unchecked = unhashed or any(v.state == "unchecked" for v in ours)
+        if unchecked and "disc_hash" not in open_jobs(db, disc_id):
             disc_files.queue_hash(db, disc_id)
         album_id = photo_meta.album_ref(db, body.album_id)
         if body.new_album is not None:
@@ -1198,7 +1666,7 @@ def _start(db: Session, disc_id: str, body: ImportIn) -> None:
             album_id = album.id
         _queue(
             db, disc, accept=body.accept, album_id=album_id, total=total,
-            with_deleted=body.with_deleted,
+            with_deleted=body.with_deleted, videos=body.videos, videos_total=len(ours),
         )  # fmt: skip
         db.commit()
 
@@ -1268,8 +1736,8 @@ def stop_import(disc_id: str, db: Db) -> DiscPhotosOut:
                 .values(status=JobStatus.DONE, finished_at=now())
                 .returning(Job.id)
             )
-            if waited and state and (state["added"] or state["completed"]):
-                analyse.enqueue(db)
+            if waited and state:
+                _follow_up(db, VIDEO_STATE | state)
             db.commit()
             if waited:
                 _sweep(db, Settings.from_env().data, disc_id)

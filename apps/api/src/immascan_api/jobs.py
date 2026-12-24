@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import ColumnElement, Engine, false, or_, select, true, update
+from sqlalchemy import ColumnElement, Engine, case, false, or_, select, true, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -36,7 +36,10 @@ API = "api"  # the API's dispatcher role; also re-queues jobs claimed before own
 PINNED = ("scan",)  # need the scanner (USB bus, drivers volume): always run in the API container
 FIRST = ("scan_crop",)  # the user waits on the Split page for it
 # run when nothing else waits, so the next page is cut first
-LOW = ("photo_ocr", "photo_analyse")
+LOW = ("photo_ocr", "photo_analyse", "video_scan")
+# after those, in turns: videos take minutes each. A job of another kind comes to that by
+# `remember(last=True)`
+LAST = or_(Job.kind == "video_scan", Job.payload["last"].as_boolean())
 HEARTBEAT = "worker.heartbeat"  # in the data dir; the worker container touches it while alive
 
 
@@ -109,6 +112,14 @@ def complete(s: Session, payload: dict[str, Any]) -> bool:
     return bool(res.rowcount == 1)  # type: ignore[attr-defined]
 
 
+def remember(s: Session, payload: dict[str, Any], **values: Any) -> None:
+    """Keep these with the payload, for the next slices of the job."""
+    payload |= values
+    if (job := payload.get("_job")) is not None:
+        kept = {k: v for k, v in payload.items() if k != "_job"}
+        s.execute(update(Job).where(Job.id == job[0], Job.owner == job[1]).values(payload=kept))
+
+
 _reported: dict[tuple[str, str], float] = {}
 
 
@@ -161,7 +172,7 @@ def _claim(
     engine: Engine, role: str, where: ColumnElement[bool]
 ) -> tuple[str, str, dict[str, Any], str] | None:
     """Move the oldest queued job that `where` admits to running, owned by a new claim of `role`:
-    `FIRST` kinds before and `LOW` kinds after all others, and among those jobs that already ran a
+    `FIRST` kinds before and `LOW` kinds after all others, `LAST` after those; else jobs that ran a
     slice (`Again`) after the fresh ones (NULL sorts first) and in turns, as each claim sets
     `started_at` anew. The SELECT comes first so an idle poll takes no write lock; the status guard
     on the UPDATE keeps the claim atomic when two dispatchers race for the same row."""
@@ -172,7 +183,12 @@ def _claim(
         job_id = s.scalar(
             select(Job.id)
             .where(Job.status == JobStatus.QUEUED, where)
-            .order_by(Job.kind.not_in(FIRST), Job.kind.in_(LOW), Job.started_at, Job.id)
+            .order_by(
+                Job.kind.not_in(FIRST),
+                case((LAST, 2), (Job.kind.in_(LOW), 1), else_=0),
+                Job.started_at,
+                Job.id,
+            )
             .limit(1)
         )
         if job_id is None:

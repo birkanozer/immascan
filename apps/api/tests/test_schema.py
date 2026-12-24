@@ -25,6 +25,7 @@ from immascan_api.models import (
     Scan,
     Scanner,
     ScannerPath,
+    Video,
 )
 from sqlalchemy import Engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
@@ -34,7 +35,7 @@ TABLES = {
     "settings", "jobs", "scanners", "scanner_paths", "scans", "photos", "places", "people",
     "face_samples", "face_embeddings", "photo_faces", "export_targets", "exports", "export_hashes",
     "geo_packs", "geo_names", "tile_regions", "models", "albums", "orientation_log", "ocr_log",
-    "agents", "discs", "disc_files", "photo_originals", "known_files",
+    "agents", "discs", "disc_files", "photo_originals", "known_files", "videos",
 }  # fmt: skip
 
 
@@ -697,7 +698,10 @@ def test_0018_keeps_rows_and_constraints_and_has_no_downgrade(
     migrate(engine)
 
     before["columns"]["scan_id"]["nullable"] = True  # type: ignore[index]
-    assert shape() == before
+    after = shape()
+    after["columns"].pop("media")  # type: ignore[attr-defined]  # 0019
+    after["checks"] = [c for c in after["checks"] if c["name"] != "photos_media"]  # type: ignore[attr-defined]
+    assert after == before
     with Session(engine) as s:
         photo = s.scalars(select(Photo)).one()
         assert (photo.id, photo.scan_id, photo.rotation, photo.original) == ("p", "s", 90, None)
@@ -705,10 +709,123 @@ def test_0018_keeps_rows_and_constraints_and_has_no_downgrade(
         assert s.scalars(select(FaceSample.source_photo_id)).all() == ["p"]
         assert s.scalars(select(Export.photo_id)).all() == ["p"]
         counts = {d.id: d.counts for d in s.scalars(select(Disc))}
-        assert counts == {"d": {"photo": 3, "damaged": 2, "lost": 1}, "new": None}
+        # 0019 counts the last two anew
+        assert counts == {
+            "d": {"photo": 3, "damaged": 2, "lost": 1, "video": 0, "other": 3}, "new": None
+        }  # fmt: skip
     cfg = _alembic()
     with engine.connect() as conn:
         cfg.attributes["connection"] = conn
         with pytest.raises(NotImplementedError):
             command.downgrade(cfg, "0017")
     engine.dispose()
+
+
+def test_0019_keeps_rows_and_makes_every_photo_a_photo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scan photos, disc photos, faces and exports outlive the batch rebuild of photos."""
+    real = Path(immascan_api.db.__file__)
+    shutil.copytree(
+        real.parent / "migrations", tmp_path / "migrations", ignore=from_revision("0019")
+    )
+    engine = make_engine(tmp_path / "old.db")
+    monkeypatch.setattr(immascan_api.db, "__file__", str(tmp_path / "db.py"))
+    migrate(engine)  # up to 0018
+    photo = (
+        'INSERT INTO photos (id, scan_id, "index", rect, master_path, rotation,'
+        " orientation_unsure, deskew_deg, date_kind, status, created_at, updated_at)"
+        " VALUES ('{}', {}, 0, '{{}}', 'm', 90, 0, 0, 'year', 'review', 'n', 'n')"
+    )
+    with engine.begin() as c:
+        for sql in (
+            "INSERT INTO scans (id, source, path, width, height, status, created_at)"
+            " VALUES ('s', 'import', 'a', 1, 1, 'split', 'n')",
+            photo.format("p", "'s'"),
+            photo.format("d", "NULL"),
+            "INSERT INTO discs (id, identity, media, info, sector_bytes, sectors, created_at)"
+            " VALUES ('c', 'i', 'cd', '{}', 2048, 1, 'n')",
+            "INSERT INTO disc_files (id, disc_id, path, size, kind, extents, bad, damaged_bytes)"
+            " VALUES ('x', 'c', 'A.JPG', 1, 'photo', '[]', '[]', 0)",
+            "INSERT INTO photo_originals (photo_id, disc_id, path, sha256, size, format, width,"
+            " height, orientation, doubtful, hint_open, date_settled, place_settled, carved, bad,"
+            " damaged_bytes, analysed)"
+            " VALUES ('d', 'c', 'A.JPG', 'h', 1, 'jpeg', 1, 1, 1, 0, 0, 1, 1, 0, '[]', 0, 2)",
+            "INSERT INTO face_samples (id, stage, crop_path, source_photo_id, created_at)"
+            " VALUES ('f', 'unknown', 'c', 'p', 'n')",
+            "INSERT INTO face_embeddings (sample_id, model_id, vector) VALUES ('f', 'm', x'00')",
+            "INSERT INTO photo_faces (id, photo_id, box, sample_id, confirmed)"
+            " VALUES ('b', 'p', '{}', 'f', 1)",
+            "INSERT INTO export_targets (id, kind, name, config) VALUES ('t', 'folder', 't', '{}')",
+            "INSERT INTO exports (id, photo_id, target_id, status, attempts)"
+            " VALUES ('e', 'd', 't', 'done', 1)",
+        ):
+            c.execute(text(sql))
+
+    def rows() -> dict[str, list[dict[str, object]]]:
+        with engine.connect() as c:
+            names = [n for n in inspect(engine).get_table_names() if not n.startswith("geo_")]
+            return {
+                n: [dict(r) for r in c.execute(text(f"SELECT * FROM {n}")).mappings()]
+                for n in names
+                if n != "alembic_version"
+            }
+
+    before = rows()
+    monkeypatch.setattr(immascan_api.db, "__file__", str(real))
+    migrate(engine)
+
+    after = rows()
+    assert after.pop("videos") == []
+    for row in before["photos"]:
+        row["media"] = "photo"
+    before["photo_faces"][0] |= {"at_ms": None, "seconds": None}
+    before["disc_files"][0]["item"] = None
+    before["exports"][0] |= {"sidecar": None, "agreed": None}  # 0020
+    assert after == before
+    with Session(engine) as s:
+        assert [p.video for p in s.scalars(select(Photo))] == [None, None]
+    engine.dispose()
+
+
+def video(photo_id: str, **kw: object) -> Video:
+    fields: dict[str, object] = {
+        "container": "avi", "video_codec": "mpeg4", "audio_codecs": ["mp3"], "width": 720,
+        "height": 576, "interlaced": False, "export_as": "mp4", "subtitles": False,
+        "scan_faces": True,
+    }  # fmt: skip
+    return Video(photo_id=photo_id, **fields | kw)
+
+
+def test_a_video_goes_with_its_photo(engine: Engine) -> None:
+    with Session(engine) as s:
+        p = photo(s, media="video")
+        p.video = video(p.id)
+        s.commit()
+        pid = p.id
+        assert (p.video.scan, p.video.position_ms, p.video.tries) == ("waiting", 0, 0)
+        s.delete(p)
+        s.commit()
+        assert s.get(Video, pid) is None
+        other = photo(s, media="video")
+        other.video = video(other.id)
+        s.commit()
+    with engine.begin() as c:  # and by the foreign key alone
+        c.execute(text("DELETE FROM photos"))
+        assert c.execute(text("SELECT count(*) FROM videos")).scalar() == 0
+
+
+def test_video_checks_refuse_other_values(engine: Engine) -> None:
+    with Session(engine) as s:
+        with pytest.raises(IntegrityError, match="photos_media"):
+            photo(s, media="audio")
+        s.rollback()
+        for name, bad in (
+            ("videos_export_as", {"export_as": "mkv"}),
+            ("videos_scan", {"scan": "x"}),
+        ):
+            p = photo(s, media="video")
+            p.video = video(p.id, **bad)
+            with pytest.raises(IntegrityError, match=name):
+                s.flush()
+            s.rollback()

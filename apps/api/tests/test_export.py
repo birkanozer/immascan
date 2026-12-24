@@ -2137,7 +2137,7 @@ def test_120_exports_go_in_slices_each_once_and_a_failure_goes_again_alone(
     ids = [add_photo(app_client, data_dir) for _ in range(120)]
     puts.refused.add(ids[40])
     job = send(app_client, ids)
-    waiting = {"queued": 120, "running": 0, "done": 0, "failed": 0, "errors": []}
+    waiting = {"queued": 120, "running": 0, "done": 0, "failed": 0, "held": 0, "errors": []}
     assert summary(app_client, job) == waiting
     assert slices(app_client, job) == 120
     assert sorted(puts.given) == sorted(ids)  # the failed one was not tried in every slice
@@ -2195,7 +2195,7 @@ def test_photos_cleaned_up_between_slices_count_as_done(
             s.get_one(Photo, ids[n]).render_path = f"r/{n}.jpg"
     job = send(app_client, ids)
     slices(app_client, job)
-    done = {"queued": 0, "running": 0, "done": 2, "failed": 0, "errors": []}
+    done = {"queued": 0, "running": 0, "done": 2, "failed": 0, "held": 0, "errors": []}
     assert summary(app_client, job) == done
     with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
         assert s.query(Photo).count() == 0

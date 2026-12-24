@@ -1,3 +1,5 @@
+import {looking, type Video} from './video';
+
 /**
  * Compute the next multi-select list after clicking a filmstrip thumbnail.
  * Plain click picks only `clicked`; Ctrl toggles `clicked` in/out; Shift selects the
@@ -104,7 +106,7 @@ export function resolveFilmstripClick({
   return {kind: 'select', ids: [], anchor: clicked};
 }
 
-type Work = {rendered: boolean; dust: {enabled: boolean; mask: boolean}; printed_pending?: boolean};
+type Work = {rendered: boolean; dust: {enabled: boolean; mask: boolean}; printed_pending?: boolean; video?: Video | null};
 /** A job still works on the photo: its render, dust mask or border text is to come. */
 export const photoPending = (p: Work): boolean => !p.rendered || (p.dust.enabled && !p.dust.mask) || Boolean(p.printed_pending);
 
@@ -112,7 +114,8 @@ export const photoPending = (p: Work): boolean => !p.rendered || (p.dust.enabled
  * after the last change: every second per 500 photos (the list loads whole, one request per 500,
  * so the API sees about one request a second whatever the size); never while a rotation is saving
  * (an answer from before the PATCH would undo the optimistic turn, and previews would be cached
- * under the old geometry). */
+ * under the old geometry). A tenth as often while only videos are looked through, which takes minutes:
+ * for their length and a better picture. */
 export function reviewPollMs(
   items: readonly Work[] | undefined,
   rotating: boolean,
@@ -120,5 +123,6 @@ export function reviewPollMs(
   windowMs: number,
 ): number | false {
   if (rotating || sinceMs >= windowMs) return false;
-  return items?.some(photoPending) ? 1000 * Math.max(1, Math.ceil(items.length / 500)) : false;
+  const every = 1000 * Math.max(1, Math.ceil((items?.length ?? 0) / 500));
+  return items?.some(photoPending) ? every : items?.some((p) => looking(p.video)) ? 10 * every : false;
 }

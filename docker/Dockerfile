@@ -81,6 +81,23 @@ COPY docker/build-ripper.sh /
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/target,sharing=locked \
     /build-ripper.sh "$TARGETARCH"
 
+# our own small ffmpeg (m37, LGPL, no network code): what it can do is in docker/build-ffmpeg.sh. The sha256 was
+# checked against ffmpeg.org's signature (key FCF9 86EA 15E6 E293 A564 4F10 B432 2F04 D676 58D8, the one in Debian's
+# ffmpeg package too); look at https://ffmpeg.org/security.html at each release. Each GitHub release of ours carries
+# this source file (release.yml).
+FROM --platform=$BUILDPLATFORM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58 AS ffmpeg-source
+ARG TARGETARCH
+ENV FFMPEG_URL=https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz
+COPY docker/build-ffmpeg.sh /
+RUN /build-ffmpeg.sh packages "$TARGETARCH"
+ADD --checksum=sha256:d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f $FFMPEG_URL /ffmpeg.tar.xz
+WORKDIR /src
+RUN tar -xf /ffmpeg.tar.xz --strip-components=1
+
+FROM ffmpeg-source AS ffmpeg
+ARG TARGETARCH
+RUN /build-ffmpeg.sh build "$TARGETARCH"
+
 FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58
 # psmisc (killall) is for Epson Scan 2 (m12); libusb and libjbig come with sane-utils. Its files
 # are never in the image: the links below point where the driver expects its files to /drivers,
@@ -102,6 +119,12 @@ COPY --from=venv /app/.venv /app/.venv
 COPY --from=web /web/out /app/web
 COPY --from=weights /weights /app/weights
 COPY --from=ripper /out /app/bin
+COPY --from=ffmpeg /out /app/bin
+# runs for each architecture: an LGPL build, and nothing but files and pipes
+RUN /app/bin/ffmpeg -v error -L | grep -q "GNU Lesser General Public" \
+    && ! /app/bin/ffmpeg -v error -buildconf | grep -E "enable-(gpl|version3|nonfree)" \
+    && [ "$(/app/bin/ffmpeg -v error -protocols | grep '^  ' | sort -u | xargs)" = "file pipe" ] \
+    && /app/bin/ffprobe -v error -version > /dev/null
 COPY apps/api/src/immascan_api/weights/SOURCES.md /app/weights/SOURCES.md
 # the host updater (deploy/immascan-update.sh) extracts this, so the compose file always matches the image
 COPY deploy/compose.yaml /app/deploy/compose.yaml

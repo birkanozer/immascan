@@ -17,6 +17,7 @@ class Settings:
     model_runner: str  # the compose runner, registered when it answers; empty: none
     model_runner_token: Path  # its token (its volume, read-only); sent to that URL only
     ripper_bin: Path  # lists the files in a disc image (m35)
+    ffmpeg_dir: Path  # our own ffmpeg and ffprobe (m37), never the system's
     orientation: str | None  # v1 or v2 forces the classifier; None: Settings decides (m31)
     low_memory: bool | None  # IMMASCAN_LOW_MEMORY 1/0 forces low-memory mode; None: detected (m34)
 
@@ -55,6 +56,7 @@ class Settings:
             ),
             geonames_url=env("IMMASCAN_GEONAMES_URL", "https://download.geonames.org/export/dump"),
             ripper_bin=Path(env("IMMASCAN_RIPPER_BIN", "/app/bin/immascan-ripper")),
+            ffmpeg_dir=Path(env("IMMASCAN_FFMPEG_DIR", "/app/bin")),
             orientation=orientation,
             low_memory=None if low_memory is None else low_memory == "1",
         )

@@ -8,7 +8,7 @@ export type KeyTargetLike = {
 const TEXT_CONTROLS = 'input:not([type=range]), textarea, select';
 const MAP_CONTAINER = '.map, [role="application"]';
 const ARROW_CONTROLS =
-  'input, textarea, select, [role="slider"], [role="spinbutton"], [role="combobox"], [role="listbox"], [role="tab"], [role="tablist"], [role="radio"], [role="radiogroup"], [role="menu"], [role="menuitem"], [role="tree"], [role="grid"]';
+  'video, .video-strip, input, textarea, select, [role="slider"], [role="spinbutton"], [role="combobox"], [role="listbox"], [role="tab"], [role="tablist"], [role="radio"], [role="radiogroup"], [role="menu"], [role="menuitem"], [role="tree"], [role="grid"]';
 
 function asTarget(target: EventTarget | KeyTargetLike | null): KeyTargetLike | null {
   return target && typeof target === 'object' ? (target as KeyTargetLike) : null;

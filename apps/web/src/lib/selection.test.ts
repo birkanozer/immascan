@@ -1,5 +1,6 @@
 import {describe, expect, test} from 'bun:test';
 import {isBatchSelection, nextPhotoAfterReady, nextSelection, resolveFilmstripClick, reviewPollMs} from './selection';
+import type {Video} from './video';
 
 const IDS = ['a', 'b', 'c', 'd', 'e'];
 
@@ -150,6 +151,10 @@ describe('reviewPollMs', () => {
     expect(reviewPollMs([{rendered: true, dust: {enabled: true, mask: false}}], false, 0, 600_000)).toBe(1000);
     expect(reviewPollMs(done, false, 0, 600_000)).toBe(false);
     expect(reviewPollMs([{...done[0], printed_pending: true}], false, 0, 600_000)).toBe(1000);
+    const video = {...done[0], video: {scan: 'running'} as Video};
+    expect(reviewPollMs([video], false, 0, 600_000)).toBe(10_000); // minutes, not seconds
+    expect(reviewPollMs([video, ...pending], false, 0, 600_000)).toBe(1000);
+    expect(reviewPollMs([video], false, 600_000, 600_000)).toBe(false);
     expect(reviewPollMs(pending, false, 600_000, 600_000)).toBe(false);
     expect(reviewPollMs(undefined, false, 0, 600_000)).toBe(false);
   });

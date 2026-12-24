@@ -45,7 +45,7 @@ export type Disc = {
   warnings: string[];
 };
 export type Discs = {agents: Agent[]; discs: Disc[]; free_bytes: number; images_bytes: number};
-export type DiscFile = {id: string; path: string; size: number; mtime: string | null; kind: FileKind; damaged_bytes: number; carved: boolean; import_error: string | null};
+export type DiscFile = {id: string; path: string; size: number; mtime: string | null; kind: FileKind; damaged_bytes: number; carved: boolean; import_error: string | null; /** the path of the first file of its video; null for a DVD's menus */ item: string | null};
 /** The last import of a disc, or the one under way. */
 export type DiscImport = {
   job_id: string;
@@ -60,8 +60,18 @@ export type DiscImport = {
   held: number;
   sideways: number;
   failed: number;
+  /** the same for videos, which come after the photos; `held` counts both */
+  videos_total: number;
+  videos_added: number;
+  videos_copies: number;
+  videos_completed: number;
+  videos_failed: number;
   error: string | null;
 };
+/** Distinct videos, a DVD title is one. `retry`: of the failed ones, those that took too long or crashed;
+ * `partly`: of the new ones; `unchecked`: the import checks and takes them; `unknown`: data files that may
+ * be videos; `skipped`: files past the most that the server takes from a disc. */
+export type DiscVideos = Record<'new' | 'new_bytes' | 'known' | 'deleted' | 'lost' | 'failed' | 'retry' | 'partly' | 'unchecked' | 'unknown' | 'skipped', number>;
 /** Distinct photos; one whose import crashed is in `new` and in `import.failed`. */
 export type DiscPhotos = {
   checking: boolean;
@@ -75,10 +85,17 @@ export type DiscPhotos = {
   failed: number;
   new_partly: number;
   new_carved: number;
+  videos: DiscVideos;
   finished: boolean;
+  others: number; // files that are no photo or video, or in a format ImmaScan does not know
   import: DiscImport | null;
 };
-export type DiscPhotoList = {discs: {id: string; new: number; finished: boolean; image_bytes: number}[]; new: number};
+export type DiscPhotoList = {
+  discs: {id: string; new: number; new_videos: number; finished: boolean; others: number; image_bytes: number}[];
+  /** each photo and video once, however many discs have it */
+  new: number;
+  new_videos: number;
+};
 
 export const RELEASES = 'https://github.com/birkanozer/immascan/releases';
 export const HTTPS_HELP = 'https://github.com/birkanozer/immascan/blob/main/deploy/README.md#http-and-https';
@@ -170,39 +187,67 @@ export function filesPath(id: string, kind: string, cursor: string): string {
 
 export const photosBusy = (s: DiscPhotos | undefined): boolean => !!s && (s.checking || s.import?.status === 'running');
 
-/** What of a disc is in ImmaScan. Asked again when the file list may have changed, and every 2 s while something runs. */
+/** Every 2 s while something runs; `checking` is about the photos only, the check of the videos goes on behind it. */
+export const photosPollMs = (s: DiscPhotos | undefined): number | false => (photosBusy(s) ? 2000 : s && s.videos.unchecked > 0 ? 5000 : false);
+
+/** What of a disc is in ImmaScan. Asked again when the file list may have changed, and while something runs. */
 export const useDiscPhotos = (disc: Disc) =>
   useQuery({
     queryKey: ['disc-photos', disc.id, disc.state, disc.indexing, disc.counts],
     queryFn: () => api<DiscPhotos>(`/discs/${disc.id}/photos`),
-    refetchInterval: (q) => (photosBusy(q.state.data) ? 2000 : false),
+    refetchInterval: (q) => photosPollMs(q.state.data),
     placeholderData: keepPreviousData,
   });
 
-/** Which parts of the disc page's "Photos" show; several can at once. */
-export function photosState(s: DiscPhotos, withDeleted = false) {
+/** Which parts of the disc page's "Photos and videos" show; several can at once. */
+export function photosState(s: DiscPhotos, {withDeleted = false, withVideos = true, withRetry = false} = {}) {
   const run = s.import;
+  const v = s.videos;
   const importing = run?.status === 'running';
   const idle = !photosBusy(s);
   const unchecked = s.checked < s.total ? s.total - s.checked : 0;
-  const offer = idle && s.new + s.deleted + unchecked > 0;
+  const photos = s.new + unchecked + (withDeleted ? s.deleted : 0);
+  const clips = v.new + v.unchecked + (withDeleted ? v.deleted : 0);
+  const videos = withVideos || photos === 0;
+  const offer = idle && s.new + s.deleted + unchecked + v.new + v.deleted + v.unchecked > 0;
   const dealt = run ? run.added + run.copies + run.completed + run.failed : 0;
+  const dealtVideos = run ? run.videos_added + run.videos_copies + run.videos_completed + run.videos_failed : 0;
   // after another read an import starts by itself, only to complete damaged photos: it may well find none
-  const result = idle && run && (run.status !== 'done' || dealt + run.sideways > 0) ? run : null;
+  const result = idle && run && (run.status !== 'done' || dealt + dealtVideos + run.sideways > 0) ? run : null;
+  const partly = s.new_partly + (videos ? v.partly : 0);
+  const known = s.known + v.known;
+  const missing = s.lost + s.failed + v.lost + v.failed + v.unknown + v.skipped;
   return {
     checking: s.checking,
     importing,
     done: importing ? dealt : 0,
+    /** the import is past the photos: it copies the videos, or waits for the check of the ones that are left */
+    copying:
+      importing && !s.checking && run.videos_total > 0 && dealt >= run.total
+        ? {
+            step: run.videos_total - dealtVideos > v.unchecked || !v.unchecked ? ('copy' as const) : ('check' as const),
+            done: dealtVideos,
+            n: Math.min(dealtVideos + 1, run.videos_total),
+            total: run.videos_total,
+          }
+        : null,
     /** photos no running job will check: the import does it first */
     unchecked,
     offer,
-    ready: offer && s.new + unchecked + (withDeleted ? s.deleted : 0) > 0,
-    whole: s.new - s.new_partly - s.new_carved,
+    ready: offer && photos + (videos ? clips + (withRetry ? v.retry : 0) : 0) > 0,
+    /** how many videos the user can leave out: only next to photos */
+    choice: photos > 0 ? clips : 0,
+    videos,
+    whole: s.new + (videos ? v.new : 0) - partly - s.new_carved,
+    partly,
     result,
     // the last import's count has the crashed ones, the disc's has those of earlier imports and of the check
     failed: Math.max(s.failed, result?.failed ?? 0),
-    nothing: idle && !offer && !s.finished && s.known > 0 && (!result || (run?.status === 'done' && dealt === 0)),
+    failedVideos: v.failed,
+    retry: idle ? v.retry : 0,
+    nothing: idle && !offer && !s.finished && known > 0 && (!result || (run?.status === 'done' && dealt + dealtVideos === 0)),
     finished: s.finished,
+    empty: !s.checking && !importing && !offer && !result && !s.finished && known + missing === 0,
   };
 }
 
@@ -213,7 +258,7 @@ export const discAlbum = (d: Disc): string =>
 /** The album to offer first: the one that has the name already, else '' for a new one. */
 export const albumPreset = (albums: Album[] | undefined, name: string): string => albums?.find((a) => a.name === name)?.id ?? '';
 
-const IMPORT_NOTES = ['trying', 'copy', 'crashed', 'unreadable', 'too_large', 'animated'] as const;
+const IMPORT_NOTES = ['trying', 'copy', 'crashed', 'unreadable', 'too_large', 'animated', 'not_video', 'unknown_data', 'too_many'] as const;
 /** How many files are whole, partly there or lost, as `fileState` tells it of each. */
 export function conditions({counts: c}: Disc) {
   return {whole: c.photo + c.video + c.other - c.damaged, partly: c.damaged - c.lost, lost: c.lost};
@@ -224,9 +269,47 @@ export function fileState(f: DiscFile) {
   const condition = f.damaged_bytes === 0 ? 'whole' : f.damaged_bytes < f.size ? 'partly' : 'lost';
   const notes: ('carved' | 'lost' | (typeof IMPORT_NOTES)[number])[] = [];
   if (f.carved) notes.push('carved');
-  if (condition === 'lost' && f.kind === 'photo') notes.push('lost');
+  if (condition === 'lost' && (f.kind === 'photo' || f.item !== null)) notes.push('lost');
   if (f.import_error) notes.push(IMPORT_NOTES.find((n) => n === f.import_error) ?? 'unreadable');
   return {condition, notes} as const;
+}
+
+const TITLE = /(?:^|\/)video_ts\/vts_(\d{2})_([1-9])\.vob$/i;
+const MENU = /(?:^|\/)video_ts\/(?:video_ts|vts_\d{2}_0)\.vob$/i;
+/** A line of the files table. `title`: the number of a DVD title, whose `parts` files are one video; `file` is then its first one with the sums of all. */
+export type FileRow = {file: DiscFile; title: number | null; parts: number; menu: boolean};
+
+/** The files as the user sees them: the files of a DVD title are one line, put together as the server does it. */
+export function fileRows(files: DiscFile[], more: boolean): FileRow[] {
+  const titles = new Map<string, Map<number, DiscFile>>();
+  const groups: {files: Map<number, DiscFile>; title: number | null}[] = [];
+  for (const f of files) {
+    const at = f.item === null ? null : TITLE.exec(f.path);
+    const part = Number(at?.[2]);
+    const open = at && titles.get(f.item!);
+    if (open && !open.has(part)) {
+      open.set(part, f);
+      continue;
+    }
+    const group = {files: new Map([[part, f]]), title: at && Number(at[1])};
+    if (at && !open) titles.set(f.item!, group.files);
+    groups.push(group);
+  }
+  const last = files.at(-1);
+  return groups
+    .filter((g) => !(more && g.title !== null && [...g.files.values()].some((f) => f === last))) // the rest of it is in the next page
+    .map(({files: byPart, title}) => {
+      const parts = [...byPart].sort(([a], [b]) => a - b);
+      const all = parts.map(([, f]) => f);
+      const first = all[0]!;
+      const menu = first.item === null && MENU.test(first.path);
+      if (title === null) return {file: first, title, parts: 1, menu};
+      const size = all.reduce((n, f) => n + f.size, 0);
+      const damaged = all.reduce((n, f) => n + f.damaged_bytes, 0);
+      // a file of the title that is not there is damage too, but does not make the rest lost
+      const gaps = parts.at(-1)![0] - parts.length;
+      return {file: {...first, size, damaged_bytes: gaps > 0 ? Math.max(damaged, Math.min(damaged + gaps, size - 1)) : damaged}, title, parts: parts.length, menu};
+    });
 }
 
 /** The discs that a job works on or waits for: any (file list, check, import) or one of `kind`. */
@@ -235,12 +318,13 @@ export const discsWithJob = (jobs: JobRow[], kind?: string): Set<unknown> =>
 
 /** What to offer above the list of discs. */
 export function listState(list: DiscPhotoList, importing: Set<unknown>) {
-  const pending = list.discs.filter((d) => d.new > 0);
+  const pending = list.discs.filter((d) => d.new + d.new_videos > 0);
   const finished = list.discs.filter((d) => d.finished);
   return {
     pending: pending.length,
     startable: pending.some((d) => !importing.has(d.id)),
     finished: finished.map((d) => d.id),
+    others: finished.reduce((n, d) => n + d.others, 0),
     bytes: finished.reduce((n, d) => n + d.image_bytes, 0),
   };
 }

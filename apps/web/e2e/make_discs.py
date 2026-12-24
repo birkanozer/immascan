@@ -32,9 +32,20 @@ def photos(first: int, count: int) -> list[tuple[str, bytes]]:
     return [(f"100PHOTO/IMG_{i + 1:04}.JPG", photo(first + i)) for i in range(count)]
 
 
+def title(n: int) -> list[tuple[str, bytes]]:
+    """A DVD title in two files, another one for each `n`, which goes into its first navigation
+    packet, which no program reads for the picture."""
+    vob = bytearray((Path(__file__).parent / "title.vob").read_bytes())
+    vob[vob.index(b"\0\0\1\xbf") + 500] = n
+    half = len(vob) // 4096 * 2048
+    parts = bytes(vob[:half]), bytes(vob[half:])
+    return [(f"VIDEO_TS/VTS_01_{i}.VOB", part) for i, part in enumerate(parts, 1)]
+
+
 rest = [("Movies/Clip 1.AVI", random.Random(0).randbytes(20480)), ("notes.txt", b"Summer\n" * 99)]
 write_disc(out / "HOLIDAY_2008.img", photos(0, 130) + rest, first=2030, sectors=4000)
-# the import, once in each language: a disc, and another one with the same photos
-for name, copy, first in (("SUMMER_2009", "SUMMER_COPY", 1000), ("YAZ_2009", "YAZ_KOPYA", 2000)):
+# the import, once in each language: a disc, and another one with the same photos and a film
+imports = ("SUMMER_2009", "SUMMER_COPY", 1000), ("YAZ_2009", "YAZ_KOPYA", 2000)
+for n, (name, copy, first) in enumerate(imports, 1):
     write_disc(out / f"{name}.img", photos(first, 6), first=1)
-    write_disc(out / f"{copy}.img", photos(first, 6)[::-1], first=1)
+    write_disc(out / f"{copy}.img", photos(first, 6)[::-1] + title(n), first=1)

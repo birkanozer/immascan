@@ -11,6 +11,7 @@ import {OrientationSettings} from '@/components/orientation-settings';
 import {SettingsNav} from '@/components/settings-nav';
 import {StageSettings} from '@/components/stage-settings';
 import {ThemeSettings} from '@/components/theme-settings';
+import {VideoSettings} from '@/components/video-settings';
 import {WorkflowSettings} from '@/components/workflow-settings';
 
 export default function Page() {
@@ -27,6 +28,7 @@ export default function Page() {
       <CleanupSettings />
       <StageSettings />
       <AutoTagSettings />
+      <VideoSettings />
       <ModelsSettings />
       <OrientationDebugSettings />
       <FaceDataSettings />

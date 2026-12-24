@@ -50,7 +50,7 @@ from immascan_api.models import (
     PhotoOriginal,
 )
 from PIL import Image
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, true, update
 from sqlalchemy.orm import Session
 
 pytestmark = pytest.mark.usefixtures("ripper")
@@ -144,11 +144,12 @@ class Bench:
         assert r.status_code == 200, r.text
         return dict(r.json())
 
-    def turn(self, kind: str = "disc_import") -> bool:
-        """One job for one slice, with the bookkeeping of the dispatcher; False: none waits."""
-        if (job := CLAIM(self.engine, "t", Job.kind == kind)) is None:
-            return False
-        job_id, _, payload, owner = job
+    def turn(self, kind: str | None = "disc_import") -> str | None:
+        """One job for one slice, with the bookkeeping of the dispatcher: its kind. None: no job
+        waits, of this kind or (without one) of any."""
+        if (job := CLAIM(self.engine, "t", Job.kind == kind if kind else true())) is None:
+            return None
+        job_id, kind, payload, owner = job
         try:
             jobs.HANDLERS[kind]({**payload, "_job": [job_id, owner]})
         except jobs.Again:
@@ -158,7 +159,7 @@ class Bench:
             jobs._finish(self.engine, job_id, owner, code)
         else:
             jobs._finish(self.engine, job_id, owner, None)
-        return True
+        return kind
 
     def run(self, disc: str, **kw: Any) -> dict[str, Any]:
         """A whole import; its summary."""
@@ -900,6 +901,8 @@ def test_refusals_of_the_import(bench: Bench, monkeypatch: pytest.MonkeyPatch) -
     for kind in ("disc_index", "disc_hash"):
         with bench.db() as s:
             s.add(Job(kind=kind, payload={"disc_id": disc}))
+            if kind == "disc_hash":
+                s.execute(update(DiscFile).values(sha256=None))
             s.commit()
         assert detail(bench.post(disc)) == (409, "disc_busy")
         assert bench.get(disc)["checking"]
@@ -972,6 +975,48 @@ def test_unchecked_files_are_checked_and_imported_in_one_go(
     assert bench.turn() and not bench.photos()
     assert bench.turn("disc_hash")
     assert bench.finish(disc)["import"]["added"] == 2
+
+
+def test_photos_do_not_wait_for_the_videos(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The photos of a disc are hashed first; its videos can take minutes."""
+    monkeypatch.setattr(jobs, "SLICE_SECONDS", 0.0)
+    monkeypatch.setattr(disc_photos, "WAIT_SECONDS", 0.0)
+    photo, unhashed = plain(1)[0], {"sha256": None}
+    clip = {"kind": "video", "sha256": None}
+    disc = bench.disc(
+        (*photo, unhashed), ("a.avi", b"a", clip | {"item": "a.avi"}),
+        ("b.avi", b"b", clip | {"item": "b.avi"}),
+    )  # fmt: skip
+    with bench.db() as s:
+        disc_files.queue_hash(s, disc)
+        s.commit()
+    assert bench.get(disc)["checking"] and detail(bench.post(disc)) == (409, "disc_busy")
+    assert bench.turn("disc_hash") and bench.jobs("disc_hash") == ["queued"]
+    out = bench.get(disc)
+    assert (out["checking"], out["checked"], out["finished"]) == (False, 1, False)
+    assert bench.run(disc, videos=False)["import"]["added"] == 1
+    assert bench.jobs("disc_hash") == ["queued"]  # one job, and it goes on
+    while bench.turn("disc_hash"):
+        pass
+    with bench.db() as s:
+        assert s.scalars(select(DiscFile.id).where(DiscFile.sha256.is_(None))).all() == []
+
+
+def test_post_checks_videos_again_after_a_cancelled_check(bench: Bench) -> None:
+    clip = {"kind": "video", "sha256": None, "item": "a.avi"}
+    disc = bench.disc(*plain(1), ("a.avi", b"a", clip))
+    assert not bench.get(disc)["checking"]
+    assert bench.run(disc, videos=False)["import"]["added"] == 1
+    assert bench.jobs("disc_hash") == []
+    bench.start(disc)  # no new photo
+    assert bench.jobs("disc_hash") == ["queued"]
+    while bench.turn("disc_hash"):
+        pass
+    assert bench.finish(disc)["import"]["videos_failed"] == 1  # it is no video
+    assert detail(bench.post(disc)) == (409, "nothing_to_import")
+    lost = {"bad": [[0, 1]], "damaged_bytes": 1}
+    disc = bench.disc(("a.avi", b"a", clip | lost))
+    assert detail(bench.post(disc)) == (409, "nothing_to_import")
 
 
 def test_import_goes_on_over_an_index_that_replaced_the_rows(
@@ -1062,7 +1107,7 @@ def test_counts_and_when_a_disc_is_finished(bench: Bench) -> None:
     assert finished(a, ("x.jpg", b"x", {"import_error": "unreadable"}))
     assert not finished(a, ("c.jpg", body[2]))
     assert not finished(a, ("x.jpg", body[2], {"import_error": "crashed"}))
-    assert not finished(a, ("clip.avi", b"v", {"kind": "video", "sha256": None}))
+    assert not finished(a, ("v.avi", b"v", {"kind": "video", "sha256": None, "item": "v.avi"}))
     assert not finished(a, (*b, {"damaged_bytes": 1}))
     assert not finished(a, (*b, {"sha256": None}))
     assert not finished(a, warnings=["directory_unreadable"])
@@ -1168,6 +1213,29 @@ def export(bench: Bench, status: str = "queued", photo_status: str = "ready") ->
         s.commit()
 
 
+def test_a_better_copy_does_not_wait_for_the_videos(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = picture(1)
+    old, row = hurt(body)
+    clip = {"kind": "video", "sha256": None}
+    disc = bench.disc(
+        ("a.jpg", old, row), ("a.avi", b"a", clip | {"item": "a.avi"}),
+        ("b.avi", b"b", clip | {"item": "b.avi"}),
+    )  # fmt: skip
+    bench.run(disc, videos=False)
+    monkeypatch.setattr(jobs, "SLICE_SECONDS", 0.0)
+    reread(bench, disc, "a.jpg", body)
+    assert bench.turn("disc_hash")
+    assert bench.jobs("disc_hash") == ["queued"]
+    monkeypatch.setattr(jobs, "SLICE_SECONDS", 20.0)
+    assert bench.finish(disc)["import"]["completed"] == 1
+    while bench.turn("disc_hash"):
+        pass
+    assert bench.get(disc)["import"]["completed"] == 1  # no second import, which finds nothing
+    assert bench.jobs("disc_import") == ["done", "done"]
+
+
 @pytest.mark.parametrize("fmt", ["JPEG", "BMP"])
 def test_a_retry_completes_a_photo_in_place(bench: Bench, fmt: str) -> None:
     body = picture(1, fmt=fmt)
@@ -1196,7 +1264,7 @@ def test_a_retry_completes_a_photo_in_place(bench: Bench, fmt: str) -> None:
     out = bench.finish(disc)
     state = out["import"]
     assert (state["status"], state["completed"], state["added"], state["total"]) == (
-        "done", 1, 0, 1,
+        "done", 1, 2, 3,  # on top of what the user's import did
     )  # fmt: skip
     assert (out["new"], out["known"], len(bench.photos())) == (0, 2, 2)
     after = next(p for p in bench.photos() if p.id == before.id)

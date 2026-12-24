@@ -24,6 +24,7 @@ import {
 } from '@/lib/discs';
 import {useApi} from '@/lib/geo';
 import {useJobList} from '@/lib/jobs';
+import {jobActive} from '@/lib/scan';
 
 /** What an import or a check changes on the disc pages. */
 const TOUCHED = ['disc-photos', 'discs-photos', 'albums', 'jobs'];
@@ -42,6 +43,9 @@ function Progress({label, done, total}: {label: string; done: number; total: num
 /** How the last import ended, each line only when there is something to say. */
 function Result({disc, run}: {disc: Disc; run: DiscImport}) {
   const t = useTranslations('discs.photos');
+  const text = useDiscText();
+  // it goes on after the import, and for the videos of every disc in one job
+  const looking = (useJobList().data?.items ?? []).some((j) => j.kind === 'video_scan' && jobActive(j.status));
   const review = (chunks: ReactNode, unsure = false) => (
     <Link href={{pathname: '/review', query: {disc: disc.id, ...(unsure && {unsure: '1'})}}}>{chunks}</Link>
   );
@@ -49,20 +53,21 @@ function Result({disc, run}: {disc: Disc; run: DiscImport}) {
     <>
       {run.status === 'stopped' && <p>{t('stopped')}</p>}
       {run.status === 'failed' && <Err error={run.error ?? 'import_failed'} />}
-      {run.added > 0 && (
+      {run.added + run.videos_added > 0 && (
         <p>
-          <strong>{t('added', {count: run.added})}</strong> {!run.accept && review(t('reviewThem'))}
+          <strong>{t('added', text.things(run.added, run.videos_added))}</strong> {!run.accept && review(t('reviewThem'))}
         </p>
       )}
-      {run.copies > 0 && <p>{t('copies', {count: run.copies})}</p>}
-      {run.completed > 0 && <p>{t('completed', {count: run.completed})}</p>}
-      {run.held > 0 && <p>{review(t('held', {count: run.held}))}</p>}
+      {run.held > 0 && <p>{review(t('held', {count: run.held, kind: text.things(run.added, run.videos_added).kind}))}</p>}
+      {run.videos_added + run.videos_completed > 0 && looking && <p>{t('looking')}</p>}
+      {run.copies + run.videos_copies > 0 && <p>{t('copies', text.things(run.copies, run.videos_copies))}</p>}
+      {run.completed + run.videos_completed > 0 && <p>{t('completed', text.things(run.completed, run.videos_completed))}</p>}
       {run.sideways > 0 && <p>{review(t('sideways', {count: run.sideways}), true)}</p>}
     </>
   );
 }
 
-/** Which photos would come in, into which album, and the two ways to take them. */
+/** Which photos and videos would come in, into which album, and the two ways to take them. */
 function Offer({disc, photos}: {disc: Disc; photos: DiscPhotos}) {
   const t = useTranslations('discs.photos');
   const td = useTranslations('discs');
@@ -72,41 +77,62 @@ function Offer({disc, photos}: {disc: Disc; photos: DiscPhotos}) {
   const albums = useAlbums();
   const [picked, setPicked] = useState<string | null>(null);
   const [withDeleted, setWithDeleted] = useState(false);
+  const [withVideos, setWithVideos] = useState(true);
+  const [withRetry, setWithRetry] = useState(false);
   const own = discAlbum(disc);
   const preset = albumPreset(albums.data, own);
   const album = picked ?? preset;
-  const {ready, unchecked, whole} = photosState(photos, withDeleted);
+  const {ready, unchecked, whole, partly, choice, videos, retry} = photosState(photos, {withDeleted, withVideos, withRetry});
+  const clips = photos.videos;
+  const fresh = videos ? clips.new : 0;
+  const deleted = withDeleted && !videos ? 0 : clips.deleted;
   const reading = disc.state === 'reading' || disc.state === 'waiting' || disc.indexing;
   const start = useApi(
-    (accept: boolean) => api(`/discs/${disc.id}/photos`, 'POST', {accept, with_deleted: withDeleted, ...(album ? {album_id: album} : {new_album: own})}),
+    (accept: boolean) => api(`/discs/${disc.id}/photos`, 'POST', {accept, with_deleted: withDeleted, videos, ...(videos && withRetry && {retry: true}), ...(album ? {album_id: album} : {new_album: own})}),
     ...TOUCHED,
   );
   const disabled = !ready || reading || start.isPending;
   return (
     <>
-      {photos.new > 0 && (
+      {photos.new + fresh > 0 && (
         <p>
-          <strong>{t('new', {count: photos.new})}</strong>
+          <strong>{t('new', text.things(photos.new, fresh))}</strong>
         </p>
       )}
-      {unchecked > 0 && <p>{t('unchecked', {count: unchecked})}</p>}
-      {photos.known > 0 && <p>{t('known', {count: photos.known})}</p>}
-      {photos.new > 0 && (
+      {choice > 0 && (
+        <label>
+          <span>
+            <input type="checkbox" checked={withVideos} onChange={(e) => setWithVideos(e.target.checked)} />{' '}
+            {/* only the size of the new ones is known */}
+            {choice > clips.new ? t('withVideos', {count: choice}) : t('withVideosSize', {count: choice, size: text.size(clips.new_bytes)})}
+          </span>
+        </label>
+      )}
+      {unchecked + (videos ? clips.unchecked : 0) > 0 && <p>{t('unchecked', text.things(unchecked, videos ? clips.unchecked : 0))}</p>}
+      {photos.known + clips.known > 0 && <p>{t('known', text.things(photos.known, clips.known))}</p>}
+      {photos.new + fresh > 0 && (
         <ul className="chips">
           {whole > 0 && <li className="chip">{td('wholeCount', {n: text.count(whole)})}</li>}
-          {photos.new_partly > 0 && <li className="chip">{td('partlyCount', {n: text.count(photos.new_partly)})}</li>}
+          {partly > 0 && <li className="chip">{td('partlyCount', {n: text.count(partly)})}</li>}
           {photos.new_carved > 0 && <li className="chip">{t('carved', {count: photos.new_carved})}</li>}
         </ul>
       )}
-      {photos.deleted > 0 && (
+      {photos.deleted + clips.deleted > 0 && (
         <>
-          <p>{t(withDeleted ? 'deletedToo' : 'deleted', {count: photos.deleted})}</p>
+          {photos.deleted + deleted > 0 && <p>{t(withDeleted ? 'deletedToo' : 'deleted', text.things(photos.deleted, deleted))}</p>}
           <label>
             <span>
               <input type="checkbox" checked={withDeleted} onChange={(e) => setWithDeleted(e.target.checked)} /> {t('withDeleted')}
             </span>
           </label>
         </>
+      )}
+      {retry > 0 && videos && (
+        <label>
+          <span>
+            <input type="checkbox" checked={withRetry} onChange={(e) => setWithRetry(e.target.checked)} /> {t('withRetry', {count: retry})}
+          </span>
+        </label>
       )}
       <label>
         {ta('album')}
@@ -133,19 +159,37 @@ function Offer({disc, photos}: {disc: Disc; photos: DiscPhotos}) {
   );
 }
 
-/** The photos of one disc: what is new, the import, how it ended. */
+/** The photos and videos of one disc: what is new, the import, how it ended. */
 export function DiscPhotosSection({disc}: {disc: Disc}) {
   const t = useTranslations('discs.photos');
   const td = useTranslations('discs');
   const text = useDiscText();
   const {data, error} = useDiscPhotos(disc);
   const stop = useApi(() => api(`/discs/${disc.id}/photos/stop`, 'POST'), ...TOUCHED);
+  // as the last import did it; without one no video can have failed in it
+  const again = useApi(
+    (run: DiscImport) => api(`/discs/${disc.id}/photos`, 'POST', {accept: run.accept, album_id: run.album_id, videos: true, retry: true}),
+    ...TOUCHED,
+  );
   const s = data && photosState(data);
-  if (!s && !error) return null;
+  if (!error && (!s || s.empty)) return null;
+  const run = data?.import;
   const missing = s && (
     <>
-      {s.failed > 0 && <p>{t('failed', {count: s.failed})}</p>}
-      {data.lost > 0 && <p>{t('lost', {count: data.lost})}</p>}
+      {s.failed + s.failedVideos - s.retry > 0 && <p>{t('failed', text.things(s.failed, s.failedVideos - s.retry))}</p>}
+      {s.retry > 0 && <p>{t('retry', {count: s.retry})}</p>}
+      {/* next to something new it is a choice of the import */}
+      {s.retry > 0 && run && !s.offer && (
+        <div className="row">
+          <button type="button" className="btn" disabled={again.isPending} onClick={() => again.mutate(run)}>
+            {t('tryAgain')}
+          </button>
+        </div>
+      )}
+      <Err error={again.error} />
+      {data.videos.unknown > 0 && <p>{t('unknown', {count: data.videos.unknown})}</p>}
+      {data.videos.skipped > 0 && <p>{t('tooMany', {count: data.videos.skipped})}</p>}
+      {data.lost + data.videos.lost > 0 && <p>{t('lost', text.things(data.lost, data.videos.lost))}</p>}
     </>
   );
   return (
@@ -156,11 +200,12 @@ export function DiscPhotosSection({disc}: {disc: Disc}) {
         <>
           {(s.checking || s.importing) && (
             <p role="status" aria-busy="true">
-              {t(s.checking ? 'checking' : 'importing')}
+              {s.copying?.step === 'copy' ? t('copying', {n: s.copying.n, total: s.copying.total}) : t(s.checking ? 'checking' : s.copying ? 'checkingVideos' : 'importing')}
             </p>
           )}
           {s.checking && <Progress label={t('checking')} done={data.checked} total={data.total} />}
-          {s.importing && !s.checking && <Progress label={t('importing')} done={s.done} total={data.import?.total ?? 0} />}
+          {s.copying?.step === 'copy' && <progress aria-label={t('copyingLabel')} value={s.copying.done} max={s.copying.total} />}
+          {s.importing && !s.checking && !s.copying && <Progress label={t('importing')} done={s.done} total={data.import?.total ?? 0} />}
           {s.importing && (
             <>
               {s.checking && <p>{t('afterCheck')}</p>}
@@ -175,9 +220,14 @@ export function DiscPhotosSection({disc}: {disc: Disc}) {
           {s.result && <Result disc={disc} run={s.result} />}
           {s.result && missing}
           {s.offer && <Offer disc={disc} photos={data} />}
-          {s.nothing && <p>{t('nothing', {count: data.known})}</p>}
+          {s.nothing && <p>{t('nothing', text.things(data.known, data.videos.known))}</p>}
           {!s.result && !s.checking && !s.importing && missing}
-          {s.finished && <p>{t('finished', {size: text.size(disc.image_bytes)})}</p>}
+          {s.finished && (
+            <p>
+              {t('finished', {size: text.size(disc.image_bytes), kind: text.things(data.total, data.videos.known + data.videos.deleted).kind})}
+              {data.others > 0 && ` ${t('others', {count: data.others, discs: 1})}`}
+            </p>
+          )}
         </>
       )}
     </section>
@@ -196,7 +246,7 @@ export function DiscsPhotos({discs}: {discs: Disc[]}) {
   const importing = discsWithJob(jobs, 'disc_import');
   const working = discsWithJob(jobs);
   const reading = discs.filter((d) => d.state === 'reading' || d.state === 'waiting').map((d) => d.id);
-  // counting the photos of every disc takes the server a second: not polled, only asked again when a disc job starts or ends
+  // counting the photos and videos of every disc takes the server a second: not polled, only asked again when a disc job starts or ends
   const list = useQuery({
     queryKey: ['discs-photos', [...working].sort(), [...importing].sort()],
     queryFn: () => api<DiscPhotoList>('/discs/photos'),
@@ -221,22 +271,30 @@ export function DiscsPhotos({discs}: {discs: Disc[]}) {
     // also after an error: some may be gone
     onSettled: () => Promise.all(['discs', 'discs-photos'].map((k) => qc.invalidateQueries({queryKey: [k]}))),
   });
-  // asked anew: the list may be old, and only the discs know how many photos could not be opened
+  // asked anew: the list may be old, and only the discs know how many files could not be opened
   const check = useMutation({
     mutationFn: async (ids: string[]) => {
       const done: string[] = [];
       let failed = 0;
+      let failedVideos = 0;
+      let others = 0;
       for (const id of ids) {
         const s = await api<DiscPhotos>(`/discs/${id}/photos`);
         if (!s.finished) continue;
         done.push(id);
         failed += photosState(s).failed;
+        failedVideos += s.videos.failed;
+        others += s.others;
       }
-      return {done, failed};
+      return {done, failed, failedVideos, others};
     },
-    onSuccess: ({done, failed}) => {
+    onSuccess: ({done, failed, failedVideos, others}) => {
       if (!done.length) return qc.invalidateQueries({queryKey: ['discs-photos']});
-      const question = [t('confirmDeleteThem', {count: done.length, names: names(done)}), failed > 0 && t('confirmFailed', {count: failed})];
+      const question = [
+        t('confirmDeleteThem', {count: done.length, names: names(done)}),
+        others > 0 && t('others', {count: others, discs: done.length}),
+        failed + failedVideos > 0 && t('confirmFailed', text.things(failed, failedVideos)),
+      ];
       confirm.ask(question.filter(Boolean).join(' '), () => remove.mutate(done));
     },
   });
@@ -254,7 +312,7 @@ export function DiscsPhotos({discs}: {discs: Disc[]}) {
           {list.data && s && s.pending > 0 && (
             <>
               <p>
-                <strong>{t('pending', {discs: s.pending, photos: list.data.new})}</strong>
+                <strong>{t('pending', {discs: s.pending, ...text.things(list.data.new, list.data.new_videos)})}</strong>
               </p>
               {s.startable && (
                 <>
@@ -280,7 +338,10 @@ export function DiscsPhotos({discs}: {discs: Disc[]}) {
           ))}
           {s && s.finished.length > 0 && (
             <>
-              <p>{t('finishedDiscs', {count: s.finished.length, size: text.size(s.bytes)})}</p>
+              <p>
+                {t('finishedDiscs', {count: s.finished.length, size: text.size(s.bytes)})}
+                {s.others > 0 && ` ${t('others', {count: s.others, discs: s.finished.length})}`}
+              </p>
               <div className="row">
                 <button type="button" className="btn danger" disabled={check.isPending || remove.isPending} onClick={() => check.mutate(s.finished)}>
                   {t('deleteThem', {count: s.finished.length})}

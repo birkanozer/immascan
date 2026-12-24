@@ -48,9 +48,9 @@ def test_directory_named_like_image_is_skipped(tmp_path: Path) -> None:
 def test_scans_the_whole_repo_and_new_extensions(tmp_path: Path) -> None:
     for d in ("apps/web/public", "reports", "."):
         (tmp_path / d).mkdir(parents=True, exist_ok=True)
-        for ext in ("svg", "avif", "bmp", "jxl", "ico"):
+        for ext in ("svg", "avif", "bmp", "jxl", "ico", "vob", "xz"):
             (tmp_path / d / f"a.{ext}").touch()
-    assert len(find_offenders(tmp_path)) == 15
+    assert len(find_offenders(tmp_path)) == 21
 
 
 def test_skips_vendored_dirs_without_git(tmp_path: Path) -> None:

@@ -1,19 +1,21 @@
 'use client';
 import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {useSearchParams} from 'next/navigation';
-import {useTranslations} from 'next-intl';
+import {useLocale, useTranslations} from 'next-intl';
 import {Dialog} from 'primereact/dialog';
 import {Suspense, useState} from 'react';
 import {AlbumMove} from '@/components/album-move';
 import {useAlbumName} from '@/components/album-picker';
 import {Err} from '@/components/err';
 import {PhotoDelete} from '@/components/photo-delete';
+import {VideoBadge, VideoPlayer} from '@/components/video-stage';
 import {useRouter} from '@/i18n/navigation';
 import {useAlbums} from '@/lib/albums';
 import {api, apiAll} from '@/lib/api';
 import {errorCode} from '@/lib/errors';
+import {type Video, withLength} from '@/lib/video';
 
-type Finished = {id: string; status: 'ready' | 'exported'; album_id: string; rotation: number; updated_at: string};
+type Finished = {id: string; status: 'ready' | 'exported'; album_id: string; rotation: number; updated_at: string; video: Video | null};
 
 export default function Page() {
   return (
@@ -29,6 +31,7 @@ const STEP = 200; // photos shown at once: each has its own controls, and thousa
 function Gallery() {
   const t = useTranslations('gallery');
   const te = useTranslations();
+  const locale = useLocale();
   const router = useRouter();
   const qc = useQueryClient();
   const name = useAlbumName();
@@ -87,9 +90,10 @@ function Gallery() {
         <ul className="gallery">
           {items.slice(0, shown).map((p, n) => (
             <li key={p.id}>
-              <button type="button" className="thumb" onClick={() => setOpen(p)} aria-label={t('open', {n: n + 1})}>
+              <button type="button" className="thumb" onClick={() => setOpen(p)} aria-label={p.video ? withLength(t('openVideo', {n: n + 1}), p.video, locale) : t('open', {n: n + 1})}>
                 {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
                 <img src={src(p)} alt="" loading="lazy" />
+                {p.video && <VideoBadge video={p.video} />}
               </button>
               <small>
                 {albumOf(p)} · {t(p.status)}
@@ -98,7 +102,7 @@ function Gallery() {
                 {t('backToEdit')}
               </button>
               {p.status === 'exported' ? <small>{t('exportedStays')}</small> : <AlbumMove ids={[p.id]} current={p.album_id} />}
-              <PhotoDelete ids={[p.id]} />
+              <PhotoDelete ids={[p.id]} videos={p.video ? 1 : 0} />
             </li>
           ))}
         </ul>
@@ -117,14 +121,18 @@ function Gallery() {
       >
         {open && (
           <>
-            {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
-            <img className="gallery-large" src={src(open)} alt={t('large')} />
+            {open.video ? (
+              <VideoPlayer key={open.id} id={open.id} video={open.video} poster={src(open)} label={t('largeVideo')} className="gallery-video video-frame" />
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element -- static export, API-served image
+              <img className="gallery-large" src={src(open)} alt={t('large')} />
+            )}
             <div className="row">
               <button type="button" className="btn primary" disabled={open.status === 'exported'} onClick={() => edit(open)}>
                 {t('backToEdit')}
               </button>
               {open.status === 'exported' && <small>{t('exportedStays')}</small>}
-              <PhotoDelete ids={[open.id]} onDone={() => setOpen(null)} />
+              <PhotoDelete ids={[open.id]} videos={open.video ? 1 : 0} onDone={() => setOpen(null)} />
             </div>
           </>
         )}

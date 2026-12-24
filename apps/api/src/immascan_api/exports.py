@@ -1,6 +1,7 @@
 """Export targets, export jobs and the worker that sends photos to them."""
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -10,7 +11,8 @@ import shutil
 import string
 import tempfile
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -23,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from sqlalchemy import Engine, func, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from starlette.exceptions import HTTPException
 
 from immascan_api import (
@@ -38,6 +41,8 @@ from immascan_api import (
     restore,
     transports,
     vault,
+    video_export,
+    video_scan,
 )
 from immascan_api.cleanup import after_export, setting
 from immascan_api.config import Settings
@@ -48,11 +53,13 @@ from immascan_api.models import (
     ExportTarget,
     FaceSample,
     Job,
+    JobStatus,
     KnownFile,
     Person,
     Photo,
     PhotoFace,
     PhotoOriginal,
+    Video,
 )
 from immascan_api.photo_meta import DEFAULT_ALBUM
 from immascan_api.transports import (
@@ -72,6 +79,7 @@ DEFAULT_QUALITY = 90
 NAME_BYTES = 120  # of a file name without what follows it; file systems take 255
 MASTERS = (".tif", ".jpg", ".png")  # suffixes of the files `include_master` sends
 SLICE_SECONDS = 60.0  # a send of thousands of photos lets other jobs run in between
+IDLE_SECONDS = 5.0  # servers hang up on a connection that says nothing for some minutes
 
 
 class Cfg(BaseModel):
@@ -300,10 +308,19 @@ def own_stems(base: str, photo_id: str) -> tuple[str, str, str]:
     return base, f"{base}-{photo_id[-6:]}", f"{base}-{photo_id}"
 
 
-def unique(db: Session, t: Transport, e: Export, base: str, ext: str, master: bool) -> str:
+def unique(
+    db: Session,
+    t: Transport,
+    e: Export,
+    base: str,
+    ext: str,
+    master: bool,
+    sidecar: bool | None = None,
+) -> str:
     """`base.ext`, or `base-<photo id tail>.ext` when the target already has a file of that name.
     Sending again overwrites the second form if this photo wrote it, else (the ends of two ids can
-    be the same) the whole id is in the name. `master`: its name must not be another's either."""
+    be the same) the whole id is in the name. `master`: the name of the master must not be another's
+    either, nor that of the XMP file for a video. `sidecar`: a video, sent with one or without."""
     plain, short, full = own_stems(base, e.photo_id)
     done = db.scalars(
         select(Export).where(
@@ -318,10 +335,37 @@ def unique(db: Session, t: Transport, e: Export, base: str, ext: str, master: bo
             or not any(ref.name == name and size in (None, t.size(name)) for ref, size in sent)
         ):
             continue
+        if sidecar is not None and (there := t.size(f"{name}.xmp")) is not None:
+            ours = own_sidecars(db, e, name)
+            if there not in ours and (sidecar or not ours):  # else `drop_sidecar` says so
+                continue
         may_be_anothers = master and not any(ref.stem == stem for ref, _ in sent)
         if not (may_be_anothers and any(t.exists(f"{stem}-master{x}") for x in MASTERS)):
             return name
     return f"{full}{ext}"
+
+
+def own_sidecars(db: Session, e: Export, name: str) -> set[int]:
+    """The sizes of the sidecars that the exports of this photo to this target sent with `name`."""
+    rows = db.scalars(
+        select(Export).where(
+            Export.photo_id == e.photo_id,
+            Export.target_id == e.target_id,
+            Export.sidecar.is_not(None),
+        )
+    )
+    return {x.sidecar or 0 for x in rows if Path(x.remote_ref or "").name == name}
+
+
+def drop_sidecar(db: Session, t: Transport, e: Export, name: str) -> None:
+    """Remove the sidecar an earlier send left beside `name`: it may hold a name that the user took
+    back. One that is not as we sent it (photo programs write there too) is for the user to look
+    at."""
+    if not (ours := own_sidecars(db, e, name)) or (there := t.size(f"{name}.xmp")) is None:
+        return
+    if there not in ours:
+        raise TransportError("old_file_left")
+    t.remove(f"{name}.xmp")
 
 
 def one_place(a: ExportTarget, b: ExportTarget) -> bool | None:
@@ -378,14 +422,24 @@ def others_with(db: Session, e: Export, old: str, master: bool) -> list[tuple[Ex
     return found
 
 
-def name_for(db: Session, t: Transport, e: Export, base: str, ext: str, master: bool) -> str:
+def name_for(
+    db: Session,
+    t: Transport,
+    e: Export,
+    base: str,
+    ext: str,
+    master: bool,
+    sidecar: bool | None = None,
+) -> str:
     """The name to send `e` under. What an earlier attempt left at the target goes first: the photo
     may have lost the date or place in that name since. It is ours only if it has the size noted
     then: the name of a failed photo is free, so another photo may have taken it, or this one in
-    another export (`others_with`). `master`: the job sends that too."""
-    new = unique(db, t, e, base, ext, master)
+    another export (`others_with`). `master`: the job sends that too. `sidecar`: see `unique`."""
+    new = unique(db, t, e, base, ext, master, sidecar)
     old, there = e.remote_ref, t.size(e.remote_ref) if e.remote_ref else None
     if not old or there is None or (e.size is not None and e.size != there):
+        if sidecar is not None and old and old != new and not others_with(db, e, old, master):
+            drop_sidecar(db, t, e, old)  # it died between the sidecar and the video
         return new
     others = others_with(db, e, old, master)
     if old in [f"{stem}{ext}" for stem in own_stems(base, e.photo_id)] and (
@@ -401,14 +455,18 @@ def name_for(db: Session, t: Transport, e: Export, base: str, ext: str, master: 
         for name in (f"{Path(old).stem}-master{x}" for x in MASTERS):
             if t.size(name) is not None:
                 t.remove(name)
-    t.remove(old)  # last: it proves that the masters are ours
-    return unique(db, t, e, base, ext, master)
+    if sidecar is not None:
+        drop_sidecar(db, t, e, old)
+    t.remove(old)  # last: it proves that the masters and the sidecar are ours
+    return unique(db, t, e, base, ext, master, sidecar)
 
 
 def forget_sizes(db: Session, target: ExportTarget) -> None:
     """The settings of the target change: what was sent before may be somewhere else, so it proves
     nothing about the files there now."""
-    db.execute(update(Export).where(Export.target_id == target.id).values(size=None))
+    of_target = update(Export).where(Export.target_id == target.id)
+    db.execute(of_target.values(size=None))
+    db.execute(of_target.where(Export.sidecar.is_not(None)).values(sidecar=0))
 
 
 # --- targets declared in the environment ----------------------------------------------------
@@ -497,12 +555,21 @@ def _provision_one(db: Session, secret_key: bytes, ident: str, env: Mapping[str,
 
 
 def _requeue_failed(db: Session, payload: dict[str, Any]) -> None:
-    """The failed exports of the job are sent again: the user's retry (`jobs.ON_RETRY`)."""
+    """The failed exports of the job are sent again, without those that wait for a yes."""
     db.execute(
         update(Export)
         .where(Export.id.in_(payload["export_ids"]), Export.status == "failed")
+        .where(func.coalesce(Export.error, "") != video_export.HELD)
         .values(status="queued")
     )
+
+
+def _retry(db: Session, payload: dict[str, Any]) -> None:
+    """The user's retry of the whole job (`jobs.ON_RETRY`)."""
+    _requeue_failed(db, payload)
+    mine = select(Export.status).where(Export.id.in_(payload["export_ids"]))
+    if set(db.scalars(mine.where(Export.status != "done"))) == {"failed"}:
+        raise HTTPException(409, "nothing_to_retry")
 
 
 def run_export(payload: dict[str, Any]) -> None:
@@ -518,6 +585,7 @@ def run_export(payload: dict[str, Any]) -> None:
                 # first slice. A job from before m36 may be a retry that still waits, whose
                 # failed rows no ON_RETRY has put back.
                 _requeue_failed(db, payload)
+                _sweep(db, settings.data, payload.get("_job"))
                 if (own := payload.get("_job")) and (job := db.get(Job, own[0])):
                     job.payload = {**job.payload, "sliced": True}
                 db.commit()
@@ -544,9 +612,64 @@ def run_export(payload: dict[str, Any]) -> None:
         raise jobs.JobError("export_failed")
 
 
+def _sweep(db: Session, data: Path, job: list[str] | None) -> None:
+    """The work folders of a worker that was killed: a video and its copies."""
+    if not (folders := list((data / "work").glob("export-*"))):
+        return
+    others = select(Job).where(Job.kind == "export", Job.status == JobStatus.RUNNING)
+    if job:
+        others = others.where(Job.id != job[0])
+    in_use = {f"export-{i}" for j in db.scalars(others) for i in j.payload["export_ids"]}
+    for folder in folders:
+        if folder.name not in in_use:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+class Unreachable(TransportError):
+    """The target went away between two uploads."""
+
+
+class Line:
+    """The connection to a target. One that lay idle while something was prepared is replaced."""
+
+    def __init__(self, connect: Callable[[], Transport]) -> None:
+        self.connect, self.transport, self.used = connect, connect(), time.monotonic()
+
+    def get(self) -> Transport:
+        if time.monotonic() - self.used > IDLE_SECONDS:
+            self.transport.close()
+            try:
+                self.transport = self.connect()
+            except ObjectDeletedError:
+                raise
+            except Exception as ex:
+                code = str(ex) if isinstance(ex, TransportError) else "connect_failed"
+                raise Unreachable(code) from None
+            self.used = time.monotonic()
+        return self.transport
+
+    def put(self, *args: Any, **kwargs: Any) -> str:
+        ref = self.get().put(*args, **kwargs)
+        self.used = time.monotonic()
+        return ref
+
+    def close(self) -> None:
+        self.transport.close()
+
+
+def _unreached(db: Session, rows: Iterable[Export], code: str) -> None:
+    for r in rows:
+        with contextlib.suppress(ObjectDeletedError):
+            r.attempts += 1
+            _fail(db, r, code)
+
+
 def _fail(db: Session, e: Export, code: str) -> None:
-    e.status, e.error, e.finished_at = "failed", code, now()
-    db.commit()
+    e.status, e.error, e.finished_at, e.agreed = "failed", code, now(), None
+    try:
+        db.commit()
+    except StaleDataError, ObjectDeletedError:  # the user deleted its photo meanwhile
+        db.rollback()
 
 
 def _send(
@@ -559,9 +682,10 @@ def _send(
     *,
     total: int,
 ) -> bool:
-    """Whether some of `rows` are left for the next slice. `total`: exports of the whole job."""
+    """Whether some of `rows` are left for the next slice, or go again. `total`: exports of
+    the whole job."""
     end = time.monotonic() + SLICE_SECONDS
-    sent = total - len(rows)
+    sent, waiting = total - len(rows), False
 
     def step(n: int = 1) -> None:  # after each photo's commit; not cancellable, so result unused
         nonlocal sent
@@ -576,42 +700,85 @@ def _send(
             target = db.get(ExportTarget, target_id)
             if target is None:
                 raise TransportError("target_gone")
-            transport = open_transport(target, key, db)
+            line = Line(partial(open_transport, target, key, db))
         except Exception as ex:
             code = str(ex) if isinstance(ex, TransportError) else "connect_failed"
             log.warning("export target %s unreachable: %s", target_id, code)
-            for r in mine:
-                r.attempts += 1
-                _fail(db, r, code)
+            _unreached(db, mine, code)
             step(len(mine))
             continue
-        with transport, exiftool.keep():
-            for e in mine:
+        with contextlib.closing(line), exiftool.keep():
+            for i, (e, export_id) in enumerate([(r, r.id) for r in mine]):
                 if time.monotonic() >= end and sent > total - len(rows):  # one at least
                     return True
-                e.status, e.attempts, e.error = "running", e.attempts + 1, None
-                db.commit()
                 try:
-                    _send_one(db, data, transport, e, options, template, db_quality)
+                    agreed = e.agreed  # used up with this
+                    e.status, e.attempts = "running", e.attempts + 1
+                    e.error, e.agreed = None, None
+                    db.commit()
+                    _send_one(db, data, line, e, options, template, db_quality, agreed)
+                    if e.status == "queued":
+                        waiting = True
+                        continue
+                except StaleDataError, ObjectDeletedError:
+                    db.rollback()  # the user deleted the photo meanwhile, and its export with it
+                    log.info("export %s is gone with its photo", export_id)
                 except Exception as ex:
                     code = str(ex) if isinstance(ex, TransportError) else "upload_failed"
                     if isinstance(ex, metadata.MetadataError):
                         code = "metadata_failed"
-                    log.warning("export %s failed: %s", e.id, code)
+                    log.warning("export %s failed: %s", export_id, code)
                     _fail(db, e, code)
+                    if isinstance(ex, Unreachable):  # no preparing for nothing
+                        _unreached(db, mine[i + 1 :], code)
+                        step(len(mine) - i)
+                        break
                 step()
-    return False
+    return waiting
+
+
+def _content(db: Session, photo: Photo) -> list[Any]:
+    """What the file that is sent for `photo` is made from."""
+    fields = (
+        "master_path", "rotation", "colour", "dust", "date_kind", "date_from", "date_to",
+        "date_text", "date_from_album", "place_name", "lat", "lon", "place_from_album",
+        "description",
+    )  # fmt: skip
+    of_file = ("taken_at", "lat", "lon", "hint_open", "date_settled", "place_settled")
+    found = [getattr(photo, f) for f in fields]
+    if photo.original:
+        found += [getattr(photo.original, f) for f in of_file]
+    return [*found, named_faces(db, photo.id)]
+
+
+def _digest(content: list[Any], strip: bool) -> str:
+    return hashlib.sha256(repr((content, strip)).encode()).hexdigest()
+
+
+def _goes_again(db: Session, e: Export, photo: Photo, content: list[Any]) -> bool:
+    """Whether the photo is not `content` any more. Then its export waits for the next slice."""
+    db.expire_all()
+    if _content(db, photo) == content:
+        return False
+    log.info("photo %s was changed during its send and goes again", photo.id)
+    e.status, e.attempts = "queued", e.attempts - 1  # nothing failed
+    db.commit()
+    return True
 
 
 def _send_one(
     db: Session,
     data: Path,
-    t: Transport,
+    line: Line,
     e: Export,
     options: dict[str, Any],
     template: str,
     db_quality: int,
+    agreed: str | None = None,
 ) -> None:
+    if (photo := db.get(Photo, e.photo_id)) and photo.media == "video":
+        _send_video(db, data, line, e, photo, bool(options.get("strip_faces")), template, agreed)
+        return
     # shortcut: temp files live in /tmp (tmpfs in the compose example, so RAM; on the data volume in
     # low-memory mode); a lossless send holds at most two full-size TIFFs there at once. Move it
     # under /data for everyone if a Pi runs short.
@@ -620,7 +787,6 @@ def _send_one(
             photo = db.get(Photo, e.photo_id)
             if photo is None:
                 raise TransportError("photo_gone")
-            base = filename(template, photo)
             if photo.original and photo.colour is None:  # `photo_analyse` has not come to it yet
                 pick = restore.pick_colour(db, data, photo)
                 # take the write lock, then look again: the user may have chosen meanwhile
@@ -629,6 +795,7 @@ def _send_one(
                 if photo.colour is None:
                     photo.colour = pick
                 db.commit()
+            content, base = _content(db, photo), filename(template, photo)
             untouched = restore.untouched(photo)  # a disc photo: its file is sent, in its format
             tiff = options.get("format") == "tiff" and not untouched
             strip = bool(options.get("strip_faces"))
@@ -654,31 +821,87 @@ def _send_one(
                 if (turns := embeddings.embed(rgb)) is not None:
                     photo.embedding = turns[0].tobytes()
                     photo.embedding_model = embeddings.MODEL_ID
-        name = name_for(db, t, e, base, out.suffix, bool(options.get("include_master")))
+        db.commit()
+        if _goes_again(db, e, photo, content):
+            return
+        master = bool(options.get("include_master"))
+        name = name_for(db, line.get(), e, base, out.suffix, master)
         e.remote_ref, e.size = name, out.stat().st_size  # before the send: it may die right after
         db.commit()
         # Immich drops a second asset with the same ident as a duplicate: the TIFF needs its own
-        ref = t.put(
+        ref = line.put(
             out, name, created=created_at(photo), ident=f"{photo.id}-tiff" if tiff else photo.id
         )
         out.unlink()
-        if options.get("include_master") and not untouched:
+        if master and not untouched:
             # a tagged copy; the stored master stays untouched
-            master = data / photo.master_path
+            stored = data / photo.master_path
             with lowmem.room():
                 if photo.original is None:
-                    tagged = Path(tmp) / f"master{master.suffix}"
+                    tagged = Path(tmp) / f"master{stored.suffix}"
                     version = Settings.from_env().version
-                    metadata.write(master, tagged, photo, faces, version=version, master=True)
+                    metadata.write(stored, tagged, photo, faces, version=version, master=True)
                 else:
                     tagged = original_file(data, photo, Path(tmp), faces, strip)
-            t.put(
+            line.put(
                 tagged,
                 f"{Path(name).stem}-master{tagged.suffix}",
                 created=created_at(photo),
                 ident=f"{photo.id}-master",
             )
-    # the target has confirmed everything above
+    _confirmed(db, e, photo, ref, name, content)
+
+
+def _send_video(
+    db: Session,
+    data: Path,
+    line: Line,
+    e: Export,
+    photo: Photo,
+    strip: bool,
+    template: str,
+    agreed: str | None,
+) -> None:
+    """As it is or as MP4 or MOV; the options for pictures do nothing. Its files are far too large
+    for /tmp."""
+    work = data / "work" / f"export-{e.id}"
+    shutil.rmtree(work, ignore_errors=True)  # of an attempt that was killed
+    work.mkdir(parents=True)
+    try:
+        content, base = _content(db, photo), filename(template, photo)
+        names = [f.name for f in named_faces(db, photo.id)]
+        with lowmem.room():
+            ready = video_export.prepare(
+                db, data, photo, names, work, strip=strip, retry=e.attempts > 1,
+                agreed=agreed == _digest(content, strip),
+            )  # fmt: skip
+        db.commit()
+        if _goes_again(db, e, photo, content):
+            return
+        side, t = ready.sidecar, line.get()
+        name = name_for(db, t, e, base, ready.ending, False, sidecar=side is not None)
+        drop_sidecar(db, t, e, name)
+        if side and t.exists(f"{name}.xmp"):
+            raise TransportError("old_file_left")
+        e.remote_ref, e.size = name, ready.file.stat().st_size  # it may die right after
+        e.sidecar = side.stat().st_size if side else None
+        db.commit()
+        created = created_at(photo)
+        ref = line.put(ready.file, name, created=created, ident=photo.id, sidecar=side)
+        _confirmed(db, e, photo, ref, name, content)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _confirmed(
+    db: Session, e: Export, photo: Photo, ref: str, name: str, content: list[Any]
+) -> None:
+    """The target has everything of the photo, if it is still what the file was made from
+    (`content`); else it is sent again."""
+    # take the write lock, then look
+    db.execute(update(Photo).where(Photo.id == e.photo_id).values(id=e.photo_id))
+    if _goes_again(db, e, photo, content):
+        return
     e.status, e.remote_ref, e.error, e.finished_at = "done", ref, None, now()
     photo.status, photo.exported_at = "exported", now()
     if photo.original:  # the next disc with this file does not bring it again
@@ -714,7 +937,7 @@ def _send_one(
 jobs.HANDLERS["export"] = (
     run_export  # workers get the function itself, the registry is the parent's
 )
-jobs.ON_RETRY["export"] = _requeue_failed
+jobs.ON_RETRY["export"] = _retry
 
 
 # --- API -----------------------------------------------------------------------------------
@@ -927,6 +1150,37 @@ def create_exports(body: ExportIn, db: Db) -> ExportJob:
     return out
 
 
+@router.post("/exports/{export_id}/retry", status_code=202)
+def retry_export(export_id: str, db: Db) -> jobs.JobOut:
+    """Send this one again. For an original that keeps what was taken back (`video_keeps_data`) this
+    is the user's yes, for one send; nothing else gives it."""
+    if (row := db.get(Export, export_id)) is None:
+        raise HTTPException(404, "export_not_found")
+    ids = func.json_each(Job.payload, "$.export_ids").table_valued("value")
+    of_job = select(Job.id).where(
+        Job.kind == "export", select(ids.c.value).where(ids.c.value == export_id).exists()
+    )
+    job = db.scalars(
+        update(Job)
+        .where(Job.id.in_(of_job), Job.status == JobStatus.FAILED)
+        .values(
+            status=JobStatus.QUEUED, progress=0.0, error=None, started_at=None, finished_at=None
+        )
+        .returning(Job)
+    ).one_or_none()
+    if job is None and db.scalar(select(Job.status).where(Job.id.in_(of_job))) != JobStatus.DONE:
+        raise HTTPException(409, "job_not_failed")
+    db.refresh(row)
+    if job is None or row.status != "failed":
+        raise HTTPException(409, "export_not_failed")
+    row.status = "queued"
+    if row.error == video_export.HELD:
+        content = _content(db, db.get_one(Photo, row.photo_id))
+        row.agreed = _digest(content, bool(job.payload.get("options", {}).get("strip_faces")))
+    db.commit()
+    return jobs.JobOut.model_validate(job)
+
+
 class ExportPage(BaseModel):
     items: list[ExportOut]
     next_cursor: str | None
@@ -962,7 +1216,8 @@ class ExportSummary(BaseModel):
     running: int
     done: int
     failed: int
-    errors: list[ExportOut]  # the first 200 failed ones
+    held: int  # of those, the originals that wait for a yes: `POST /exports/{id}/retry`
+    errors: list[ExportOut]  # the first 200 failed ones, `held` before the others
 
 
 @router.get("/exports/summary")
@@ -975,17 +1230,15 @@ def export_summary(db: Db, job_id: str) -> ExportSummary:
         select(Export.status, func.count()).where(Export.id.in_(ids)).group_by(Export.status)
     )
     counts = {status: n for status, n in db.execute(by_status)}
-    errors = db.scalars(
-        select(Export)
-        .where(Export.id.in_(ids), Export.status == "failed")
-        .order_by(Export.id)
-        .limit(200)
-    )
+    failed = Export.id.in_(ids) & (Export.status == "failed")
+    others = func.coalesce(Export.error, "") != video_export.HELD
+    errors = db.scalars(select(Export).where(failed).order_by(others, Export.id).limit(200))
     open_ = {s: counts.get(s, 0) for s in ("queued", "running", "failed")}
     return ExportSummary(
         **open_,
         # rows go with their photo, which the automatic cleanup removes as soon as it was sent
         done=len(ids) - sum(open_.values()),
+        held=db.scalar(select(func.count()).where(failed, Export.error == video_export.HELD)) or 0,
         errors=[ExportOut.model_validate(e) for e in errors],
     )
 
@@ -999,6 +1252,8 @@ class Candidate(BaseModel):
     date_from: str | None
     date_text: str | None
     place_name: str | None
+    media: str
+    looking: bool  # a video whose faces are still being searched
     digital: bool  # a disc photo: sent as its original file unless it was corrected
 
 
@@ -1010,9 +1265,14 @@ def candidates(db: Db, album: str | None = None) -> list[Candidate]:
     stmt = (
         select(
             Photo.id, Photo.index, Photo.status, Photo.date_kind, Photo.date_from, Photo.date_text,
-            Photo.place_name, PhotoOriginal.photo_id.is_not(None).label("digital"),
+            Photo.place_name, PhotoOriginal.photo_id.is_not(None).label("digital"), Photo.media,
+            func.coalesce(
+                Video.scan.in_(("waiting", "running")) & Video.scan_faces & video_scan.comes(db),
+                False,
+            ).label("looking"),
         )
         .outerjoin(PhotoOriginal, PhotoOriginal.photo_id == Photo.id)
+        .outerjoin(Video, Video.photo_id == Photo.id)
         .where(Photo.status.in_(["ready", "exported"]))
         .order_by(Photo.status.desc(), Photo.id)  # "ready" sorts after "exported", so desc
         .limit(10_000)

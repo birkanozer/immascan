@@ -75,12 +75,14 @@ export function buildConfig(kind: Kind, values: Values): Record<string, string |
   return config;
 }
 
-/** `GET /exports/summary`: how far a send is, with the first 200 failed photos. */
+/** `GET /exports/summary`: how far a send is, with the first 200 failed photos, `held` first: videos that keep
+ * something the user removed (`video_keeps_data`) and are sent only when the user says so for each. */
 export type SendSummary = {
   queued: number;
   running: number;
   done: number;
   failed: number;
+  held: number; // of the failed ones
   errors: {id: string; photo_id: string; attempts: number; error: string | null; remote_ref: string | null}[];
 };
 
@@ -89,5 +91,11 @@ export const inFlight = (s: SendSummary | undefined) => s !== undefined && s.que
 
 /** What the API lets go again: also a send whose worker died, with no photo marked failed. */
 export const canRetry = (job: {status: string; error: string | null} | undefined) => job?.status === 'failed' && job.error !== 'cancelled';
+
+/** "Retry failed" would send nothing: the API refuses it with `nothing_to_retry`. */
+export const onlyHeld = (s: SendSummary) => s.held > 0 && s.failed === s.held && !inFlight(s);
+
+/** Where the tab keeps the send that the Export page shows. */
+export const JOB_KEY = 'export-job';
 
 export const summary = (s: SendSummary) => ({done: s.done, failed: s.failed, total: s.queued + s.running + s.done + s.failed});

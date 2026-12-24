@@ -1,6 +1,9 @@
+import hashlib
+import lzma
 import os
+import re
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +20,24 @@ _EXIFTOOL = Path.home() / ".cache" / "immascan" / "exiftool"
 if shutil.which("exiftool") is None and (_EXIFTOOL / "exiftool").exists():
     os.environ["PATH"] = f"{_EXIFTOOL}{os.pathsep}{os.environ['PATH']}"
     os.environ["PERL5LIB"] = str(_EXIFTOOL)
+
+REPO = Path(__file__).parents[3]
+
+
+def _ffmpeg_pin() -> str:
+    """As in scripts/dev_ffmpeg.sh: a cached build goes with the version and the options it has."""
+    with (REPO / "docker" / "Dockerfile").open("rb") as f:
+        pin = [ln for ln in f if re.match(rb"ENV FFMPEG_URL|ADD .*FFMPEG_URL", ln)]
+    script = (REPO / "docker" / "build-ffmpeg.sh").read_bytes()
+    return hashlib.sha256(b"".join(pin) + script).hexdigest()[:12]
+
+
+# Videos need our own ffmpeg, built by scripts/dev_ffmpeg.sh. Not the system's: it can do more than
+# ours, so a test would pass on what the image cannot do.
+os.environ.setdefault(
+    "IMMASCAN_FFMPEG_DIR", str(Path.home() / ".cache" / "immascan" / "ffmpeg" / _ffmpeg_pin())
+)
+CLIPS = Path(__file__).parent / "clips"
 
 
 @pytest.fixture(autouse=True)
@@ -63,6 +84,29 @@ def no_start_benchmark(monkeypatch: pytest.MonkeyPatch) -> None:
     ~20 s of CPU) holding a worker, and its waits time out under xdist. test_orientation calls
     the real one directly."""
     monkeypatch.setattr(orientation, "queue_first_benchmark", lambda engine: None)
+
+
+@pytest.fixture
+def clip(tmp_path: Path) -> Callable[[str], Path]:
+    """The path of a video clip (clips/SOURCES.md) in this test's folder. `title.vob` is one DVD
+    title of three recordings, 10 s. Without our ffmpeg the test fails: a skip would hide it in the
+    gate. IMMASCAN_SKIP_VIDEO_TESTS=1 skips it on a machine that cannot have one."""
+    if not (Path(os.environ["IMMASCAN_FFMPEG_DIR"]) / "ffmpeg").exists():
+        if os.environ.get("IMMASCAN_SKIP_VIDEO_TESTS") == "1":
+            pytest.skip("IMMASCAN_SKIP_VIDEO_TESTS")
+        pytest.fail("our own ffmpeg is not here: run scripts/dev_ffmpeg.sh")
+
+    def get(name: str) -> Path:
+        path = tmp_path / name
+        if name == "title.vob":
+            path.write_bytes(b"".join((CLIPS / f"title_{n}.vob").read_bytes() for n in (1, 2, 3)))
+        elif (packed := CLIPS / f"{name}.xz").exists():
+            path.write_bytes(lzma.decompress(packed.read_bytes()))
+        else:
+            shutil.copy(CLIPS / name, path)
+        return path
+
+    return get
 
 
 def write_jpeg(path: Path) -> None:

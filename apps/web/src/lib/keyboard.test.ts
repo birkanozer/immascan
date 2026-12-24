@@ -45,6 +45,8 @@ describe('keyboard shortcut guards (M4)', () => {
       target({matches: ['[role="combobox"]']}),
       target({matches: ['[role="spinbutton"]']}),
       target({isContentEditable: true}),
+      target({matches: ['video']}), // the player seeks
+      target({matches: ['.video-strip']}), // scrolls
     ];
     for (const el of cases) {
       expect(shouldIgnoreArrowNav({key: 'ArrowLeft', defaultPrevented: false, target: el})).toBe(true);

@@ -6,8 +6,9 @@ import {Err} from '@/components/err';
 import {api} from '@/lib/api';
 import {errorKey} from '@/lib/errors';
 import {useAlbums} from '@/lib/albums';
-import {canRetry, inFlight, type SendSummary, summary} from '@/lib/export';
+import {canRetry, inFlight, JOB_KEY, onlyHeld, type SendSummary, summary} from '@/lib/export';
 import {useAlbumName} from './album-picker';
+import {useDiscText} from './disc-text';
 import {useTargets} from './export-targets';
 
 type Candidate = {
@@ -18,11 +19,12 @@ type Candidate = {
   date_text: string | null;
   place_name: string | null;
   digital: boolean; // from a disc
+  media: 'photo' | 'video';
+  looking: boolean; // faces are still looked for in it
 };
 
 const SHOWN = 200; // photos listed before "Show all"
 
-const JOB_KEY = 'export-job';
 const subscribeJob = (cb: () => void) => {
   window.addEventListener(JOB_KEY, cb);
   return () => window.removeEventListener(JOB_KEY, cb);
@@ -34,11 +36,13 @@ export function ExportSend() {
   const targets = useTargets();
   const albums = useAlbums();
   const albumName = useAlbumName();
+  const {things} = useDiscText();
   const [album, setAlbum] = useState(''); // '': of all albums
   const [all, setAll] = useState(false);
   const candidates = useQuery({
     queryKey: ['candidates', album],
     queryFn: () => api<Candidate[]>(`/exports/candidates${album && `?album=${album}`}`),
+    refetchInterval: (q) => (q.state.data?.some((c) => c.looking) ? 10_000 : false), // the note about faces goes when they are found
   });
   const [picked, setPicked] = useState<Set<string> | null>(null); // null: the ready ones
   const [targetId, setTargetId] = useState('');
@@ -51,9 +55,12 @@ export function ExportSend() {
 
   const list = candidates.data ?? [];
   const selected = picked ?? new Set(list.filter((c) => c.status === 'ready').map((c) => c.id));
+  const chosen = list.filter((c) => selected.has(c.id));
+  const videos = chosen.filter((c) => c.media === 'video');
+  const looking = videos.filter((c) => c.looking).length;
   const target = targetId || targets.data?.[0]?.id || '';
   const label = (c: Candidate) =>
-    `${c.date_text ?? c.date_from ?? t('export.undated')} · ${c.place_name ?? ''} #${c.index + 1}`;
+    `${c.date_text ?? c.date_from ?? t('export.undated')} · ${c.place_name ?? ''} #${c.index + 1}${c.media === 'video' ? ` · ${t('export.video')}` : ''}`;
 
   const start = useMutation({
     mutationFn: () =>
@@ -86,9 +93,9 @@ export function ExportSend() {
     refetchInterval: (q) => (active || inFlight(q.state.data) ? 2000 : false),
   });
   const retry = useMutation({
-    mutationFn: (id: string) => api(`/jobs/${id}/retry`, 'POST'),
-    onSuccess: () => {
-      qc.invalidateQueries({queryKey: ['job', jobId]}); // queued again: both lists poll until it is done
+    mutationFn: (path: string) => api(`${path}/retry`, 'POST'), // of the job, or one video that waits for the user
+    onSettled: () => {
+      qc.invalidateQueries({queryKey: ['job', jobId]}); // refused: another tab was first; else queued again: both lists poll until it is done
       qc.invalidateQueries({queryKey: ['exports', jobId]});
     },
   });
@@ -146,7 +153,7 @@ export function ExportSend() {
           {t('export.showAll', {count: list.length})}
         </button>
       )}
-      <p aria-live="polite">{t('export.picked', {count: selected.size})}</p>
+      <p aria-live="polite">{t('export.picked', things(chosen.length - videos.length, videos.length))}</p>
       <h3>{t('export.options')}</h3>
       <label>
         {t('export.target')}
@@ -168,6 +175,8 @@ export function ExportSend() {
           ))}
         </select>
       </label>
+      {videos.length > 0 && <p className="hint">{t('export.videos')}</p>}
+      {looking > 0 && <p className="hint">{t('export.looking', {count: looking})}</p>}
       {format === 'jpeg' && (
         <label>
           {t('export.quality')}
@@ -186,7 +195,8 @@ export function ExportSend() {
           {t('export.stripFaces')}
         </span>
       </label>
-      {list.some((c) => c.digital && selected.has(c.id)) && <p className="hint">{t('export.originals')}</p>}
+      {stripFaces && videos.length > 0 && <p className="hint">{t('export.stripVideos')}</p>}
+      {chosen.some((c) => c.digital && c.media !== 'video') && <p className="hint">{t('export.originals')}</p>}
       <Err error={start.error} />
       <button type="button" className="btn primary" disabled={!target || selected.size === 0 || start.isPending} onClick={() => start.mutate()}>
         {t('export.send')}
@@ -203,16 +213,25 @@ export function ExportSend() {
                 const c = list.find((x) => x.id === r.photo_id);
                 return (
                   <li key={r.id}>
-                    {c ? label(c) : r.photo_id}: {t('export.status.failed')} ({t(errorKey(r.error))}) {r.error === 'old_file_left' && <code>{r.remote_ref}</code>} <small>{t('export.attempts', {count: r.attempts})}</small>
+                    <span id={r.id}>
+                      {c ? label(c) : r.photo_id}: {t('export.status.failed')} ({t(errorKey(r.error))})
+                    </span>{' '}
+                    {r.error === 'old_file_left' && <code>{r.remote_ref}</code>} <small>{t('export.attempts', {count: r.attempts})}</small>{' '}
+                    {r.error === 'video_keeps_data' && (
+                      <button type="button" className="btn btn-sm" aria-describedby={r.id} disabled={active || retry.isPending} onClick={() => retry.mutate(`/exports/${r.id}`)}>
+                        {t('export.sendOriginal')}
+                      </button>
+                    )}
                   </li>
                 );
               })}
             </ul>
           )}
           {count.failed > sent.errors.length && <p>{t('export.moreFailed', {count: count.failed - sent.errors.length})}</p>}
+          {sent.held > 0 && <p>{t('export.held', {count: sent.held})}</p>}
           {job.data?.error !== 'export_failed' && <Err error={job.data?.error} />}
-          {canRetry(job.data) && (
-            <button type="button" className="btn" disabled={retry.isPending} onClick={() => retry.mutate(jobId)}>
+          {canRetry(job.data) && !onlyHeld(sent) && (
+            <button type="button" className="btn" disabled={retry.isPending} onClick={() => retry.mutate(`/jobs/${jobId}`)}>
               {t('export.retry')}
             </button>
           )}

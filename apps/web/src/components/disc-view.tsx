@@ -53,8 +53,9 @@ export function DiscView({disc, agents}: {disc: Disc; agents: Agent[]}) {
   const inPhotos = photos && photosState(photos);
   const question = [
     t('confirmDelete', {name: text.name(disc)}),
-    photos && photos.new > 0 && t('photos.confirmNew', {count: photos.new}),
-    inPhotos && inPhotos.failed > 0 && t('photos.confirmFailed', {count: inPhotos.failed}),
+    photos && photos.new + photos.videos.new > 0 && t('photos.confirmNew', text.things(photos.new, photos.videos.new)),
+    photos && photos.others > 0 && t('photos.others', {count: photos.others, discs: 1}),
+    inPhotos && inPhotos.failed + inPhotos.failedVideos > 0 && t('photos.confirmFailed', text.things(inPhotos.failed, inPhotos.failedVideos)),
   ];
   const status = discStatus(disc);
   const active = disc.state === 'reading' || disc.state === 'waiting';
@@ -136,7 +137,7 @@ export function DiscView({disc, agents}: {disc: Disc; agents: Agent[]}) {
           <p className="hint">{t(here ? (next === 'retry' ? 'retryHelp' : 'stoppedHelp') : unread(disc) ? 'insertHelp' : 'insertRetryHelp')}</p>
         )}
       </section>
-      {listed && disc.counts.photo > 0 && <DiscPhotosSection disc={disc} />}
+      {listed && disc.counts.photo + disc.counts.video > 0 && <DiscPhotosSection disc={disc} />}
       {listed && <DiscFiles disc={disc} />}
       {disc.state !== 'new' && (
         <section aria-labelledby="image-h">

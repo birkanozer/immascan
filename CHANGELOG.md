@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [v1.31.0] - 2026-12-24
+
+### Added
+
+- **Videos from discs:** the films of a home video DVD and the video files of a disc (AVI, MPEG, MOV, MP4, WMV, AVCHD, the MOD and TOD files of camcorders, and others) come in together with its photos, after them. The files of one DVD title become one video. Exact copies are skipped, damaged videos come in as far as they were recovered, and a better read completes them. A checkbox leaves the videos out.
+- **Review of a video:** ten pictures from it, a player where the browser can play the file, and date, place, description and people as for a photo.
+- **Faces in videos:** each person found is shown once, with the time. Settings > General turns it on or off for new videos (off by default in low-memory mode); in Review you can start it for a single one. On a small computer it takes long: about half an hour for each hour of video on a Pi 4 (estimated).
+- **Export of videos** as MP4 or MOV with the same picture and sound as on the disc, never recompressed, and with your date, place, description and people inside. What cannot be packed that way (WMV, for example) is sent as the original file with a small `.xmp` file next to it. A video that still holds a date, place or name you removed is not sent until you agree.
+
+### Changed
+
+- The app image has a small build of FFmpeg in it (LGPL, without network code) and is about 30 MB larger: 1.46 GB instead of 1.43 unpacked (amd64), 8 MB more to download. Its source code is attached to the release.
+- Deleting a disc is suggested only when its videos are exported or deleted too, and it says how many other files on it (documents, music, unknown formats) are not in ImmaScan. A disc with `.dat` files that ImmaScan does not know, as on many game CDs, is never called finished, because such a file may be a film: look at it, then delete the disc yourself.
+
+### Fixed
+
+- Export: a date, place or name changed while a photo was being sent was lost for that export, yet the photo counted as exported, and automatic clean-up could remove it. It is sent again now.
+- Export: an emoji in a description arrived as question marks, and a character that XML cannot hold made the export fail every time.
+- Export: deleting a photo while it was being sent stopped the whole job.
+- Export with names left out: names are found in their Turkish spellings too (İ, I, ı, i).
+
+### Known limits
+
+- Not imported yet: the films on Video CDs. Subtitles of a DVD are not exported.
+- On a computer with 512 MB, a page can wait a minute or more while a long video is searched for faces or exported.
+- Tested with generated videos only, not with discs from real camcorders and DVD recorders. Memory on a Raspberry Pi was simulated.
+
 ## [v1.30.0] - 2026-12-24
 
 ### Added

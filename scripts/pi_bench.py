@@ -18,7 +18,7 @@ Pi simulation (on the host, needs docker; amd64 image, CPUs 0-3 distinct physica
   scaled range (x86 time / r) is the estimate; r is calibrated against published Pi results.
 App scenario (on the host, needs docker with the systemd cgroup driver; the m34 pass criterion):
   python3 scripts/pi_bench.py --app IMAGE [--mem MB] [--pages N] [--auto-colour] [--dust]
-      [--review] [--disc N] [-e KEY=VALUE ...]
+      [--review] [--disc N [--title MB[:MINUTES]]] [-e KEY=VALUE ...]
   runs the real container as deploy/compose.yaml does, on an empty data volume, capped at MB
   (default: the Zero 2 W's, swap off): setup, first-start jobs, one page import (split, cut,
   renders), another login during each job it sees running. PASS (exit 0): no oom_kill,
@@ -37,6 +37,12 @@ App scenario (on the host, needs docker with the systemd cgroup driver; the m34 
   `--dust` correct the two large ones. A stand-in for the Rust indexer lists the files
   (`apps/web/e2e/fake_indexer.py`), so carving is not measured. Every half second the web is asked
   for something small: each answer must come, within ANSWER_S.
+  `--title MB` adds a DVD title of that size to the disc (m37), an hour long unless MINUTES says
+  otherwise: two portraits that move, MPEG-2 and AC-3, made by Debian's ffmpeg (our own has no
+  encoder) straight into the disc's image, in four files. It is looked through without a face
+  search, then with one, and exported with the photos. Somebody logs in every 20 s, and an A4
+  page comes in during each kind of long job: its split must start within SCAN_WAIT_S. Needs
+  about eight times the title of free disk.
   Verdict, per-process peaks and jobs (time, most anon memory in the container while it ran) to
   stdout, raw JSON line to stderr.
 """
@@ -49,6 +55,7 @@ import json
 import math
 import os
 import resource
+import shutil
 import struct
 import subprocess
 import sys
@@ -79,6 +86,26 @@ ZYGOTE_LOG = "jobs run in children of a zygote"  # immascan_api/zygote.py
 ANSWER_S = 15  # the longest the web may take for a small answer while jobs run
 INDEXER = "apps/web/e2e/fake_indexer.py"
 SECTOR = 2048
+# the longest a page may wait for its split: a slice (20 s) and the step it ends (2 minutes of
+# video, 26 s in this mode). An export has no slices: its wait is only shown (BACKLOG)
+SCAN_WAIT_S = 50
+CLIPS_IMAGE = "immascan-clips"  # Debian's ffmpeg, as scripts/make_video_clips.sh builds it
+CLIPS_DOCKERFILE = b"""FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg xz-utils \\
+    && rm -rf /var/lib/apt/lists/*
+"""
+# a minute with two faces, then the same over and over: the clock goes on
+TITLE_CLIP = """set -e
+ffmpeg -nostdin -v error -f lavfi -i color=0x808080:s=720x576:r=25:d=60 \
+  -loop 1 -framerate 25 -i /faces/armstrong.jpg -loop 1 -framerate 25 -i /faces/twain.jpg \
+  -f lavfi -i sine=300:r=48000:d=60 -filter_complex \
+  "[1]crop=330:400:430:150,scale=-2:300[a];[2]crop=iw:900:0:60,scale=-2:300[b];
+   [0][a]overlay=x=20+2*t:y=60+2*t[c];[c][b]overlay=x=420-2*t:y=200-2*t,
+   noise=alls=9:allf=t,setsar=16/15" \
+  -map 3:a -t 60 -c:v mpeg2video -b:v ${1}k -minrate ${1}k -maxrate ${1}k -bufsize 1835k \
+  -g 12 -bf 2 -c:a ac3 -b:a 192k -ac 2 -f dvd /tmp/minute.vob
+ffmpeg -nostdin -v error -stream_loop $(($2 - 1)) -i /tmp/minute.vob \\
+  -map 0:v -map 0:a -c copy -f dvd -"""
 PHASE_S = 600  # app scenario: health, first-start jobs, page jobs; each
 
 
@@ -164,6 +191,33 @@ def make_disc(work: Path, count: int) -> dict[str, Any]:
 
     write_disc(work / "disc.img", files(), first=100)
     return {}
+
+
+def add_title(work: Path, mb: int, minutes: int) -> None:
+    """Puts a DVD title behind the files of the disc of `make_disc`. Runs on the host."""
+    if subprocess.run(["docker", "image", "inspect", CLIPS_IMAGE], capture_output=True).returncode:
+        subprocess.run(
+            ["docker", "build", "-q", "-t", CLIPS_IMAGE, "-"], input=CLIPS_DOCKERFILE, check=True
+        )
+    faces = Path(__file__).resolve().parents[1] / Path(FACE_FIXTURE).parent
+    kbit = round(mb * 8192 / (minutes * 60) - 192) * 97 // 100  # what the packets take off
+    cmd = ["docker", "run", "--rm", "--network=none", "-v", f"{faces}:/faces:ro", CLIPS_IMAGE]
+    cmd += ["bash", "-c", TITLE_CLIP, "title", str(kbit), str(minutes)]
+    with (work / "disc.img").open("r+b") as disc:
+        toc = json.loads(disc.readline())
+        first = disc.seek(0, os.SEEK_END) // SECTOR
+        disc.flush()
+        subprocess.run(cmd, stdout=disc, check=True)
+        end = disc.seek(0, os.SEEK_END) // SECTOR
+        part = -(-(end - first) // 4)
+        for n, at in enumerate(range(first, end, part), 1):
+            size = min(part, end - at) * SECTOR
+            toc.append([f"VIDEO_TS/VTS_01_{n}.VOB", size, at])
+        head = json.dumps(toc).encode() + b"\n"
+        if len(head) > 100 * SECTOR:
+            sys.exit("the list does not fit before the first file")
+        disc.seek(0)
+        disc.write(head)
 
 
 def step_split(work: Path) -> dict[str, Any]:
@@ -409,6 +463,7 @@ class Watch(threading.Thread):
             # in this order: the multiprocessing helpers' command lines name uvicorn too
             names = {"immascan_api.decode": "decoder", "exiftool": "exiftool",
                      "resource_tracker": "resource-tracker", "forkserver": "forkserver",
+                     "bin/ffmpeg": "ffmpeg", "bin/ffprobe": "ffprobe",
                      "api/health": "healthcheck", "runc": "runc", "uvicorn": "api"}  # fmt: skip
             name = next((v for k, v in names.items() if k in args), args[:40])
             found[pid] = (name, fields["PPid"].strip(), rss)
@@ -529,7 +584,51 @@ class Probe(threading.Thread):
             last = now
 
 
-def read_disc(api: Any, image: Path) -> str:
+class Pages(threading.Thread):
+    """Somebody scans while a long job runs: a page comes in once for each phase and kind of job."""
+
+    def __init__(self, api: Any, page: bytes, raw: dict[str, Any]) -> None:
+        super().__init__(daemon=True)
+        self.api, self.page, self.raw, self.done = api, page, raw, threading.Event()
+        self.phase, self.sent = "", list[str]()
+
+    def run(self) -> None:
+        while not self.done.wait(1):
+            with contextlib.suppress(OSError, HTTPException):
+                items = self.api.call("GET", "/api/jobs?status=running&limit=20")["items"]
+                for j in items:
+                    what = f"{self.phase}, {j['kind']}"
+                    long = j["kind"] in ("video_scan", "export") or j["payload"].get("last")
+                    if long and what not in self.sent and self.phase:
+                        time.sleep(2)  # well inside a step
+                        send_page(self.api, self.page)
+                        self.sent.append(what)
+                        break
+
+    def waits(self) -> dict[str, float]:
+        """How long the split of each page waited, by what ran when it came."""
+        jobs = [j for _, j in sorted(self.raw["jobs"].items())]
+        came = [j for j in jobs if j["kind"] == "import"]
+        began = {
+            j["payload"]["scan_id"]: j["started_at"] for j in jobs if j["kind"] == "scan_split"
+        }
+        out = {}
+        for what, j in zip(self.sent, came, strict=True):
+            split = datetime.fromisoformat(began[j["payload"]["scan_id"]])
+            wait = split - datetime.fromisoformat(j["created_at"])
+            out[what] = round(wait.total_seconds(), 1)
+        return out
+
+
+def send_page(api: Any, page: bytes) -> None:
+    boundary = "immascan" + uuid.uuid4().hex
+    head = f'--{boundary}\r\nContent-Disposition: form-data; name="files"; filename="page.tif"\r\n'
+    body = head.encode() + b"Content-Type: image/tiff\r\n\r\n" + page
+    body += f"\r\n--{boundary}--\r\n".encode()
+    api.call("POST", "/api/imports", raw=(f"multipart/form-data; boundary={boundary}", body))
+
+
+def read_disc(api: Any, image: Path, login: Callable[[], None]) -> str:
     """Plays the disc reader program for one disc; the id of the read disc."""
     from smoke import Api
 
@@ -569,6 +668,8 @@ def read_disc(api: Any, image: Path) -> str:
                 pass
             if at % 8192 == 0:
                 poll()
+            if at % (1 << 18) == 0:  # 512 MB
+                login()
     end = {"run": want[0]["run"], "outcome": "done"}
     agent.call("POST", f"/api/agent/discs/{disc}/finish", end)
     return str(disc)
@@ -581,14 +682,21 @@ def disc_scenario(
     settle: Callable[[str], list[str]],
     watch: Watch,
     raw: dict[str, Any],
+    login: Callable[[], None],
 ) -> list[str]:
     """Read, accept, export the disc of `make_disc`."""
     probe = Probe(api)
     probe.start()
+    page = image.with_name("page.tif")
+    pages = Pages(api, page.read_bytes(), raw) if raw["title"] else None
+    if pages:
+        pages.start()
     phases: dict[str, Any] = raw["phases"]
 
     def timed(name: str, run: Callable[[], list[str]]) -> list[str]:
         begun = time.time()
+        if pages:
+            pages.phase = name
         failed = run()
         phases[name] = (round(time.time() - begun, 1), watch.anon_peak(begun, time.time()))
         return failed
@@ -617,7 +725,7 @@ def disc_scenario(
 
     try:
         begun = time.time()
-        disc = read_disc(api, image)
+        disc = read_disc(api, image, login)
         phases["read"] = (round(time.time() - begun, 1), watch.anon_peak(begun, time.time()))
         failed = timed("list and check", lambda: settle("check")) or timed("import", import_all)
         out = api.call("GET", f"/api/discs/{disc}/photos")
@@ -626,10 +734,14 @@ def disc_scenario(
         raw["refused"] = {f["path"]: f["import_error"] for f in files if f["import_error"]}
         if raw["refused"] != {"DCIM/BOMB.PNG": "too_large"}:
             failed = [*failed, f"refused: {raw['refused']}"]
+        if raw["title"] and not failed:
+            failed = timed("faces in the video", lambda: look_for_faces(api, settle, raw))
         photos: list[dict[str, Any]] = []
         for status in ("ready", "review"):
             photos += api.call("GET", f"/api/photos?limit=500&status={status}")["items"]
+        photos = [p for p in photos if p["original"]]  # not those of the pages
         ids = [p["id"] for p in photos]
+        photos = [p for p in photos if p["media"] == "photo"]
         raw["photos"] = raw["import"]["added"]
         raw["faces"] = sum(len(api.call("GET", f"/api/photos/{i}/faces")) for i in ids)
         # the two large ones become corrected ones
@@ -642,14 +754,45 @@ def disc_scenario(
                 "dust", lambda: [f for i in big for f in fill_defect(base, api, i, settle)]
             )
         failed = failed or timed("export", lambda: send(api, ids, settle))
+        sent = api.call("GET", "/api/exports?limit=200")["items"]
+        raw["exports"] = sorted({f"{e['status']} {e['error'] or ''}".strip() for e in sent})
+        if not failed and (len(sent) < len(ids) or raw["exports"] != ["done"]):
+            failed = [f"{len(sent)} of {len(ids)} exports: {raw['exports']}"]
     finally:
-        probe.done.set()
-        probe.join()
+        for thread in (probe, pages):
+            if thread:
+                thread.done.set()
+                thread.join()
+    if pages:
+        raw["page_waits_s"] = waits = pages.waits()
+        sliced = [s for what, s in waits.items() if not what.endswith(", export")]
+        if not sliced or max(sliced) > SCAN_WAIT_S:
+            failed = [*failed, "a page waited too long"]
     raw["web"] = {"asked": probe.asked, "lost": probe.lost, "slowest_s": round(probe.slowest, 1)}
     raw["busy_s"] = {k: round(v, 1) for k, v in probe.busy.items()}
     if probe.lost or probe.slowest > ANSWER_S:
         failed = [*failed, "the web did not answer"]
     return failed
+
+
+def look_for_faces(api: Any, settle: Callable[[str], list[str]], raw: dict[str, Any]) -> list[str]:
+    """The video was looked through without (the default in low-memory mode); now with."""
+    [video] = [
+        p for p in api.call("GET", "/api/photos?limit=500")["items"] if p["media"] == "video"
+    ]
+    url, found = f"/api/photos/{video['id']}", {}
+    for faces in (False, True):
+        if faces:
+            api.call("POST", f"{url}/video/scan", {"faces": True})
+            if failed := settle("faces in the video"):
+                return failed
+        v = api.call("GET", url)["video"]
+        people = len(api.call("GET", f"{url}/faces"))
+        found[f"faces {'on' if faces else 'off'}"] = (v["scan"], v["duration_ms"], people)
+        if (v["scan"], v["faces"], bool(people)) != ("done", faces, faces):
+            return [f"video: {v}, {people} people"]
+    raw["video"] = found
+    return []
 
 
 def scenario(base: str, watch: Watch, made: Path, raw: dict[str, Any]) -> list[str]:
@@ -675,11 +818,17 @@ def scenario(base: str, watch: Watch, made: Path, raw: dict[str, Any]) -> list[s
     jobs: dict[str, Any] = raw["jobs"]
     during: dict[str, str] = raw["login_during"]
 
+    def login() -> None:
+        begun = time.time()
+        api.call("POST", "/api/login", {"password": PASSWORD})
+        raw["slowest_login_s"] = max(raw["slowest_login_s"], round(time.time() - begun, 1))
+
     asked: dict[str, float] = {}  # job -> the last login while it ran
     again = math.inf if raw["disc"] is None else 20  # the jobs of a disc run for minutes
 
     def settle(phase: str) -> list[str]:
         end, quiet = time.time() + PHASE_S + 20 * (raw["disc"] or 0), 0
+        end += 2 * raw["title"]  # MB
         while time.time() < end:
             items = api.call("GET", "/api/jobs?limit=200")["items"]
             jobs.update({j["id"]: j for j in items})
@@ -689,7 +838,7 @@ def scenario(base: str, watch: Watch, made: Path, raw: dict[str, Any]) -> list[s
                 if j["status"] == "running" and due:
                     during[j["id"]] = j["kind"]  # first: the spike may kill the API
                     asked[j["id"]] = time.time()
-                    api.call("POST", "/api/login", {"password": PASSWORD})
+                    login()
             busy = any(j["status"] in ("queued", "running") for j in items)
             quiet = 0 if busy else quiet + 1
             if quiet >= 6:
@@ -700,13 +849,9 @@ def scenario(base: str, watch: Watch, made: Path, raw: dict[str, Any]) -> list[s
     if failed := settle("first-start"):
         return failed
     if raw["disc"] is not None:
-        return disc_scenario(base, api, made, settle, watch, raw)
-    page, boundary = made.read_bytes(), "immascan" + uuid.uuid4().hex
-    head = f'--{boundary}\r\nContent-Disposition: form-data; name="files"; filename="page.tif"\r\n'
-    body = head.encode() + b"Content-Type: image/tiff\r\n\r\n" + page
-    body += f"\r\n--{boundary}--\r\n".encode()
+        return disc_scenario(base, api, made, settle, watch, raw, login)
     for _ in range(raw["pages"]):
-        api.call("POST", "/api/imports", raw=(f"multipart/form-data; boundary={boundary}", body))
+        send_page(api, made.read_bytes())
     failed = settle("page")
     photos = api.call("GET", "/api/photos?limit=200")["items"]
     raw["photos"] = len(photos)
@@ -741,8 +886,12 @@ def app(argv: list[str]) -> None:
     parser.add_argument("--dust", action="store_true")
     parser.add_argument("--review", action="store_true")
     parser.add_argument("--disc", type=int, metavar="N", help="a disc of N photos, not a page")
+    parser.add_argument("--title", default="0", metavar="MB[:MINUTES]", help="with a DVD title")
     parser.add_argument("-e", action="append", default=[], metavar="KEY=VALUE")
     opts = parser.parse_args(argv)
+    title, minutes = (int(n) for n in f"{opts.title}:60".split(":")[:2])
+    if title and opts.disc is None:
+        parser.error("--title needs --disc")
     scripts = Path(__file__).resolve().parent
     name = f"immascan-pi-{uuid.uuid4().hex[:8]}"
     raw: dict[str, Any] = {"image": opts.image, "mem_mb": opts.mem, "env": opts.e, "jobs": {}}
@@ -753,19 +902,27 @@ def app(argv: list[str]) -> None:
         "pages": opts.pages,
         "auto_colour": opts.auto_colour,
     }
+    raw |= {"title": title, "slowest_login_s": 0.0}
     raw |= {"disc": opts.disc, "phases": {}, "import": None}
     raw |= {"dust": opts.dust, "review": opts.review, "requests": {}, "low_memory": False}
     tmp = (
         tempfile.TemporaryDirectory()
     )  # the page or disc: drawn by the image, it has the libraries
+    root = subprocess.run(["docker", "info", "-f", "{{.DockerRootDir}}"], check=True,
+                          capture_output=True, text=True).stdout.strip()  # fmt: skip
+    if title and min(shutil.disk_usage(d).free for d in (root, tmp.name)) < 8 * title << 20:
+        sys.exit("too little free disk")
     indexer = ["-v", f"{scripts.parent / INDEXER}:/e2e/fake_indexer.py:ro"]
     cmd = ["docker", "run", "--rm", "--platform=linux/amd64", "-v", f"{scripts}:/b:ro", *indexer]
     cmd += ["-v", f"{scripts.parent / FACE_FIXTURE}:{FACE}:ro"]
     cmd += ["--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{tmp.name}:/w", opts.image]
     step, made = ("page", "page.tif") if opts.disc is None else (f"disc:{opts.disc}", "disc.img")
-    drawn = subprocess.run([*cmd, "python", "/b/pi_bench.py", step, "/w"], capture_output=True)
-    if drawn.returncode:
-        sys.exit(drawn.stderr.decode()[-2000:])
+    for part in (step, "page") if title else (step,):
+        drawn = subprocess.run([*cmd, "python", "/b/pi_bench.py", part, "/w"], capture_output=True)
+        if drawn.returncode:
+            sys.exit(drawn.stderr.decode()[-2000:])
+    if title:
+        add_title(Path(tmp.name), title, minutes)
     # /data is the image's VOLUME: an anonymous one, owned by its user, on disk (a tmpfs would
     # count against the cap); `rm -v` drops it
     cmd = ["docker", "run", "-d", "--platform=linux/amd64", "--name", name]
@@ -840,6 +997,9 @@ def app(argv: list[str]) -> None:
         print("Disc phases, (s, anon MB):", raw["phases"])
         print("Seconds a kind of job ran:", raw.get("busy_s"), "web:", raw.get("web"))
         print("Import:", raw["import"], "refused:", raw.get("refused"))
+    if title:
+        print("Pages waited, s:", raw.get("page_waits_s"), "slowest login:", raw["slowest_login_s"])
+        print("Video (state, ms, people):", raw.get("video"), "exports:", raw.get("exports"))
     if opts.review:
         print("Review requests, (s, anon MB):")
         for name, calls in raw["requests"].items():

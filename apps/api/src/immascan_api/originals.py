@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, get_args
+from typing import IO, Any, get_args
 
 from immascan_api import exiftool, lowmem
 from immascan_api.decode import PIXEL_LIMIT, Format, Unusable
@@ -172,15 +172,24 @@ TAGS = (
     "IFD0:Make", "IFD0:Model", "EXIF:DateTimeOriginal",
     "Composite:GPSLatitude", "Composite:GPSLongitude",  # signed; none without N/S and E/W
 )  # fmt: skip
+# local time first: `CreateDate` is UTC from some cameras and local from others, and nothing says
+# which
+VIDEO_DATES = ("CreationDate", "DateTimeOriginal", "CreateDate")
+VIDEO_TAGS = (
+    "QuickTime:CreationDate", "DateTimeOriginal", "QuickTime:CreateDate", "Make", "Model",
+    "Composite:GPSLatitude", "Composite:GPSLongitude",
+)  # fmt: skip
 DATE = re.compile(r"(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)", re.ASCII)
 EXIFTOOL_SECONDS, EXIFTOOL_OUTPUT = 60, 1 << 20
 
 
-def _exiftool(paths: list[Path]) -> dict[str, dict[str, Any]] | None:
+def _exiftool(
+    paths: list[Path], tags: tuple[str, ...] = TAGS, how: tuple[str, ...] = ("-fast2",)
+) -> dict[str, dict[str, Any]] | None:
     """The answer per path as given, None when the call as a whole failed. Bounded in time,
     memory and output: a tag can be as large as the file that holds it."""
-    args = ["-json", "-n", "-fast2", "-charset", "filename=utf8"]
-    args += [f"-{tag}" for tag in TAGS] + [str(p) for p in paths]
+    args = ["-json", "-n", *how, "-charset", "filename=utf8"]
+    args += [f"-{tag}" for tag in tags] + [str(p) for p in paths]
     try:
         _, out, _ = exiftool.run(*args, seconds=EXIFTOOL_SECONDS, output=EXIFTOOL_OUTPUT)
         # exit 1 is "one file had an error"; the others' answers are there. Numbers stay text.
@@ -240,17 +249,20 @@ def read_tags(paths: list[Path], between: Callable[[], None] = lambda: None) -> 
         for path in paths:
             between()
             found |= _exiftool([path]) or {}
-    out = {}
-    for path in paths:
-        doc = (found or {}).get(str(path), {})
-        lat, lon = _place(doc.get("GPSLatitude"), doc.get("GPSLongitude"))
-        out[path] = Tags(
-            _taken(doc.get("DateTimeOriginal")),
-            _camera(doc.get("Make"), doc.get("Model")),
-            lat,
-            lon,
-        )
-    return out
+    return {path: _tags((found or {}).get(str(path), {}), ("DateTimeOriginal",)) for path in paths}
+
+
+def _tags(doc: dict[str, Any], dates: tuple[str, ...]) -> Tags:
+    taken = next((d for name in dates if (d := _taken(doc.get(name)))), None)
+    place = _place(doc.get("GPSLatitude"), doc.get("GPSLongitude"))
+    return Tags(taken, _camera(doc.get("Make"), doc.get("Model")), *place)
+
+
+def read_video_tags(path: Path) -> Tags:
+    """As `read_tags`, of a video: what its header or its first frames say. Not with -fast2, which
+    leaves out what an MP4 has behind its pictures."""
+    found = _exiftool([path], VIDEO_TAGS, ("-api", "largefilesupport=1")) or {}
+    return _tags(found.get(str(path), {}), VIDEO_DATES)
 
 
 # --- a damaged copy and a whole one ---
@@ -259,20 +271,26 @@ def read_tags(paths: list[Path], between: Callable[[], None] = lambda: None) -> 
 def completes(whole: Iterator[bytes], partial: Path, bad: Spans) -> bool:
     """`whole` is the file that `partial` was before it lost the ranges in `bad` (in order, as
     `disc_files.ordered` checks): same length, same bytes everywhere else."""
-    at = i = 0
     with partial.open("rb") as f:
-        for block in whole:
-            ours, n = bytearray(f.read(len(block))), len(block)
-            if len(ours) != n:
-                return False
-            while i < len(bad) and bad[i][0] < at + n:
-                start, end = bad[i][0] - at, bad[i][0] + bad[i][1] - at
-                a, b = max(start, 0), min(end, n)
-                ours[a:b] = block[a:b]
-                if end > n:
-                    break  # it goes on in the next block
-                i += 1
-            if ours != block:
-                return False
-            at += n
-        return not f.read(1)
+        return agrees(whole, f, bad) and not f.read(1)
+
+
+def agrees(blocks: Iterator[bytes], f: IO[bytes], bad: Spans, at: int = 0) -> bool:
+    """`f` has these bytes from `at` on, whatever is in its ranges `bad`."""
+    f.seek(at)
+    i = next((i for i, (start, n) in enumerate(bad) if start + n > at), len(bad))
+    for block in blocks:
+        ours, n = bytearray(f.read(len(block))), len(block)
+        if len(ours) != n:
+            return False
+        while i < len(bad) and bad[i][0] < at + n:
+            start, end = bad[i][0] - at, bad[i][0] + bad[i][1] - at
+            a, b = max(start, 0), min(end, n)
+            ours[a:b] = block[a:b]
+            if end > n:
+                break  # it goes on in the next block
+            i += 1
+        if ours != block:
+            return False
+        at += n
+    return True

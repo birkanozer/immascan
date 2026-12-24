@@ -20,6 +20,7 @@
 !apps/ripper/desktop
 !apps/ripper/agent
 !docker/build-ripper.sh
+!docker/build-ffmpeg.sh
 !LICENSE.md
 !deploy/compose.yaml
 !docker/entrypoint.sh

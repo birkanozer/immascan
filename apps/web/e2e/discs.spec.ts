@@ -237,7 +237,7 @@ test('pair a computer, read a disc, stop, continue, retry, files, delete', async
 
     // the files: counts, kinds, condition, load more
     await expect(page.getByText('Preparing the file list…')).toHaveCount(0, {timeout: 30_000});
-    const files = page.locator('section', {has: page.getByRole('heading', {name: 'Files', exact: true})}); // "Photos" has such chips too
+    const files = page.locator('section', {has: page.getByRole('heading', {name: 'Files', exact: true})}); // "Photos and videos" has such chips too
     await expect(files.getByText('131 whole')).toBeVisible();
     await expect(files.getByText('1 partly recovered')).toBeVisible();
     const notice = page.getByText('Some files on this disc may be missing from the list');
@@ -307,18 +307,22 @@ const TEXT = {
   en: {
     password: 'Password', login: 'Log in', disc: 'Disc', read: 'Read disc', back: '← All discs',
     fresh: '6 photos will be imported.', accept: 'Accept all (EXIF date and place)', added: '6 photos imported.',
-    known: '6 photos are already in ImmaScan. There is nothing new to import.',
+    known: '6 photos are already in ImmaScan and will be skipped.', film: '1 video will be imported.', one: 'Review one by one', filmAdded: '1 video imported.',
+    faces: 'Faces', face: /^Face 1, unnamed/, named: /^Face 1: Ada Test ✓/, newPerson: 'New person', create: 'Create and assign', ready: /^Ready ✓/,
+    openVideo: 'Open video 1 large, 8 seconds', videos: 'Videos are sent as MP4 or MOV',
     review: 'Review', nothingToReview: 'Nothing to review.', gallery: 'Gallery', open: /^Open photo \d+ large$/,
-    export: 'Export', sent: '6 of 6 done, 0 failed', failed: '0 of 6 done, 6 failed', retry: 'Retry failed', target: /^Target( |$)/,
-    exported: /^Every photo of this disc has been exported or deleted by you\./,
+    export: 'Export', sent: '7 of 7 done, 0 failed', failed: '0 of 7 done, 7 failed', retry: 'Retry failed', target: /^Target( |$)/,
+    exported: /^Every photo( and video)? of this disc has been exported or deleted by you\./,
   },
   tr: {
     password: 'Parola', login: 'Giriş yap', disc: 'Disk', read: 'Diski oku', back: '← Tüm diskler',
     fresh: '6 fotoğraf içe aktarılacak.', accept: 'Hepsini kabul et (EXIF tarihi ve yeri)', added: '6 fotoğraf içe aktarıldı.',
-    known: "6 fotoğraf zaten ImmaScan'de. İçe aktarılacak yeni fotoğraf yok.",
+    known: "6 fotoğraf zaten ImmaScan'de, atlanacak.", film: '1 video içe aktarılacak.', one: 'Tek tek incele', filmAdded: '1 video içe aktarıldı.',
+    faces: 'Yüzler', face: /^Yüz 1, adsız/, named: /^Yüz 1: Ada Test ✓/, newPerson: 'Yeni kişi', create: 'Oluştur ve ata', ready: /^Hazır ✓/,
+    openVideo: '1. videoyu büyük aç, 8 saniye', videos: 'Videolar MP4, MOV',
     review: 'İncele', nothingToReview: 'İncelenecek fotoğraf yok.', gallery: 'Galeri', open: /^\d+\. fotoğrafı büyük aç$/,
-    export: 'Dışa aktar', sent: '6 / 6 tamamlandı, 0 başarısız', failed: '0 / 6 tamamlandı, 6 başarısız', retry: 'Başarısızları yeniden dene', target: /^Hedef( |$)/,
-    exported: /^Bu diskteki tüm fotoğrafları dışa aktardınız veya sildiniz\./,
+    export: 'Dışa aktar', sent: '7 / 7 tamamlandı, 0 başarısız', failed: '0 / 7 tamamlandı, 7 başarısız', retry: 'Başarısızları yeniden dene', target: /^Hedef( |$)/,
+    exported: /^Bu diskteki tüm (fotoğrafları|fotoğraf ve videoları) dışa aktardınız veya sildiniz\./,
   },
 } as const;
 
@@ -326,10 +330,11 @@ const TEXT = {
 const pictureOf = (jpeg: Buffer) => sha256(jpeg.subarray(jpeg.indexOf(Buffer.from([0xff, 0xda]))));
 
 // The photos of a disc become Ready photos in one step and go out with the pictures that were on it; another disc
-// with the same photos brings nothing new. Uses the target flow.spec.ts left, whose folder is a file at first, so
+// with the same photos brings only its film, a DVD title: it is looked through, the person in it gets a name, and the
+// name is in the MP4 that goes out. Uses the target flow.spec.ts left, whose folder is a file at first, so
 // the photos fail and "Retry failed" sends them. Leaves nothing in Review.
 for (const [lang, label, copy] of [['en', 'SUMMER_2009', 'SUMMER_COPY'], ['tr', 'YAZ_2009', 'YAZ_KOPYA']] as const)
-  test(`accept the photos of a disc, export them, read a copy of the disc (${lang})`, async ({page, playwright, baseURL}) => {
+  test(`accept the photos of a disc, read a copy of the disc with a film, name who is in it, export all (${lang})`, async ({page, playwright, baseURL}) => {
     const t = TEXT[lang];
     const headers = {'X-ImmaScan': '1'};
     const http = await playwright.request.newContext({baseURL, extraHTTPHeaders: headers});
@@ -372,14 +377,41 @@ for (const [lang, label, copy] of [['en', 'SUMMER_2009', 'SUMMER_COPY'], ['tr', 
       await expect(page.getByRole('button', {name: t.open})).toHaveCount(6);
       await expectAccessible(page);
 
-      // another disc with the same photos
+      // another disc with the same photos, and a film
       const {image, files} = reader.disc;
       reader.eject();
       const second = await read(copy);
       await expect(page.getByText(t.known)).toBeVisible({timeout: 60_000});
-      await expect(page.getByRole('button', {name: t.accept})).toHaveCount(0);
+      await expect(page.getByText(t.film)).toBeVisible();
+      await page.getByRole('button', {name: t.one}).click();
+      await expect(page.getByText(t.filmAdded)).toBeVisible({timeout: 90_000});
       if (lang === 'en') await checkLooks(page, `/discs/?id=${second}`);
       reader.eject();
+
+      // it alone waits in Review; who is in it shows up when it has been looked through
+      const person = page.locator('.video-faces button').first();
+      if (lang === 'tr') {
+        await page.setViewportSize({width: 390, height: 844});
+        await page.emulateMedia({colorScheme: 'dark'});
+      }
+      await page.goto(`/${lang}/review/`);
+      await page.getByRole('tab', {name: t.faces}).click();
+      await person.click({timeout: 90_000});
+      await expect(page.getByRole('tab')).toHaveCount(2);
+      await expect(person).toHaveText(t.face);
+      await expectAccessible(page);
+      await page.getByLabel(t.newPerson).fill('Ada Test');
+      await page.getByRole('button', {name: t.create}).click();
+      await expect(person).toHaveText(t.named);
+      await page.getByRole('button', {name: t.ready}).click();
+      await expect(page.getByText(t.nothingToReview)).toBeVisible();
+      await page.goto(`/${lang}/gallery/`);
+      await page.getByRole('main').getByRole('combobox').first().selectOption({label: copy});
+      await page.getByRole('button', {name: t.openVideo}).click();
+      await expect(page.getByRole('dialog').locator('a[download]')).toBeVisible(); // no browser plays a DVD's film
+      await expectAccessible(page);
+      await page.emulateMedia({colorScheme: 'light'});
+      await page.setViewportSize({width: 1280, height: 720});
 
       rmSync(out, {recursive: true, force: true});
       writeFileSync(out, 'not a folder');
@@ -387,7 +419,9 @@ for (const [lang, label, copy] of [['en', 'SUMMER_2009', 'SUMMER_COPY'], ['tr', 
       await page.evaluate(() => sessionStorage.setItem('export-job', '019b0000-0000-7000-8000-000000000000'));
       await page.goto(`/${lang}/export/`);
       await page.getByRole('combobox', {name: t.target}).selectOption({label: 'Engelli'});
-      await expect(page.getByRole('checkbox', {checked: true})).toHaveCount(6);
+      await expect(page.getByRole('checkbox', {checked: true})).toHaveCount(7);
+      await expect(page.getByText(t.videos)).toBeVisible();
+      await expectAccessible(page);
       await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
       await page.getByRole('button', {name: t.export, exact: true}).click();
       await expect(page.getByText(t.failed)).toBeVisible({timeout: 90_000});
@@ -396,7 +430,11 @@ for (const [lang, label, copy] of [['en', 'SUMMER_2009', 'SUMMER_COPY'], ['tr', 
       await page.getByRole('button', {name: t.retry}).click();
       await expect(page.getByText(t.sent)).toBeVisible({timeout: 90_000});
       await expect(page.getByRole('button', {name: t.retry})).toHaveCount(0);
-      const sent = readdirSync(out);
+      const sent = readdirSync(out).filter((f) => f.endsWith('.jpg'));
+      const [film, ...others] = readdirSync(out).filter((f) => !sent.includes(f));
+      expect(film).toMatch(/\.mp4$/);
+      expect(others).toEqual([]);
+      expect(execFileSync('exiftool', ['-s3', '-VideoFrameRate', '-XMP-iptcExt:PersonInImage', join(out, film)]).toString()).toBe('25\nAda Test\n');
       expect(sent.map((f) => pictureOf(readFileSync(join(out, f)))).sort()).toEqual(
         files.map(([, size, first]) => pictureOf(image.subarray(first * 2048, first * 2048 + size))).sort(),
       );
@@ -408,7 +446,7 @@ for (const [lang, label, copy] of [['en', 'SUMMER_2009', 'SUMMER_COPY'], ['tr', 
       }
     } finally {
       reader?.stop();
-      for (const [list, items] of [['/api/discs', 'discs'], ['/api/agents', 'agents']] as const) {
+      for (const [list, items] of [['/api/discs', 'discs'], ['/api/agents', 'agents'], ['/api/people', 'people']] as const) {
         const body = await (await page.request.get(list)).json();
         for (const {id} of (Array.isArray(body) ? body : (body[items] ?? body.items)) as {id: string}[]) await page.request.delete(`${list}/${id}`, {headers});
       }

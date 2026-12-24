@@ -78,6 +78,7 @@ def clear_photos(db: Session, data: Path, photo_ids: list[str], any_status: bool
         _unlink(data, rel)
     for p in photos:  # preview, dust mask and the rest of photos/<id>/
         _rmtree(data, f"photos/{p.id}")
+        _rmtree(data, f"work/{p.id}")  # a video's: with the faces found so far
     return len(photos)
 
 

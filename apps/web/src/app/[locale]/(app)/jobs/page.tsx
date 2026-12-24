@@ -3,8 +3,10 @@ import {useInfiniteQuery, useMutation, useQueryClient} from '@tanstack/react-que
 import {useFormatter, useTranslations} from 'next-intl';
 import {useId, useState} from 'react';
 import {Err} from '@/components/err';
+import {Link} from '@/i18n/navigation';
 import {api} from '@/lib/api';
-import {errorKey} from '@/lib/errors';
+import {errorCode, errorKey} from '@/lib/errors';
+import {JOB_KEY} from '@/lib/export';
 import {type JobRow, jobsPath} from '@/lib/jobs';
 import {jobActive, type JobStatus, type WorkerState} from '@/lib/scan';
 
@@ -60,6 +62,13 @@ export default function Jobs() {
         </div>
       </div>
       <Err error={error} />
+      {!jobs.error && retry.error && errorCode(retry.error) === 'nothing_to_retry' && (
+        <p>
+          <Link href="/export" onClick={() => sessionStorage.setItem(JOB_KEY, retry.variables)}>
+            {t('jobs.toExport')}
+          </Link>
+        </p>
+      )}
       {jobs.isSuccess && !items.length && <p>{t('jobs.empty')}</p>}
       {items.length > 0 && (
         <div className="scroll" role="region" tabIndex={0} aria-label={t('nav.jobs')}>

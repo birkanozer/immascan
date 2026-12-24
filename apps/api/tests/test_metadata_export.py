@@ -1200,3 +1200,8 @@ def test_a_mixed_set_comes_out_the_same_from_one_exiftool(tmp_path: Path) -> Non
     with exiftool.keep():
         assert [one(*x) for x in todo] == alone
         assert [one(*x) for x in todo[::-1]] == alone[::-1]
+
+
+def test_turkish_letters_are_one_name() -> None:
+    for a, b in (("IŞIL", "Işıl"), ("İbrahim", "ibrahim"), ("ışıl", "IŞIL")):
+        assert metadata._names_one(a, metadata._parts(b))

@@ -42,6 +42,8 @@ from immascan_api import (
     split,
     support,
     tiles,
+    video_scan,
+    videos,
     zygote,
 )
 from immascan_api.config import Settings
@@ -102,6 +104,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     disc_files.queue_missing_hashes(engine)
     if settings.dispatch == "api":  # else a worker container may be importing
         disc_photos.sweep_all(engine)
+        video_scan.sweep(engine)
+    video_scan.resume(engine)
     orientation.queue_first_benchmark(engine)  # which orientation model, once
     # dispatch=worker: a worker container runs the rest (`python -m immascan_api.worker`)
     only = Job.kind.in_(jobs.PINNED) if settings.dispatch == "worker" else None
@@ -163,6 +167,8 @@ def create_app() -> FastAPI:
     app.include_router(disc_photos.router)  # before discs: /discs/photos is no disc id
     app.include_router(discs.router)
     app.include_router(disc_files.router)
+    app.include_router(video_scan.router)
+    app.include_router(videos.router)
 
     @app.exception_handler(HTTPException)
     async def http_problem(_: Request, exc: HTTPException) -> JSONResponse:

@@ -19,7 +19,7 @@ from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import imaging, jobs, lowmem, restore, runners
+from immascan_api import imaging, jobs, lowmem, photo_meta, restore, runners
 from immascan_api.auth import require_session, room, with_room
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine
@@ -33,6 +33,7 @@ from immascan_api.models import (
     Photo,
     PhotoFace,
     Setting,
+    Video,
 )
 from immascan_api.outbound import Device
 
@@ -640,13 +641,20 @@ def add_face(
     crop: np.ndarray[Any, Any],
     vec: Vector | None,
     confirmed: bool,
+    *,
+    at_ms: int | None = None,
+    seconds: int | None = None,
 ) -> PhotoFace:
+    """`at_ms` and `seconds`: see `PhotoFace`, for videos."""
     sample = FaceSample(crop_path="", source_photo_id=photo.id)
     db.add(sample)
     db.flush()
     sample.crop_path = f"faces/{sample.id}.png"
     store_vector(db, sample.id, vec)
-    face = PhotoFace(photo_id=photo.id, box=box, sample_id=sample.id, confirmed=confirmed)
+    face = PhotoFace(
+        photo_id=photo.id, box=box, sample_id=sample.id, confirmed=confirmed,
+        at_ms=at_ms, seconds=seconds,
+    )  # fmt: skip
     db.add(face)
     db.flush()
     # shortcut: the PNG lands before the caller commits, so a crash in between leaves a crop only
@@ -807,7 +815,12 @@ def re_embed(payload: dict[str, Any]) -> None:
 
 
 def enqueue_detect(db: Session, photo_id: str) -> Job:
-    """Queue a detection for the photo unless one is already waiting."""
+    """Queue a detection for the photo unless one is already waiting; a video is looked through
+    again for its faces."""
+    if db.get(Video, photo_id) is not None:
+        from immascan_api import video_scan  # it imports this module
+
+        return video_scan.look(db, photo_id, faces=True)
     # shortcut: two jobs may run at once when IMMASCAN_WORKERS > 1, a rare doubled box
     return jobs.enqueue_once(db, "photo_faces", photo_id)
 
@@ -846,12 +859,15 @@ class FaceOut(BaseModel):
     stage: str
     confirmed: bool
     auto_person_id: str | None  # an automatic guess, shown as "auto" until confirmed or changed
+    at_ms: int | None  # in a video: the frame of `box`, and about how long the face is on screen
+    seconds: int | None
 
 
 def _out(face: PhotoFace, sample: FaceSample) -> FaceOut:
     return FaceOut(
         id=face.id, box=Box(**face.box), sample_id=sample.id, person_id=sample.person_id,
         stage=sample.stage, confirmed=face.confirmed, auto_person_id=face.auto_person_id,
+        at_ms=face.at_ms, seconds=face.seconds,
     )  # fmt: skip
 
 
@@ -876,7 +892,7 @@ def list_faces(photo_id: str, db: Db) -> list[FaceOut]:
         select(PhotoFace, FaceSample)
         .join(FaceSample, FaceSample.id == PhotoFace.sample_id)
         .where(PhotoFace.photo_id == photo_id)
-        .order_by(PhotoFace.id)
+        .order_by(PhotoFace.seconds.desc(), PhotoFace.id)  # a photo's have no seconds
     )
     return [_out(f, s) for f, s in rows]
 
@@ -889,6 +905,7 @@ class NewFace(BaseModel):
 @router.post("/photos/{photo_id}/faces", status_code=201, dependencies=[Depends(with_room)])
 def add_manual_face(photo_id: str, body: NewFace, db: Db) -> FaceOut:
     photo = _photo(db, photo_id)
+    photo_meta.no_video(photo)
     data = Settings.from_env().data
     box = body.box.model_dump()
     crop = manual_crop(_in_request(data, photo), box)
@@ -918,6 +935,7 @@ class FacePatch(BaseModel):
 def patch_face(face_id: str, body: FacePatch, db: Db) -> FaceOut:
     face, sample = get_face(db, face_id)
     if body.box is not None:  # a moved box is a new picture: new crop, new vector
+        photo_meta.no_video(_photo(db, face.photo_id))  # its frame is not kept
         data = Settings.from_env().data
         with room(db):
             face, sample = get_face(db, face_id)  # it may have gone while this waited

@@ -1,13 +1,14 @@
-"""Fail when a tracked image file lacks a licence line in its folder's SOURCES.md."""
+"""Fail when a tracked image or video file lacks a licence line in its folder's SOURCES.md."""
 
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-IMAGE_EXTS = {
+MEDIA_EXTS = {
     ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".gif", ".heic",
     ".svg", ".avif", ".bmp", ".jxl", ".ico",
+    ".vob", ".avi", ".mts", ".mp4", ".mov", ".wmv", ".xz",
 }  # fmt: skip
 SKIP_DIRS = {".git", "node_modules", ".venv"}
 
@@ -39,7 +40,7 @@ def repo_files(repo: Path) -> list[Path]:
 def find_offenders(repo: Path) -> list[Path]:
     # tracked plus untracked-not-ignored: a new image fails before it is committed, not after
     files = (p for p in repo_files(repo) if p.is_file())
-    return sorted(p for p in files if p.suffix.lower() in IMAGE_EXTS and not documented(p))
+    return sorted(p for p in files if p.suffix.lower() in MEDIA_EXTS and not documented(p))
 
 
 if __name__ == "__main__":

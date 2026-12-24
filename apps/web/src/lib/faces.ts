@@ -4,8 +4,11 @@ import {ApiError} from './api';
 export type Box = {x: number; y: number; w: number; h: number};
 export type Stage = 'childhood' | 'youth' | 'adulthood' | 'unknown';
 export const stages: Stage[] = ['childhood', 'youth', 'adulthood', 'unknown'];
-/** `auto_person_id`: an automatic, unconfirmed tag (shown as "auto"; never a recognition sample). */
-export type Face = {id: string; box: Box; sample_id: string; person_id: string | null; stage: Stage; confirmed: boolean; auto_person_id: string | null};
+/** `auto_person_id`: an automatic, unconfirmed tag (shown as "auto"; never a recognition sample). A person in a
+ * video, null in a photo: `at_ms`, where they are first seen, and `seconds`, about how long they are on screen. */
+export type Face = {id: string; box: Box; sample_id: string; person_id: string | null; stage: Stage; confirmed: boolean; auto_person_id: string | null; at_ms: number | null; seconds: number | null};
+/** Runs a request about a face, shows its error and loads the faces again. */
+export type FaceAct = <T>(work: () => Promise<T>) => Promise<T | undefined>;
 export type Suggestion = {person_id: string; score: number; band: 'likely' | 'maybe'};
 export type Person = {id: string; name: string; note: string | null; birth_year: number | null; birth_month: number | null; birth_day: number | null; samples: Record<Stage, number>};
 

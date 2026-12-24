@@ -15,6 +15,7 @@ import logging
 import mmap
 import re
 import tempfile
+import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -157,6 +158,7 @@ JPEG_PICTURE = {*range(0xC0, 0xD0), 0xDB, 0xDC, 0xDD, 0xDE, 0xDF}
 PNG_PICTURE = b"IHDR PLTE IDAT IEND tRNS cHRM gAMA iCCP sBIT sRGB cICP pHYs bKGD".split()
 TAG_BLOCK = re.compile(rb"Exif\0\0|http://ns\.adobe\.com/|Photoshop 3\.0\0")
 
+CONTROLS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffe\uffff]")  # no XML can hold them
 COORDINATES = re.compile(r"^-?\d+(\.\d+)?, ?-?\d+(\.\d+)?$")  # a place named by the map picker
 
 
@@ -340,7 +342,18 @@ def build_tags(
                 for f in faces
             ],
         }
-    return tags
+    return dict(_clean(tags))
+
+
+def _clean(v: Any) -> Any:
+    """`v` without `CONTROLS`, and without what was nothing else."""
+    if isinstance(v, str):
+        return CONTROLS.sub("", v)
+    if isinstance(v, list):
+        return [c for x in v if (c := _clean(x)) != ""]
+    if isinstance(v, dict):
+        return {k: c for k, x in v.items() if (c := _clean(x)) != ""}
+    return v
 
 
 def _literal(v: Any) -> Any:
@@ -355,13 +368,15 @@ def _literal(v: Any) -> Any:
     return v
 
 
-def _exiftool(*args: str, strict: bool = True, edit: bool = False) -> str:
+def _exiftool(
+    *args: str, strict: bool = True, edit: bool = False, seconds: float = exiftool.SECONDS
+) -> str:
     """Its output. Not `strict`: the caller finds out what was refused. `edit`: it may take more
     memory, unless there is little."""
     memory = EDIT_MEMORY if edit and not lowmem.active() else None
     charsets = ("-charset", "filename=utf8", "-charset", "exif=utf8")
     try:
-        code, out, err = exiftool.run(*charsets, *args, memory=memory)
+        code, out, err = exiftool.run(*charsets, *args, memory=memory, seconds=seconds)
     except exiftool.ExiftoolError as e:
         raise MetadataError(f"exiftool: {e}") from e
     if not strict:
@@ -374,14 +389,23 @@ def _exiftool(*args: str, strict: bool = True, edit: bool = False) -> str:
     return out
 
 
-def _put(src: Path, dst: Path, tags: dict[str, Any], *args: str, strict: bool = True) -> None:
-    """Write `src` with `args` and then `tags` to `dst`."""
+def _put(
+    src: Path | None,
+    dst: Path,
+    tags: dict[str, Any],
+    *args: str,
+    strict: bool = True,
+    seconds: float = exiftool.SECONDS,
+) -> None:
+    """Write `src` with `args` and then `tags` to `dst`; without `src` a new file, an XMP."""
     with tempfile.TemporaryDirectory() as tmp:
         spec = Path(tmp) / "tags.json"
-        spec.write_text(json.dumps([{"SourceFile": "*", **_literal(tags)}]), encoding="utf-8")
+        # not ASCII: exiftool reads the two halves of an escaped emoji as "??????"
+        text = json.dumps([{"SourceFile": "*", **_literal(tags)}], ensure_ascii=False)
+        spec.write_text(text, encoding="utf-8")
         try:
-            to = ("-o", str(dst), str(src))
-            _exiftool(*args, f"-json={spec}", *to, strict=strict, edit=True)
+            to = ("-o", str(dst), *([str(src)] if src else []))
+            _exiftool(*args, f"-json={spec}", *to, strict=strict, edit=True, seconds=seconds)
         finally:
             if REGION_INFO in tags:
                 # once it wrote this structure, a kept exiftool reads the fields of the next one
@@ -536,10 +560,60 @@ def _bare(src: Path, dst: Path) -> None:
             out.write(raw[start:end])
 
 
+UNMARKED = str.maketrans({"ø": "o", "ł": "l", "đ": "d", "æ": "ae"})  # these have no mark to drop
+CODE_PAGES = ("utf-8", "cp1254", "cp1252", "cp1251", "cp1253", "cp1255", "cp1256")
+
+
+def _alike(text: str) -> str:
+    """For comparing names: without case, and with one letter for the Turkish İ, I, ı and i."""
+    return text.casefold().replace("i\u0307", "i").replace("ı", "i")
+
+
+def _plain(text: str) -> str:
+    """Without the marks of its letters: "Ayşe" is "ayse"."""
+    split = unicodedata.normalize("NFKD", _alike(text)).translate(UNMARKED)
+    return "".join(c for c in split if not unicodedata.combining(c))
+
+
+def _words(name: str) -> set[str]:
+    """What stands for the person in a title: all of the name, and each longer word of it."""
+    whole = {p.strip() for p in re.split(r"[|/;]", unicodedata.normalize("NFC", name))}
+    words = {w for p in whole for w in re.findall(r"[^\W\d_]{3,}", p)}
+    return {p for p in whole if p.strip(" -")} | words
+
+
+def _pattern(word: str) -> str:
+    """Finds `word` at the start of a word in a text that may be in an old code page: a letter that
+    is not ASCII, or that has a Turkish twin, may read as "?" there, or as two of them from UTF-8.
+    Never both in one text: with `{1,2}` a run of "?" would take a time without end."""
+    ways = []
+    for lost in (r"\?", r"\?{2}"):
+        letters = ((c, re.escape(_plain(c))) for c in word)
+        ways.append("".join(f"(?:{p}|{lost})" if p == "i" or c > "\x7f" else p for c, p in letters))
+    return rf"(?<![^\W\d_])(?:{'|'.join(ways)})"
+
+
+def _readings(text: str) -> Iterator[str]:
+    """`text`, and what it may be when a program wrote it in another code page than Latin 1."""
+    yield text
+    yield re.sub(r"[^\x00-\x7f]", "?", text)
+    with contextlib.suppress(UnicodeEncodeError):  # it has other letters: it was read right
+        raw = b"".join(c.encode("latin-1" if c <= "\xff" else "cp1252") for c in text)
+        for page in CODE_PAGES:
+            yield raw.decode(page, "replace")
+
+
+def _says(text: str, name: re.Pattern[str]) -> bool:
+    """Whether `name` is in `text`. A run of unreadable letters alone is no name: else every title
+    in another alphabet would be one."""
+    readings = (_plain(t) for line in text.split("\n") for t in _readings(line))
+    return any(re.search(r"\w", m[0]) for t in readings for m in name.finditer(t))
+
+
 def _parts(value: str) -> set[str]:
     """A name or keyword for comparing: all of it, and each part of a tree or a list."""
     parts = (value, *re.split(r"[|/;]", value))
-    return {p.strip().casefold() for p in parts if p.strip(" -")}  # "---": a camera's empty name
+    return {_alike(p.strip()) for p in parts if p.strip(" -")}  # "---": a camera's empty name
 
 
 def _names_one(value: str, names: set[str]) -> bool:
@@ -849,3 +923,225 @@ def write_original(
     finally:
         plain.unlink(missing_ok=True)
     return out
+
+
+# --- videos (m37) --------------------------------------------------------------------------
+
+VIDEO = ("-api", "largefilesupport=1")  # over 4 GB
+# without -ee, which reads what lies between the pictures; a position as a signed number
+# text that is not UTF-8 comes as Latin 1, as exiftool itself reads that of an AVI: `_readings`
+LATIN = "Filter=s/^/=/; utf8::encode($_) unless utf8::decode(my $t = $_)"
+READ_VIDEO = (
+    *VIDEO, *(LATIN if a == READ[1] else a for a in READ_ALL if a != "-ee"), "-c", "%+.7f",
+)  # fmt: skip
+VIDEO_CAPTIONS = {"XMP-dc:Description"} | _keys("""
+    ItemList Description Comment
+    Keys Description Comment
+    UserData Description Comment
+""")
+# what comes along into a new container when something else of the file has to go
+VIDEO_CAMERA = {f"{g}:{n}" for g in ("ItemList", "Keys", "UserData")
+                for n in ("Make", "Model", "Software")}  # fmt: skip
+VIDEO_TEXTS = {f"{g}:{n}" for g in ("ItemList", "Keys", "UserData")
+               for n in ("Title", "Artist", "Author", "Copyright")}  # fmt: skip
+VIDEO_DATES = ("CreateDate", "ModifyDate", "TrackCreateDate", "MediaCreateDate")
+POSITIONS = {"GPSCoordinates", "GPSLatitude", "LocationInformation", "Location"}
+CREDIT = re.compile(r"\w*(Artist|Author|Copyright|Director|Producer|Performer|Composer|Writer)s?")
+# what the muxer itself writes into a video made anew
+MUXER = {"ItemList:Encoder", "UserData:SoftwareVersion", "XMP-x:XMPToolkit"}
+HANDLERS = {"VideoHandler", "SoundHandler", "DataHandler"}
+YEAR = re.compile(r"\b(1[89]|20)\d\d")
+NO_DATE = "0000:00:00 00:00:00"
+
+
+def video_seconds(path: Path) -> float:
+    """What exiftool may take to read or copy a video."""
+    return exiftool.SECONDS + path.stat().st_size / 5e6
+
+
+def read_video(path: Path, *args: str) -> Tags:
+    """The tags of a video or its sidecar."""
+    out = _exiftool(*READ_VIDEO, *args, str(path), strict=False, seconds=video_seconds(path))
+    docs = _documents(out)
+    if not docs:
+        raise MetadataError("exiftool: no answer")
+    return _tags(docs[0])[0]
+
+
+def read_piece(path: Path) -> list[Tags]:
+    """The tags of a short piece of a video, and those inside its picture stream. No answer is an
+    error: the caller must know that nobody looked."""
+    docs = _documents(_exiftool(*READ_ALL, str(path)))
+    if len(docs) != 1 or not any(tags := _tags(docs[0])):
+        raise MetadataError("exiftool: nothing read")
+    return list(tags)
+
+
+def takes_back(photo: Photo, *, strip: bool) -> bool:
+    """Whether a date, place or name that a disc photo's file may have is not to go out."""
+    return strip or not (keeps_date(photo) and keeps_place(photo))
+
+
+TEXT_LIMIT = 100_000  # characters of a file's tags that are searched for names
+
+
+def holds_back(photo: Photo, own: Tags, people: Iterable[str], *, strip: bool) -> bool:
+    """Whether a video with the tags `own` has something that `takes_back` is about. A date that was
+    only corrected does not count: the sidecar has the right one. `people`: whom the user named."""
+    undated = photo.date_kind == "none" and not keeps_date(photo)
+    if strip and _own_names(Own(own, {})):
+        return True  # before anything is searched: a hostile file may name thousands
+    names = {w for n in people for w in _words(n)} if strip else set()
+    named = [re.compile(_pattern(n)) for n in names]
+    if named and sum(len(v) for t in own.values() for v in t.values) > TEXT_LIMIT:
+        return True  # not searched: that would take minutes
+    for key, tag in own.items():
+        name, text = key.split(":")[1], "\n".join(tag.values)
+        if undated and (tag.topic == "Time" or name in ("Year", "Period")) and YEAR.search(text):
+            return True
+        if text.strip(" -0.:Z\n") and (
+            (not keeps_place(photo) and (tag.topic == "Location" or name in POSITIONS))
+            or (
+                strip and (tag.topic == "Author" or NAMES.fullmatch(name) or CREDIT.fullmatch(name))
+            )
+            or (name not in ("Make", "Model") and any(_says(text, n) for n in named))
+        ):
+            return True
+    return False
+
+
+def came_through(found: Tags, ours: Iterable[str] = (), date: str = NO_DATE) -> list[str]:
+    """What a video made anew without texts, which has the tags `found`, has beside `ours`."""
+    ours, left = MUXER | set(ours), []
+    for key, tag in found.items():
+        group, name = key.split(":")
+        if not re.fullmatch(r"QuickTime|Track\d+", group):
+            fine = key in ours
+        elif name == "HandlerDescription":
+            fine = HANDLERS.issuperset(tag.values)
+        else:  # else how the streams lie in it
+            fine = tag.topic != "Time" or {NO_DATE, date}.issuperset(tag.values)
+        left += [] if fine else [key]
+    return left
+
+
+def video_loses(photo: Photo, own: Tags, *, strip: bool) -> bool:
+    """`_removes` for an MP4 or MOV with the tags `own`: whether a value of the file has to go. One
+    that the file never had is only added."""
+    assert photo.original is not None
+    dated = photo.original.taken_at or any(
+        v.strip(" 0:") for t in own.values() if t.topic == "Time" for v in t.values
+    )
+    placed = photo.original.lat is not None or any(k.split(":")[1] in POSITIONS for k in own)
+    text = photo.description
+    return (
+        strip
+        or (bool(dated) and not keeps_date(photo))
+        or (placed and not keeps_place(photo))
+        or (bool(text) and any(own[k].values != [text] for k in VIDEO_CAPTIONS & own.keys()))
+    )
+
+
+def video_tags(
+    photo: Photo, names: Sequence[str], own: Tags | None = None, *, version: str = "dev"
+) -> dict[str, Any]:
+    """The exiftool tags for a video that has the tags `own`: XMP, which is all a sidecar takes, and
+    QuickTime's own. No face regions: those belong to one still picture."""
+    own = own or {}
+    nowhere = [Face(n, (0, 0, 0, 0)) for n in names]
+    found = _ours(photo, nowhere, own, version=version, size=(1, 1))
+    tags = {k: v for k, v in found.items() if k.startswith("XMP-") and k != REGION_INFO}
+    if text := photo.description:
+        tags["XMP-dc:Description"] = tags["ItemList:Description"] = text
+    keywords = own["Keys:Keywords"].values[0].split(", ") if "Keys:Keywords" in own else []
+    tags["Keys:Keywords"] = _unique(keywords, tags["XMP-dc:Subject"])
+    if date := found.get("EXIF:DateTimeOriginal"):
+        tags["XMP-exif:DateTimeOriginal"] = date
+        # with a zone, or exiftool adds this machine's; UTC like every other date we send
+        tags["Keys:CreationDate"] = f"{date}+00:00"
+        if 1904 < int(date[:4]) < 2040:  # it counts seconds from 1904, in 32 bits
+            tags |= {f"QuickTime:{name}": date for name in VIDEO_DATES}
+    if "GPS:GPSLatitude" in found and not any(
+        keeps_place(photo) and k.split(":")[1] in POSITIONS for k in own
+    ):
+        lat, lon = (
+            found[f"GPS:GPS{name}"] * (1 if found[f"GPS:GPS{name}Ref"] == plus else -1)
+            for name, plus in (("Latitude", "N"), ("Longitude", "E"))
+        )
+        tags |= {"XMP-exif:GPSLatitude": f"{lat:.7f}", "XMP-exif:GPSLongitude": f"{lon:.7f}"}
+        tags["Keys:GPSCoordinates"] = f"{lat:.7f}, {lon:.7f}"
+    return dict(_clean(tags))
+
+
+def write_video(
+    src: Path,
+    dst: Path,
+    photo: Photo,
+    names: Sequence[str],
+    own: Tags | None = None,
+    *,
+    version: str = "dev",
+    carry: Path | None = None,
+    strip: bool = False,
+    bare: bool = False,
+) -> bool:
+    """Copy the MP4 or MOV `src` to `dst` with the video's tags. `own`: the tags it has; with
+    `carry` those of that file, from which `src` was made anew to lose something: its camera and its
+    texts come along, without the texts if `strip`. `bare`: `src` was made
+    without any text. False when exiftool does not write into such a
+    file; MetadataError when a tag is not there afterwards, or one that has to go."""
+    own, args, kept = own or {}, list(VIDEO), set()
+    if carry is None:
+        tags = video_tags(photo, names, own, version=version)
+    else:
+        kept = (VIDEO_CAMERA | (set() if strip else VIDEO_TEXTS)) & own.keys()
+        lists = {} if strip else {k: own[k] for k in (*LISTS, PEOPLE, "Keys:Keywords") if k in own}
+        tags = video_tags(photo, names, lists, version=version)
+        if kept:  # without a name it would copy them all
+            args += ["-tagsfromfile", str(carry), *(f"-{k}" for k in sorted(kept))]
+    _put(src, dst, tags, *args, strict=False, seconds=video_seconds(src))
+    if not dst.is_file():
+        return False
+    found = read_video(dst)
+    _check(tags, found)
+    if bare and (
+        left := came_through(found, tags.keys() | kept, tags.get("QuickTime:CreateDate", NO_DATE))
+    ):
+        raise MetadataError(f"not removed: {', '.join(sorted(left)[:9])}")
+    return True
+
+
+def write_sidecar(dst: Path, photo: Photo, names: Sequence[str], *, version: str = "dev") -> None:
+    """The video's tags as an XMP file, for a format that takes none."""
+    tags = video_tags(photo, names, version=version)
+    tags = {k: v for k, v in tags.items() if k.startswith("XMP-")}
+    _put(None, dst, tags, strict=False)
+    if not dst.is_file():
+        raise MetadataError("exiftool: no sidecar")
+    _check(tags, read_video(dst))
+
+
+def _check(tags: dict[str, Any], found: Tags) -> None:
+    """Raise unless all `tags` are in `found`: exiftool says nothing of what it drops."""
+    for key, value in tags.items():
+        group, name = key.split(":")
+        if group == "QuickTime":  # each track has its own
+            there = [
+                t.values
+                for k, t in found.items()
+                if re.fullmatch(rf"(QuickTime|Track\d+):{name}", k)
+            ]
+            there = [v for v in there if v != [value]] or there[:1]
+        else:
+            there = [found[key].values] if key in found else []
+        want = [str(v) for v in _list(value)]
+        if key == "Keys:Keywords":  # one text
+            want = [", ".join(want)]
+        if "GPS" in name:
+            want, there = _numbers(want), [_numbers(v) for v in there]
+        if there != [want]:
+            raise MetadataError(f"exiftool: {key} was not written")
+
+
+def _numbers(values: list[str]) -> list[str]:
+    return [f"{float(n):.5f}" for v in values for n in v.split(",")]

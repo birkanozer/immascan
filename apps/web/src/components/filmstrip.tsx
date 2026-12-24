@@ -1,9 +1,11 @@
 'use client';
-import {useTranslations} from 'next-intl';
+import {useLocale, useTranslations} from 'next-intl';
 import {useEffect, useRef, useState} from 'react';
+import {VideoBadge} from '@/components/video-stage';
 import {resolveFilmstripClick} from '@/lib/selection';
+import {type Video, withLength} from '@/lib/video';
 
-export type FilmstripItem = {id: string; thumb: string};
+export type FilmstripItem = {id: string; thumb: string; video: Video | null};
 
 /**
  * Horizontal thumbnail strip for the current Review/Ready list.
@@ -28,6 +30,7 @@ export function Filmstrip({
   onSelectModeChange?: (on: boolean) => void;
 }) {
   const t = useTranslations('review');
+  const locale = useLocale();
   const [anchor, setAnchor] = useState<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const itemRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -103,11 +106,16 @@ export function Filmstrip({
                 className={`filmstrip-item${isCurrent ? ' current' : ''}${isSelected ? ' selected' : ''}`}
                 aria-current={isCurrent && selected.length === 0 ? 'true' : undefined}
                 aria-pressed={selecting || selected.length > 0 ? isSelected : undefined}
-                aria-label={t(selecting ? 'pick' : 'photoN', {n: idx + 1})}
+                aria-label={
+                  item.video
+                    ? withLength(t(selecting ? 'pickVideo' : 'videoN', {n: idx + 1}), item.video, locale)
+                    : t(selecting ? 'pick' : 'photoN', {n: idx + 1})
+                }
                 onClick={(e) => handleClick(item.id, e)}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
                 <img src={item.thumb} alt="" draggable={false} loading="lazy" decoding="async" />
+                {item.video && <VideoBadge video={item.video} />}
                 {isSelected && <span className="filmstrip-dot" aria-hidden="true" />}
               </button>
             </li>

@@ -20,6 +20,7 @@ from immascan_api import (
     photo_meta,
     restore,
     split,
+    videos,
 )
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
@@ -56,6 +57,7 @@ class OriginalOut(BaseModel):
 
 class PhotoOut(MetaOut):
     id: str
+    media: str  # photo or video
     scan_id: str | None  # null: a photo from a disc
     index: int
     rotation: int
@@ -75,6 +77,7 @@ class PhotoOut(MetaOut):
     printed: PrintedOut | None  # text on the print's border (m30): a hint, never applied here
     printed_pending: bool  # the border is still to be read: Review keeps polling
     original: OriginalOut | None  # null: cut from a scan
+    video: videos.VideoOut | None  # null: a photo
 
 
 def _original(o: PhotoOriginal) -> OriginalOut:
@@ -97,6 +100,7 @@ def _original(o: PhotoOriginal) -> OriginalOut:
 def out(p: Photo) -> PhotoOut:
     return PhotoOut(
         id=p.id,
+        media=p.media,
         scan_id=p.scan_id,
         index=p.index,
         rotation=p.rotation,
@@ -115,6 +119,7 @@ def out(p: Photo) -> PhotoOut:
         printed=PrintedOut.model_validate(p.printed) if p.printed else None,
         printed_pending=p.printed_pending,
         original=_original(p.original) if p.original else None,
+        video=videos.out(p),
         **dict(photo_meta.meta_out(p)),
     )
 
@@ -187,6 +192,8 @@ class PhotoPatch(PhotoMetaIn):
 def patch_photo(photo_id: str, body: PhotoPatch, db: Db) -> PhotoOut:
     photo_meta.check(db, body)
     photo = _get(db, photo_id)
+    if {"rotation", "colour", "dust"} & body.model_fields_set:
+        photo_meta.no_video(photo)
     _check_status(photo, body.status)
     turned = 0
     if body.rotation is not None:  # the user has decided, so the automatic guess no longer matters

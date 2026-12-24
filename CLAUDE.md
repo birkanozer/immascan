@@ -1,6 +1,6 @@
 # ImmaScan
 
-Self-hosted, container-only web app for digitizing old printed photos: scan several prints at once (SANE) or import scans, auto split/crop/deskew/orient, read old backup CDs/DVDs (damaged ones too), restore colour and dust, add fuzzy dates, places and people (face recognition with life stages), write EXIF/XMP, export to folder/SMB/FTP/SFTP/Immich. Single user, LAN only; a staging area, not an archive. Runs on Linux amd64/arm64 (incl. Raspberry Pi) and Docker Desktop. Type: web app. Specs: `plans/archive/20261209_2057_initial-specs/`. Decisions: `docs/DECISIONS.md`. Long-lived reference: `docs/`. Reports: `reports/`. Components, each with its own CLAUDE.md: `apps/api` (FastAPI core), `apps/web` (Next.js static export), `apps/model-runner` (model container), `apps/ripper` (Rust program that reads CDs/DVDs); images in `docker/`, compose example in `compose.yaml`.
+Self-hosted, container-only web app for digitizing old printed photos: scan several prints at once (SANE) or import scans, auto split/crop/deskew/orient, read old backup CDs/DVDs (damaged ones too) with their photos and videos, restore colour and dust, add fuzzy dates, places and people (face recognition with life stages), write EXIF/XMP, export to folder/SMB/FTP/SFTP/Immich. Single user, LAN only; a staging area, not an archive. Runs on Linux amd64/arm64 (incl. Raspberry Pi) and Docker Desktop. Type: web app. Specs: `plans/archive/20261209_2057_initial-specs/`. Decisions: `docs/DECISIONS.md`. Long-lived reference: `docs/`. Reports: `reports/`. Components, each with its own CLAUDE.md: `apps/api` (FastAPI core), `apps/web` (Next.js static export), `apps/model-runner` (model container), `apps/ripper` (Rust program that reads CDs/DVDs); images in `docker/`, compose example in `compose.yaml`.
 
 ## Hard rules
 
@@ -8,14 +8,14 @@ Self-hosted, container-only web app for digitizing old printed photos: scan seve
 - Never push, merge or commit to `main` unless asked; `main` is the released version.
 - Public repo: every push runs gitleaks and `scripts/leak_scan.py --range origin/<branch>..HEAD` first; a hit stops the push (`leak-scan: allow` only for documented examples).
 - Public repo: no real personal photos, faces or names in git (fixtures, docs, screenshots). Images only with a source + licence line in the folder's `SOURCES.md`; the gate enforces it.
-- Licence is PolyForm Noncommercial 1.0.0 (GPL-incompatible): GPL tools (exiftool, scanimage) only via subprocess, never link or copy GPL code. Ship only permissive models in the image; non-commercial weights (InsightFace) only via the model runner's user download.
+- Licence is PolyForm Noncommercial 1.0.0 (GPL-incompatible): GPL tools (exiftool, scanimage) only via subprocess, never link or copy GPL code. ffmpeg is our own LGPL build (`docker/build-ffmpeg.sh`, never `--enable-gpl` or network protocols), also only a subprocess; each release carries its source (release.yml); read https://ffmpeg.org/security.html before a release. Ship only permissive models in the image; non-commercial weights (InsightFace) only via the model runner's user download.
 - Never destroy a raw scan before its master crops exist; never mark an export done before the target confirms. Cleanup keeps people, named face samples (with crops and embeddings) and export hashes; unnamed samples go with their photo (data minimisation).
 - Every face embedding stores its `model_id`; every face sample keeps its crop (model switch must not lose tagging).
 - Never hold a full-resolution page as a NumPy float array (Pi memory); use pyvips + preview.
 
 ## Stack and commands
 
-- Python (uv workspace: `apps/api`, `apps/model-runner`), FastAPI, SQLAlchemy 2, Alembic, SQLite WAL, pyvips, OpenCV headless, onnxruntime CPU; Next.js static export on Bun with next-intl EN/TR, PrimeReact, TanStack Query, MapLibre. Versions pinned at m0 (`.python-version`, `.bun-version`).
+- Python (uv workspace: `apps/api`, `apps/model-runner`), FastAPI, SQLAlchemy 2, Alembic, SQLite WAL, pyvips, OpenCV headless, onnxruntime CPU; Next.js static export on Bun with next-intl EN/TR, PrimeReact, TanStack Query, MapLibre; ffmpeg/ffprobe for videos (tests need `scripts/dev_ffmpeg.sh` once). Versions pinned at m0 (`.python-version`, `.bun-version`).
 - Rust (`apps/ripper`): no host toolchain, `scripts/cargo.sh <args>` runs the pinned container; permissive crates only (`deny.toml`).
 - Tests: SQLite in pytest tmp dirs (no shared DB); frontend logic via `bun test`; Playwright e2e and export integration tests outside the gate. No Makefile.
 - Images: core multi-arch (amd64/arm64, Debian slim), model runner, and `immascan-drivers` (a watcher next to the app that prepares Epson Scan 2 from the user's own uploaded files within seconds; holds no Epson files, so it is published like the others), and `immascan-ripper` (reads a CD/DVD drive on the server; on by default, idle without a drive, `IMMASCAN_DISC_READER=0` turns it off).

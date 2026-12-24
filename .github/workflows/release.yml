@@ -1,6 +1,6 @@
 # Builds and publishes only; the tests are the local gate (ADR 0008).
 # v* tag push (or manual run with a tag): build the four images per arch natively, push by digest, merge into one manifest;
-# the disc reader's .deb, .tar.gz and Windows installer go to the GitHub release, which is created by hand right after the tag push.
+# the disc reader's .deb, .tar.gz and Windows installer and the source of our ffmpeg go to the GitHub release, which is created by hand right after the tag push.
 # push to main: the release tag on that commit also becomes :latest.
 # A manual run publishes only vX.Y.Z, so it never moves dev or X.Y.
 name: release
@@ -183,6 +183,20 @@ jobs:
             sleep 20
           done
           gh release upload "$TAG" out/*/* --clobber
+      # The LGPL asks for the source next to the binaries: the same file the image was built from. After the upload above,
+      # so that a failed download does not hold up the disc reader.
+      - name: Add the source of the ffmpeg in the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          url=$(sed -n 's/^ENV FFMPEG_URL=//p' docker/Dockerfile)
+          [ -n "$url" ] || exit 0  # a tag from before it was in the image
+          sum=$(sed -n 's/^ADD --checksum=sha256:\([0-9a-f]*\) $FFMPEG_URL .*/\1/p' docker/Dockerfile)
+          mkdir -p out/ffmpeg-source
+          curl -fsSL --proto '=https' --retry 3 -o "out/ffmpeg-source/${url##*/}" "$url"
+          echo "$sum  out/ffmpeg-source/${url##*/}" | sha256sum -c
+          gh release upload "$TAG" out/ffmpeg-source/* docker/build-ffmpeg.sh --clobber
 
   latest:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
