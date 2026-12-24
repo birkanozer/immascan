@@ -37,6 +37,7 @@ from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from test_faces import needs_sface
+from test_video_tools import slide_show, wrong_bytes
 
 Clip = Callable[[str], Path]
 claim = jobs._claim
@@ -323,6 +324,47 @@ def test_a_raw_mpeg_picture_stream(app_client: TestClient, data_dir: Path, clip:
     assert video(app_client, pid).container == "mpegvideo"
     scan(app_client)
     assert (video(app_client, pid).scan, video(app_client, pid).duration_ms) == ("done", 4000)
+
+
+@pytest.mark.parametrize(
+    ("seed", "leaves"), [(None, "mp4"), (20, "original"), (4, "original"), (526, "original")]
+)
+def test_a_film_with_wrong_bytes(
+    app_client: TestClient, data_dir: Path, clip: Clip, seed: int | None, leaves: str
+) -> None:
+    film = clip("vcd.mpg")
+    if seed is not None:
+        wrong_bytes(film, seed)
+    pid = add(app_client, data_dir, film, faces=False)
+    before = picture(data_dir, pid, "preview.jpg").width
+    scan(app_client)
+    v = video(app_client, pid)
+    assert (v.scan, v.export_as, v.audio_codecs) == ("done", leaves, ["mp2"])
+    assert 7500 < (v.duration_ms or 0) <= 8200
+    assert picture(data_dir, pid, "strip.jpg").width > 1000
+    assert picture(data_dir, pid, "preview.jpg").width != before
+
+
+def test_every_picture_of_a_slide_show_is_seen(
+    app_client: TestClient, data_dir: Path, clip: Clip, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = []
+    monkeypatch.setattr(faces, "detect", lambda img: seen.append(img.width) or [])
+    pid = add(app_client, data_dir, slide_show(clip("dvd_ac3.vob")))
+    scan(app_client)
+    v = video(app_client, pid)
+    assert (v.scan, v.export_as, len(seen)) == ("done", "mp4", 3)
+
+
+def test_faces_are_looked_for_in_a_film_with_wrong_bytes(
+    app_client: TestClient, data_dir: Path, clip: Clip, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = []
+    monkeypatch.setattr(faces, "detect", lambda img: seen.append((img.width, img.height)) or [])
+    pid = add(app_client, data_dir, wrong_bytes(clip("vcd.mpg"), 20))
+    scan(app_client)
+    assert video(app_client, pid).scan == "done"
+    assert len(seen) >= 3 and set(seen) == {(384, 288)}
 
 
 def test_the_poster_is_neither_black_nor_empty(tmp_path: Path) -> None:

@@ -21,6 +21,8 @@ struct Record {
     sectors: u64,
     map: SectorMap,
     image: Vec<u8>,
+    /// 2324 bytes for each sector of the disc.
+    films: Vec<u8>,
     check: Vec<Value>,
 }
 
@@ -36,6 +38,8 @@ enum Trouble {
 #[derive(Default)]
 struct Server {
     sectors: u64,
+    /// It takes films, and the disc wants them; without it is a server that never heard of them.
+    films: bool,
     discs: Vec<Option<Record>>,
     /// Index of the wanted disc, and the run.
     want: Option<(usize, u32)>,
@@ -63,6 +67,8 @@ struct Server {
     puts: Vec<(usize, Range<u64>)>,
     posts: Vec<(String, Value)>,
     drive: Value,
+    /// What the reader says it can.
+    can_films: Value,
 }
 
 struct Test {
@@ -220,7 +226,7 @@ impl Test {
 impl Drop for Test {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.disc);
-        for flag in ["scratched", "restless", "hanging", "video"] {
+        for flag in ["scratched", "restless", "hanging", "video", "films"] {
             let _ = fs::remove_file(self.disc.with_extension(flag));
         }
     }
@@ -238,6 +244,7 @@ impl Server {
             sectors: self.sectors,
             map: SectorMap::new(self.sectors),
             image: vec![0; self.sectors as usize * SECTOR],
+            films: vec![0; self.sectors as usize * FILM],
             check: Vec::new(),
         }));
         self.discs.len() - 1
@@ -269,6 +276,7 @@ impl Server {
         Some(match (method, &parts[..]) {
             ("POST", ["poll"]) => {
                 self.drive = json["drives"][0].clone();
+                self.can_films = json["films"].clone();
                 let id = self.drive["disc_id"]
                     .as_str()
                     .and_then(|id| id.parse::<usize>().ok());
@@ -325,9 +333,12 @@ impl Server {
                 }
                 answer["check"] = check.into();
                 answer["volume_sha256"] = Value::Null;
+                if self.films {
+                    answer["films"] = true.into();
+                }
                 (200, answer)
             }
-            ("PUT", ["discs", _, "sectors", lba]) => {
+            ("PUT", ["discs", _, kind @ ("sectors" | "films"), lba]) => {
                 let trouble = (!self.trouble.is_empty()).then(|| self.trouble.remove(0));
                 match trouble {
                     Some(Trouble::Refuse(status, code)) => {
@@ -340,9 +351,14 @@ impl Server {
                     return Some((409, json!({"detail": "disc_not_wanted"})));
                 }
                 assert!(head.contains(&hex(&Sha256::digest(body))));
-                let (lba, count) = (lba.parse::<u64>().unwrap(), (body.len() / SECTOR) as u64);
                 let record = self.discs[n?].as_mut()?;
-                record.image[lba as usize * SECTOR..][..body.len()].copy_from_slice(body);
+                let (unit, to) = match *kind {
+                    "films" => (FILM, &mut record.films),
+                    _ => (SECTOR, &mut record.image),
+                };
+                assert!(body.len().is_multiple_of(unit) && body.len() <= 4 * MIB);
+                let (lba, count) = (lba.parse::<u64>().unwrap(), (body.len() / unit) as u64);
+                to[lba as usize * unit..][..body.len()].copy_from_slice(body);
                 record.map.mark(lba, count, State::Good);
                 self.puts.push((n?, lba..lba + count));
                 match trouble {
@@ -763,6 +779,10 @@ impl Drive for Touchy {
         Ok(())
     }
 
+    fn read_film(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        self.read(lba, buf)
+    }
+
     fn set_slow(&mut self, _slow: bool) {
         self.0 = true;
     }
@@ -808,6 +828,111 @@ fn a_video_cd_that_shows_late_is_reported_before_it_is_read() {
     assert!(nothing_sent);
     assert_eq!(kind(&test.server().posts[0]), "data");
     assert_eq!(test.server().discs.len(), 1);
+}
+
+/// A Video CD of 1 MiB of files and a film of `sectors`.
+fn video_cd(sectors: usize) -> (Test, Vec<u8>) {
+    let test = Test::new(1);
+    let film: Vec<u8> = (0..sectors * FILM / 4)
+        .flat_map(|i| (i as u32).wrapping_mul(2246822519).to_be_bytes())
+        .collect();
+    fs::write(test.disc.with_extension("films"), &film).unwrap();
+    test.server().sectors += sectors as u64;
+    (test, film)
+}
+
+#[test]
+fn films_go_to_a_server_that_wants_them() {
+    let (test, film) = video_cd(4000);
+    test.server().films = true;
+    test.server().trouble = vec![
+        Trouble::Store,
+        Trouble::StoreButDropTheAnswer,
+        Trouble::DropTheRequest,
+    ];
+    test.run(|s| s.finished("done"));
+    let server = test.server();
+    assert_eq!(server.can_films, true);
+    let disc = server.discs[0].as_ref().unwrap();
+    assert_eq!(disc.map.count(State::Good), 512 + 4000);
+    assert!(disc.image[..MIB] == test.data && disc.image[MIB..].iter().all(|b| *b == 0));
+    assert!(disc.films[512 * FILM..] == film && disc.films[..512 * FILM].iter().all(|b| *b == 0));
+    // the files first; and what got lost on the way is sent again, not read again
+    let puts: Vec<_> = server.puts.iter().map(|p| p.1.clone()).collect();
+    assert_eq!(puts[..3], [0..512, 512..2304, 512..2304]);
+    let sent: u64 = puts.iter().map(|r| r.end - r.start).sum();
+    assert_eq!(sent, 512 + 4000 + 1792);
+}
+
+#[test]
+fn a_server_that_knows_no_films_gets_zeros() {
+    let (test, _) = video_cd(3000);
+    test.run(|s| s.finished("done"));
+    let server = test.server();
+    let disc = server.discs[0].as_ref().unwrap();
+    assert_eq!(disc.map.count(State::Good), 512 + 3000);
+    assert!(disc.image[..MIB] == test.data && disc.image[MIB..].iter().all(|b| *b == 0));
+    assert!(disc.films.iter().all(|b| *b == 0));
+}
+
+#[test]
+fn a_film_goes_on_where_it_was_stopped() {
+    let (test, film) = video_cd(6000);
+    test.server().films = true;
+    test.run(|s| {
+        if s.puts.len() == 2 && s.want == Some((0, 1)) {
+            (s.want, s.late) = (None, Some(0));
+        } else if s.finished(STOPPED) && s.puts.len() < 4 {
+            s.want = Some((0, 2));
+        }
+        s.finished("done")
+    });
+    let server = test.server();
+    let disc = server.discs[0].as_ref().unwrap();
+    assert_eq!(disc.map.count(State::Good), 512 + 6000);
+    assert!(disc.films[512 * FILM..] == film && disc.image[..MIB] == test.data);
+    let sent: u64 = server.puts.iter().map(|(_, r)| r.end - r.start).sum();
+    assert_eq!(sent, 512 + 6000, "nothing twice");
+}
+
+#[test]
+fn a_film_that_does_not_show_this_time_is_not_read_as_data() {
+    let (test, _) = video_cd(3000);
+    let known = FileDrive::open(test.disc.clone()).info().unwrap();
+    let region = |range, unit| Region { range, unit };
+    let both = [region(0..512, SECTOR), region(512..3512, FILM)];
+    assert_eq!(film_regions(&known, &known), both);
+    let mut now = known.clone();
+    now.tracks[1].kind = TrackKind::Data;
+    assert_eq!(film_regions(&known, &now), both[..1]);
+    assert_eq!(film_regions(&now, &known), both);
+    assert_eq!(film_regions(&now, &now), [region(0..3512, SECTOR)]);
+}
+
+#[test]
+fn a_film_read_has_strikes_and_ends_with_a_pause() {
+    let mut strikes = Strikes::from([((7, FILM), 2)]);
+    let (paused, said) = (Cell::new(false), Mutex::new(Vec::new()));
+    let log = |line: &str| said.lock().unwrap().push(line.to_owned());
+    let mut touchy = Touchy(true);
+    let mut drive = Watched {
+        drive: &mut touchy,
+        clock: &clock,
+        seen: SystemTime::now(),
+        paused: &paused,
+        strikes: &mut strikes,
+        suspect: None,
+        log: &log,
+    };
+    let mut buf = [0; 3 * FILM];
+    let struck = drive.read_film(7, &mut buf[..FILM]);
+    assert_eq!(struck, Err(ReadError::Medium), "the drive is not asked");
+    assert_eq!(drive.read_film(8, &mut buf), Err(ReadError::Changed));
+    assert!(said.lock().unwrap()[0].contains("reading 3 sector(s) at 8"));
+    assert_eq!(drive.read_film(8, &mut buf), Ok(()));
+    drive.seen -= PAUSE * 2;
+    assert_eq!(drive.read_film(9, &mut buf), Err(ReadError::Changed));
+    assert!(paused.get());
 }
 
 #[test]
@@ -937,6 +1062,10 @@ impl Drive for Damaged {
         self.0.read(lba, buf)
     }
 
+    fn read_film(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        self.0.read_film(lba, buf)
+    }
+
     fn set_slow(&mut self, _slow: bool) {
         thread::sleep(PAUSE);
     }
@@ -1002,6 +1131,10 @@ impl Drive for Noisy {
             buf[5] = self.1;
         }
         Ok(())
+    }
+
+    fn read_film(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        self.0.read_film(lba, buf)
     }
 
     fn set_slow(&mut self, _slow: bool) {}

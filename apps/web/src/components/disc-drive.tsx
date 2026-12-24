@@ -1,11 +1,12 @@
 'use client';
 import {useTranslations} from 'next-intl';
 import {AddComputer} from '@/components/add-computer';
+import {DiscChip} from '@/components/disc-card';
 import {useDiscText} from '@/components/disc-text';
 import {Err} from '@/components/err';
 import {Link, useRouter} from '@/i18n/navigation';
 import {api} from '@/lib/api';
-import {type Agent, type Disc, type Drive, driveAction, goodShare, RELEASES, shown, unread} from '@/lib/discs';
+import {type Agent, type Disc, type Drive, discStatus, driveAction, goodShare, RELEASES, shown, unread} from '@/lib/discs';
 import {errorKey} from '@/lib/errors';
 import {useApi} from '@/lib/geo';
 
@@ -55,7 +56,7 @@ function DrivePanel({agent, drive, disc}: {agent: Agent; drive: Drive; disc: Dis
           {read && action !== 'stop' && (
             <>
               {' '}
-              <span className="chip">{t('seen')}</span>
+              <span className="chip">{t('seen')}</span> {discStatus(disc) === 'films' && <DiscChip disc={disc} />}
             </>
           )}
         </p>

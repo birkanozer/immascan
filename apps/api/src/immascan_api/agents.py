@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -48,6 +48,9 @@ class DriveIn(BaseModel):
 
 # (agent, drive) -> records that the disc in it was compared with and is not; in memory, like `Live`
 rejected: dict[tuple[str, str], set[str]] = {}
+# (agent, drive) -> the record of the disc in it, and how the reader described that disc
+# (`discs.DiscInfo`); in memory too, so after a restart `poll` asks for it again
+seen: dict[tuple[str, str], tuple[str, Any]] = {}
 
 
 @dataclass
@@ -58,6 +61,7 @@ class Live:
     seen_at: str
     outdated: bool = False
     drives: list[DriveIn] = field(default_factory=list)
+    films: bool = False  # it can read the films of a Video CD
 
     @property
     def online(self) -> bool:
@@ -185,6 +189,7 @@ class PollIn(BaseModel):
     protocol: int
     version: Text
     drives: Annotated[list[DriveIn], Field(max_length=16)]
+    films: bool = False
 
 
 class Want(BaseModel):
@@ -197,7 +202,9 @@ class Want(BaseModel):
 class PollOut(BaseModel):
     want: list[Want]
     poll_s: int
-    gone: list[str]  # disc ids the agent reported that were deleted: it identifies them again
+    # disc ids that the agent reported and that were deleted, or that this process has no
+    # description of: the agent identifies the discs again
+    gone: list[str]
 
 
 def known(db: Session, drives: list[DriveIn]) -> set[str]:
@@ -208,7 +215,7 @@ def known(db: Session, drives: list[DriveIn]) -> set[str]:
 @agent_router.post("/poll")
 def poll(body: PollIn, request: Request, agent: AgentDep, db: Db) -> PollOut:
     outdated = body.protocol != PROTOCOL
-    request.app.state.agents[agent.id] = Live(monotonic(), now(), outdated, body.drives)
+    request.app.state.agents[agent.id] = Live(monotonic(), now(), outdated, body.drives, body.films)
     if agent.version != body.version:
         agent.version = body.version
         db.commit()
@@ -230,7 +237,15 @@ def poll(body: PollIn, request: Request, agent: AgentDep, db: Db) -> PollOut:
     want.sort(key=lambda w: (w.drive, w.disc_id) not in here)
     busy = want or any(d.state == "reading" for d in body.drives)
     there = known(db, body.drives)
-    gone = {d.disc_id for d in body.drives if d.disc_id and d.disc_id not in there}
+    gone = {
+        d.disc_id
+        for d in body.drives
+        if d.disc_id
+        and (
+            d.disc_id not in there
+            or (d.state == "ready" and seen.get((agent.id, d.id), ("",))[0] != d.disc_id)
+        )
+    }
     return PollOut(want=want, poll_s=1 if busy else 5, gone=sorted(gone))
 
 
@@ -258,6 +273,7 @@ class DriveOut(BaseModel):
     state: str
     disc_id: str | None
     error: str | None
+    films: bool  # its reader can read the films of a Video CD
 
 
 class AgentOut(BaseModel):
@@ -294,6 +310,7 @@ def agents_out(db: Session, live: dict[str, Live]) -> list[AgentOut]:
                         state=d.state,
                         disc_id=d.disc_id if d.disc_id in there else None,
                         error=d.error,
+                        films=now_ is not None and now_.films,
                     )
                     for d in (now_.drives if now_ else [])
                 ],

@@ -23,7 +23,7 @@ from typing import IO, Annotated, Any, Literal, NamedTuple, Protocol
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import (
     ColumnElement,
@@ -1051,9 +1051,26 @@ def download_zip(disc_id: str, db: Db, kind: Kind | None = None) -> StreamingRes
 
 
 @router.get("/{disc_id}/image")
-def download_image(disc_id: str, db: Db) -> FileResponse:
-    """The whole disc; zeros where nothing was read."""
+def download_image(disc_id: str, db: Db) -> Response:
+    """The whole disc; zeros where nothing was read. Films are behind it and have files of their
+    own."""
     image, name = _image(db, disc_id)
-    return FileResponse(
-        image, media_type="application/octet-stream", headers=_headers(f"{name}.iso")
+    headers = _headers(f"{name}.iso")
+    size = _disc(db, disc_id).sectors * disc_store.SECTOR
+    if image.stat().st_size <= size:
+        return FileResponse(image, media_type="application/octet-stream", headers=headers)
+
+    # shortcut: without Range, so a download that broke off starts again; add it when discs with
+    # films are loaded over slow links
+    def body() -> Iterator[bytes]:
+        left = size
+        with image.open("rb") as f:
+            while left and (piece := f.read(min(left, 1 << 20))):
+                left -= len(piece)
+                yield piece
+
+    return StreamingResponse(
+        body(),
+        media_type="application/octet-stream",
+        headers=headers | {"Content-Length": str(size)},
     )

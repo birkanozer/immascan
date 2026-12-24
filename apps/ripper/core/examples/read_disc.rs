@@ -1,5 +1,6 @@
 //! Reads the disc in a drive into a folder (`image.bin`, `map.json`, `info.json`) without a server; run again it goes on.
 //! For the VM bench (apps/ripper/vmtest) and for trying a real drive: `read_disc DEVICE FOLDER [retry]`.
+//! The films of a Video CD lie behind the disc's sectors in `image.bin`, as on the server.
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
@@ -7,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ripper_core::SECTOR;
-use ripper_core::drive::{self, Drive, DriveId, DriveState};
-use ripper_core::info::DiscInfo;
+use ripper_core::drive::{self, Drive, DriveId, DriveState, FILM};
+use ripper_core::info::{DiscInfo, TrackKind};
 use ripper_core::map::{SectorMap, State};
 use ripper_core::recover::{Control, Progress, Sink, SinkError, recover};
 
@@ -30,11 +31,17 @@ impl Folder {
 }
 
 impl Sink for Folder {
-    fn good(&mut self, lba: u64, data: &[u8]) -> Result<(), SinkError> {
-        let at = SeekFrom::Start(lba * SECTOR as u64);
+    fn good(&mut self, lba: u64, unit: usize, data: &[u8]) -> Result<(), SinkError> {
+        // films lie behind the disc's own sectors
+        let start = if unit == FILM {
+            self.map.sectors() * SECTOR as u64
+        } else {
+            0
+        };
+        let at = SeekFrom::Start(start + lba * unit as u64);
         let written = self.image.seek(at).and_then(|_| self.image.write_all(data));
         written.map_err(|e| SinkError(e.to_string()))?;
-        let count = (data.len() / SECTOR) as u64;
+        let count = (data.len() / unit) as u64;
         self.map.mark(lba, count, State::Good);
         Ok(())
     }
@@ -94,7 +101,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         started.elapsed(),
         drive.faults
     );
-    let info = drive.info().map_err(|e| format!("{e:?}"))?;
+    let mut info = drive.info().map_err(|e| format!("{e:?}"))?;
+    info.films = info.tracks.iter().any(|t| t.kind == TrackKind::VideoCd);
     println!("info {}", serde_json::to_string(&info)?);
     if state != DriveState::Ready {
         return Ok(());
@@ -127,14 +135,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         .truncate(false)
         .write(true)
         .open(folder.join("image.bin"))?;
-    image.set_len(info.sectors * SECTOR as u64)?;
+    let unit = SECTOR + if info.films { FILM } else { 0 };
+    image.set_len(info.sectors * unit as u64)?;
     let mut sink = Folder {
         image,
         map: map.clone(),
         map_file,
         shown: None,
     };
-    let outcome = recover(&mut drive, &mut map, &mut sink);
+    let outcome = recover(&mut drive, &mut map, &info.regions(info.films), &mut sink);
     sink.save()?;
     drive.set_slow(false);
     println!(

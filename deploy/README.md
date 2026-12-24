@@ -6,7 +6,7 @@ Optional services (model runner, worker container) and Epson Scan 2: [Optional p
 
 ## CD and DVD reader
 
-ImmaScan can read old backup CDs and DVDs, damaged ones too. The disc goes into a drive on the server or on a Windows or Linux computer in the same network; everything else happens on the Disc page. Only data discs are read: no copy-protected films, no audio CDs.
+ImmaScan can read old backup CDs and DVDs, damaged ones too. The disc goes into a drive on the server or on a Windows or Linux computer in the same network; everything else happens on the Disc page. Data discs, home video DVDs and Video CDs are read; copy-protected films and audio CDs are not.
 
 ### A drive on the server
 
@@ -35,7 +35,7 @@ You need 64-bit Windows 10 or later. No administrator rights are needed.
 - **Closing the window or quitting loses nothing.** Reading goes on without the window; after quitting it continues where it was when the program runs again. While it reads, the computer does not go to sleep by itself.
 - **"Cannot open this drive":** another program may be using the drive; close it and the disc reader tries again by itself. Sign in at the computer itself: over Remote Desktop Windows may refuse the drive.
 - **What it is doing:** `%LOCALAPPDATA%\immascan-ripper\log.txt` (paste this into the address bar of Explorer).
-- **Update:** open the new setup file. It closes the running program, keeps the pairing and starts the program again.
+- **Update:** the program does not update itself. When the Disc page says that it needs a newer version (the films of a Video CD need one later than v1.31.0), open the new setup file. It closes the running program, keeps the pairing and starts the program again.
 - **Remove:** uninstall "ImmaScan Disc Reader" in the Windows settings under Apps. The program, its key and its log are deleted. Then remove the computer in ImmaScan under Settings > Disc readers.
 - **https with a certificate authority of your own:** the window has no field for its certificate. Pair in a command prompt: `"%LOCALAPPDATA%\Programs\ImmaScan Disc Reader\immascan-ripper.exe" pair https://<address> <code> --ca-cert root.crt`. The running program picks it up within a minute. How to get that file: [http and https](#http-and-https).
 - The program opens no port and talks only to the ImmaScan it is paired with. Its key is in `%LOCALAPPDATA%\immascan-ripper\config.json`.

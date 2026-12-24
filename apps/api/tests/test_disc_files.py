@@ -279,6 +279,35 @@ def test_absurd_size_is_cut_to_the_disc_and_odd_names_survive(shelf: Shelf) -> N
     assert half["path"] == "half?.jpg"
 
 
+def test_films_lie_behind_the_sectors_of_the_disc(shelf: Shelf) -> None:
+    shelf.read()
+    whole, film = SECTORS * SECTOR, os.urandom(3 * 2324)
+    with disc_store.image(shelf.data, shelf.id).open("ab") as f:
+        f.write(film)
+    extent = [whole, len(film)]
+    films = (
+        entry("video-cd/track_02.mpg", extent, mtime="2003-01-02T10:00:00Z"),
+        # longer than the disc's data, and nothing of it was read
+        entry("video-cd/track_03.mpg", size=whole + 2324, bad=[[0, whole + 2324]]),
+    )
+    end = {"end": True, "filesystem": None, "warnings": ["film_errors"]}
+    shelf.prints("".join(json.dumps(d) + "\n" for d in (*films, end)))
+    disc_files.index_job({"disc_id": shelf.id})
+    a, b = shelf.items()
+    assert (a["kind"], a["mtime"], a["damaged_bytes"]) == ("video", "2003-01-02T10:00:00+00:00", 0)
+    assert shelf.get(f"files/{a['id']}").content == film
+    assert (b["kind"], b["size"], b["damaged_bytes"]) == ("video", whole + 2324, whole + 2324)
+    disc = shelf.client.get(f"/api/discs/{shelf.id}").json()
+    assert (disc["warnings"], disc["counts"]["lost"]) == (["film_errors"], 1)
+
+    # one byte behind the image: the list stays as it was
+    extent[1] += 1
+    shelf.prints(json.dumps(entry("a.mpg", extent)) + "\n" + END)
+    with pytest.raises(JobError, match="index_invalid"):
+        disc_files.index_job({"disc_id": shelf.id})
+    assert shelf.items() == [a, b]
+
+
 def test_index_of_a_deleted_disc_does_nothing(shelf: Shelf) -> None:
     shelf.read()
     shelf.prints(END)
@@ -445,6 +474,16 @@ def test_image_download(shelf: Shelf) -> None:
     shelf.read()
     r = shelf.get("image")
     assert r.content == BYTES
+    assert 'filename="Yaz 2006.iso"' in r.headers["content-disposition"]
+
+
+def test_image_download_ends_before_the_films(shelf: Shelf) -> None:
+    shelf.read()
+    with disc_store.image(shelf.data, shelf.id).open("ab") as f:
+        f.write(b"film" * 5000)
+    r = shelf.get("image")
+    assert r.content == BYTES
+    assert r.headers["content-length"] == str(len(BYTES))
     assert 'filename="Yaz 2006.iso"' in r.headers["content-disposition"]
 
 

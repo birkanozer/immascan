@@ -1112,6 +1112,13 @@ def test_counts_and_when_a_disc_is_finished(bench: Bench) -> None:
     assert not finished(a, (*b, {"sha256": None}))
     assert not finished(a, warnings=["directory_unreadable"])
     assert not finished(a, want="read")
+    tracks = [
+        {"n": n, "lba": 0, "sectors": 1, "kind": k} for n, k in enumerate(("data", "video_cd"))
+    ]
+    film = {"tracks": tracks, "encrypted": False}
+    assert not finished(a, info=film)  # not taken: only the disc has it
+    assert not bench.client.get("/api/discs/photos").json()["discs"][-1]["finished"]
+    assert finished(a, info=film | {"films": True})
     assert not finished(("readme", b"x", {"kind": "other", "sha256": None}))
 
 

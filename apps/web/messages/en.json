@@ -399,6 +399,7 @@
     "import_failed": "The import ended unexpectedly. What was imported so far stays; you can start it again.",
     "no_medium": "The disc was taken out while reading. Insert it again to continue.",
     "drive_error": "The drive stopped responding. Reconnect it and continue.",
+    "films_not_read": "The films of this disc could not be taken, or not all of them. Clean the disc and read it again, or try another drive. If that does not help, delete the disc here and read it anew.",
     "index_failed": "The file list could not be made. The disc image is kept.",
     "disc_not_found": "This disc is no longer here. It may have been deleted.",
     "disc_not_in_drive": "The disc is not in that drive any more, or its computer is off.",
@@ -1132,7 +1133,8 @@
     "listNotice": {
       "missing": "Some files on this disc may be missing from the list, because parts of its directory could not be read.",
       "retry": "Continuing or retrying the reading may bring them back.",
-      "limit": "This disc holds more files or folders than ImmaScan can list, so some are missing from the list. The disc image still has everything that was read."
+      "limit": "This disc holds more files or folders than ImmaScan can list, so some are missing from the list. The disc image still has everything that was read.",
+      "films": "The film was read, but with errors: the picture may show faults."
     },
     "title": "Disc",
     "intro": "Read the photos and videos on your old backup CDs and DVDs. Drives connected to the server and to paired computers show up here.",
@@ -1186,7 +1188,8 @@
       "waiting": "Waiting",
       "stopped": "Stopped",
       "damaged": "Damaged sectors",
-      "whole": "Complete"
+      "whole": "Complete",
+      "films": "Films not read"
     },
     "heading": {
       "new": "Not read yet",
@@ -1194,7 +1197,8 @@
       "waiting": "Waiting for the disc",
       "stopped": "Reading stopped",
       "damaged": "Reading finished",
-      "whole": "Reading finished"
+      "whole": "Reading finished",
+      "films": "Reading finished"
     },
     "share": "{share} readable",
     "unreadable": "{size} could not be read",
@@ -1221,7 +1225,14 @@
     "stoppedHelp": "What has been read is kept. Reading continues from where it stopped.",
     "retryHelp": "You can try the damaged parts again later, and in another drive.",
     "insertHelp": "To continue, insert this disc in a connected drive.",
-    "skippedTracks": "{count, plural, one {# track was left out} other {# tracks were left out}}: music and Video CD tracks are not read yet.",
+    "skippedTracks": "{count, plural, one {# music track was left out} other {# music tracks were left out}}: ImmaScan does not read music.",
+    "films": {
+      "missing": "This is a Video CD. Its films were not read yet; the other files stay as they are.",
+      "read": "Read the films",
+      "update": "Update the disc reader program on {builtin, select, true {the server} other {{name}}} to read the films of this disc.",
+      "insert": "Insert the disc again to read its films.",
+      "confirm": "Its films were not read, so ImmaScan has no copy of them."
+    },
     "files": "Files",
     "indexing": "Preparing the file list…",
     "filesEmpty": "No files to show.",

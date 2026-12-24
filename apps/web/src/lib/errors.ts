@@ -141,6 +141,7 @@ export const knownErrors = [
   'import_failed',
   'no_medium',
   'drive_error',
+  'films_not_read',
   'no_permission',
   'paused',
   'index_failed',

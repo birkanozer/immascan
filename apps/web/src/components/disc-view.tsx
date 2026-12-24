@@ -9,7 +9,7 @@ import {useDiscText} from '@/components/disc-text';
 import {Err} from '@/components/err';
 import {useRouter} from '@/i18n/navigation';
 import {api} from '@/lib/api';
-import {type Agent, type Disc, discStatus, driveAction, goodShare, holder, photosState, readShare, stripLabel, unread, useDiscPhotos} from '@/lib/discs';
+import {type Agent, type Disc, discStatus, driveAction, filmsOffer, goodShare, holder, photosState, readShare, stripLabel, unread, useDiscPhotos} from '@/lib/discs';
 import {useApi} from '@/lib/geo';
 
 /** The whole disc as one bar, 200 cells from its first to its last sector. */
@@ -53,6 +53,7 @@ export function DiscView({disc, agents}: {disc: Disc; agents: Agent[]}) {
   const inPhotos = photos && photosState(photos);
   const question = [
     t('confirmDelete', {name: text.name(disc)}),
+    disc.films === 'missing' && t('films.confirm'),
     photos && photos.new + photos.videos.new > 0 && t('photos.confirmNew', text.things(photos.new, photos.videos.new)),
     photos && photos.others > 0 && t('photos.others', {count: photos.others, discs: 1}),
     inPhotos && inPhotos.failed + inPhotos.failedVideos > 0 && t('photos.confirmFailed', text.things(inPhotos.failed, inPhotos.failedVideos)),
@@ -61,6 +62,7 @@ export function DiscView({disc, agents}: {disc: Disc; agents: Agent[]}) {
   const active = disc.state === 'reading' || disc.state === 'waiting';
   const here = holder(agents, disc.id);
   const next = here ? driveAction(here.drive, disc) : 'none';
+  const films = filmsOffer(disc, here);
   const unfinished = !active && disc.good_bytes < disc.bytes;
   const left = text.left(disc);
   // the list is made when a read ends: nothing to show during the first one
@@ -113,7 +115,20 @@ export function DiscView({disc, agents}: {disc: Disc; agents: Agent[]}) {
         )}
         {disc.state !== 'new' && <SectorMap disc={disc} />}
         {disc.skipped_tracks > 0 && <p>{t('skippedTracks', {count: disc.skipped_tracks})}</p>}
+        {films && (
+          <p>
+            {disc.films === 'missing' && t('films.missing')}{' '}
+            {films === 'insert' && t('films.insert')}
+            {films === 'update' && here && t('films.update', {builtin: String(here.agent.builtin), name: here.agent.name})}
+          </p>
+        )}
         <div className="row">
+          {/* "Continue reading" takes them too */}
+          {here && films === 'read' && next !== 'resume' && (
+            <button type="button" className="btn primary" disabled={act.isPending} onClick={() => act.mutate({action: 'read', ...here})}>
+              {t('films.read')}
+            </button>
+          )}
           {here && next !== 'none' && next !== 'stop' && (
             <button
               type="button"

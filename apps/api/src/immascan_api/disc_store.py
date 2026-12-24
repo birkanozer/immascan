@@ -1,10 +1,15 @@
 """The files of a disc in data/discs/<id>/: `image.bin` (sparse, the disc's full size), `map.json`
 (which sectors are in it) and `info.json` (what the reader said about the disc, for the indexer).
 
+The sectors of a Video CD's films hold more than 2048 bytes. With `films` in the disc's info their
+content is behind the image, in the same file (`film_at`), and "good" speaks of that; without it
+they are zeros marked good. `SectorMap.forget` is for the change from one to the other only.
+
 The map is the only record of what was recovered. A range becomes good after its bytes are fsynced
 into the image, and good never changes again: neither its state nor its bytes. The map is replaced
 by a rename, so a crash leaves the previous one, which at worst claims too little."""
 
+import errno
 import hashlib
 import json
 import os
@@ -15,9 +20,10 @@ from collections.abc import Iterable, Sequence
 from functools import lru_cache
 from itertools import accumulate
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 SECTOR = 2048
+FILM = 2324  # bytes of a film sector
 CELLS = 200  # of the strip the UI draws
 PROBES, CHECK_SECTORS = 64, 16
 SYSTEM_AREA = 16  # sectors at the start of a data track that belong to no file system
@@ -93,6 +99,14 @@ class SectorMap:
         lo, hi = max(i - 1, 0), j + 1  # the neighbours may join
         self.ranges[lo:hi] = _merged([*self.ranges[lo:i], *parts, *self.ranges[j:hi]])
 
+    def forget(self, lba: int, count: int) -> None:
+        """Back to unread, also what is good: only for sectors whose bytes the image never had."""
+        i, j = self._span(lba, count)
+        (first, _, a), (last, n, b) = self.ranges[i], self.ranges[j - 1]
+        end = lba + count
+        parts = [(first, lba - first, a), (lba, count, "unread"), (end, last + n - end, b)]
+        self.ranges = _merged([*self.ranges[:i], *parts, *self.ranges[j:]])
+
     def missing(self, lba: int, count: int) -> list[tuple[int, int]]:
         """The parts of the range that are not good yet: (first sector, count)."""
         i, j = self._span(lba, count)
@@ -119,6 +133,23 @@ def strip(m: SectorMap, cells: int = CELLS) -> list[str]:
         for c in range(lba * cells // m.sectors, ((lba + count) * cells - 1) // m.sectors + 1):
             out[c] = max(out[c], state, key=WORST.__getitem__)
     return out
+
+
+def film_tracks(info: dict[str, Any]) -> list[dict[str, Any]]:
+    return [t for t in info.get("tracks", []) if t["kind"] == "video_cd"]
+
+
+def films(info: dict[str, Any]) -> Literal["none", "missing", "taken"]:
+    """`missing`: the disc has films, but they were not taken; `taken` says nothing about how much
+    of them could be read, that is in the map."""
+    if not film_tracks(info):
+        return "none"
+    return "taken" if info.get("films") else "missing"
+
+
+def film_at(sectors: int, lba: int) -> int:
+    """Where the content of a film sector is in `image.bin`."""
+    return sectors * SECTOR + lba * FILM
 
 
 def folder(data: Path, disc_id: str) -> Path:
@@ -163,30 +194,62 @@ def save_map(data: Path, disc_id: str, m: SectorMap) -> None:
     _replace(folder(data, disc_id) / "map.json", m.json())
 
 
-def prepare(data: Path, disc_id: str, info: dict[str, Any], sectors: int) -> None:
-    """The folder, the empty image and `info.json`, before the first sector."""
+def prepare(
+    data: Path, disc_id: str, info: dict[str, Any], sectors: int, m: SectorMap | None = None
+) -> None:
+    """The folder, the empty image and `info.json`, before the first sector. A changed map goes in
+    between: cut off there, it claims too little of an image that still counts as without films."""
     path = image(data, disc_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
         (path.parent / "map.json").unlink(missing_ok=True)  # it would vouch for lost bytes
+    size = film_at(sectors, sectors) if info.get("films") else sectors * SECTOR
     with path.open("ab") as f:
-        if f.seek(0, os.SEEK_END) < sectors * SECTOR:  # new, or a crash came before this line
-            f.truncate(sectors * SECTOR)
+        if f.seek(0, os.SEEK_END) < size:  # new, now with films, or a crash came before this line
+            f.truncate(size)
+    if m:
+        save_map(data, disc_id, m)
     _replace(path.parent / "info.json", info)
 
 
-def write(data: Path, disc_id: str, sectors: int, lba: int, body: bytes | bytearray) -> None:
+def holds_content(data: Path, disc_id: str, m: SectorMap, track: dict[str, Any]) -> bool:
+    """Whether any good sector of the track has a byte that is not zero."""
+    first, last = track["lba"], track["lba"] + track["sectors"]
+    good = [(max(a, first), min(a + n, last)) for a, n, state in m.ranges if state == "good"]
+    if not (good := [r for r in good if r[0] < r[1]]):
+        return False
+    with image(data, disc_id).open("rb", buffering=0) as f:
+        for at, end in ((a * SECTOR, b * SECTOR) for a, b in good):
+            while at < end:
+                try:
+                    at = os.lseek(f.fileno(), at, os.SEEK_DATA)
+                except OSError as e:
+                    if e.errno != errno.ENXIO:
+                        raise
+                    return False  # only a hole up to the end of the file
+                piece = os.pread(f.fileno(), min(1 << 20, max(end - at, 0)), at)
+                if piece != bytes(len(piece)):
+                    return True
+                at += len(piece) or 1
+    return False
+
+
+def write(
+    data: Path, disc_id: str, sectors: int, lba: int, body: bytes | bytearray, unit: int = SECTOR
+) -> None:
     """Store whole sectors read at `lba`: image, fsync, then the map. Sectors that are good
-    already are left alone. Never creates the image: a late chunk of a deleted disc fails."""
+    already are left alone. Never creates the image: a late chunk of a deleted disc fails.
+    `unit` is FILM for sectors of a film."""
     m = load_map(data, disc_id, sectors)
-    count = len(body) // SECTOR
+    count = len(body) // unit
+    first = film_at(sectors, lba) if unit == FILM else lba * SECTOR
     view = memoryview(body)
     fd = os.open(image(data, disc_id), os.O_WRONLY)
     try:
         for start, n in m.missing(lba, count):
-            at, end = (start - lba) * SECTOR, (start - lba + n) * SECTOR
+            at, end = (start - lba) * unit, (start - lba + n) * unit
             while at < end:
-                at += os.pwrite(fd, view[at:end], lba * SECTOR + at)
+                at += os.pwrite(fd, view[at:end], first + at)
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -209,13 +272,23 @@ def delete(data: Path, disc_id: str) -> None:
         shutil.rmtree(path)
 
 
+def outside(lba: int, count: int, track: dict[str, Any]) -> list[tuple[int, int]]:
+    """The parts of the range before and behind the track."""
+    end, first, last = lba + count, track["lba"], track["lba"] + track["sectors"]
+    cut = ((lba, min(end, first)), (max(lba, last), end)) if first < last else ((lba, end),)
+    return [(a, b - a) for a, b in cut if a < b]
+
+
 def check_ranges(
     data: Path, disc_id: str, m: SectorMap, tracks: list[dict[str, Any]]
 ) -> list[dict[str, int | str]]:
     """Up to three good ranges, far apart, that a reader compares with the disc in its drive
     before it adds to this image. Not from the start of a data track if there is anything else: on
-    a Video CD that is padding, which a damaged disc gives differently at every read."""
+    a Video CD that is padding, which a damaged disc gives differently at every read. Never from a
+    film: a data read gives zeros there, and film sectors differ from read to read."""
     good = [(lba, n) for lba, n, state in m.ranges if state == "good"]
+    for t in film_tracks({"tracks": tracks}):
+        good = [part for r in good for part in outside(*r, t)]
     spans = [
         (t["lba"] + SYSTEM_AREA, t["lba"] + t["sectors"]) for t in tracks if t["kind"] == "data"
     ]

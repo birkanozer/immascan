@@ -9,6 +9,7 @@ changes its pitch): own work, licence: the repository's (PolyForm Noncommercial 
 | dvd_lpcm16.vob | DVD with LPCM sound, 16 bit; 3.2 s | repository licence |
 | dvd_lpcm24.vob | DVD with LPCM sound, 24 bit; 3.2 s | repository licence |
 | dvd_damaged.vob | dvd_ac3.vob with sectors 0-7 and 70-89 zeroed, as after a scratch | repository licence |
+| vcd.mpg.xz | film of a Video CD, packed with xz: MPEG-1, 352x288, MP2, packs of 2324 bytes; 8 s | repository licence |
 | title_1.vob | first of three recordings of one DVD title, each with its own clock; 4 s | repository licence |
 | title_2.vob | second recording; 3 s | repository licence |
 | title_3.vob | third recording; 3 s | repository licence |

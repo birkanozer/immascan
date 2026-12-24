@@ -4,16 +4,23 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
+use std::ops::Range;
 use std::thread::sleep;
 use std::time::Duration;
 
-use super::{Drive, DriveState, ReadError};
+use super::{Drive, DriveState, FILM, ReadError};
 use crate::SECTOR;
-use crate::info::{self, DiscInfo, Layout, Media, TrackInformation, TrackKind};
+use crate::info::{self, DiscInfo, Layout, Media, TrackInformation, TrackKind, spread};
 
 pub(crate) const TIMEOUT_MS: u32 = 60_000;
 /// Between two questions to a drive that is spinning up.
 const WAIT: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 1000 });
+
+/// A sector with sync, address, headers and check sum.
+const RAW: usize = 2352;
+/// Film reads without a film sector in the answer (refused, lost, something else) before the first one with it. Then a look at
+/// all films decides.
+const FILM_MISSES: u32 = 8;
 
 /// A system's way to a drive.
 pub(crate) trait Transport: Send {
@@ -48,8 +55,32 @@ pub struct MmcDrive {
     /// READ CDs in a row without an answer, and one more until the first answer. At two it is not sent any more: an adapter
     /// that hangs on it costs a minute each time.
     read_cd_lost: u32,
+    /// `largest` and `proven` for films: the sectors are longer.
+    film_largest: usize,
+    film_proven: usize,
+    films: Films,
     /// Failed commands by operation code and reason, and how often: to see what a real drive says about real damage.
     pub faults: BTreeMap<String, u32>,
+}
+
+/// Whether this drive can read films. The answer holds for all films, as long as the drive is open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Films {
+    /// Reads in vain.
+    Unknown(u32),
+    /// It has read a film sector: from here on a failure is a bad spot.
+    Read,
+    Cannot,
+}
+
+/// What came of a command that reads sectors.
+enum Sent {
+    Whole,
+    /// Too many sectors for the adapter.
+    TooLarge,
+    /// Fewer bytes than asked for.
+    Short,
+    Failed(Fault),
 }
 
 /// What a sector is that a data read refuses.
@@ -96,6 +127,9 @@ impl MmcDrive {
             unlocated: None,
             news: false,
             read_cd_lost: 1,
+            film_largest: 26, // 61 KB: many USB adapters end at 64
+            film_proven: 0,
+            films: Films::Unknown(0),
             faults: BTreeMap::new(),
         }
     }
@@ -223,8 +257,9 @@ impl MmcDrive {
         }
         if media == Media::Cd && layout.tracks.len() > 1 {
             // INFO.VCD / INFO.SVD have a fixed place
-            if let Some(sector) = self.sector(150)? {
-                info::mark_video_cd(&mut layout, &sector);
+            match self.sector(150)? {
+                Some(sector) => info::mark_video_cd(&mut layout, &sector),
+                None => self.find_films(&mut layout)?,
             }
         }
         // READ DISC STRUCTURE, copyright: 1 is CSS
@@ -252,6 +287,7 @@ impl MmcDrive {
             tracks: layout.tracks,
             volume_sha256,
             encrypted,
+            films: false,
         })
     }
 
@@ -344,25 +380,45 @@ impl MmcDrive {
         };
         let ([a, b, c, d], [e, f]) = (at.to_be_bytes(), blocks.to_be_bytes());
         let cdb = [0x28, 0, a, b, c, d, 0, e, f, 0];
+        match self.transfer(&cdb, buf, count, count > self.proven)? {
+            Sent::Whole => {
+                self.proven = self.proven.max(count);
+                Ok(true)
+            }
+            Sent::TooLarge => {
+                self.largest = count / 2;
+                Ok(false)
+            }
+            Sent::Short => Err(ReadError::Medium),
+            // illegal mode for this track: not always damage
+            Sent::Failed(Fault::Sense(5, 0x64, 0)) if self.read_cd_lost < 2 => {
+                self.read_forms(lba, buf).map(|()| true)
+            }
+            Sent::Failed(fault) => Err(self.read_error(fault)),
+        }
+    }
+
+    /// Sends a command for `count` sectors, again after a reset or a spin-up. `untried`: none of this size has worked yet.
+    fn transfer(
+        &mut self,
+        cdb: &[u8],
+        buf: &mut [u8],
+        count: usize,
+        untried: bool,
+    ) -> Result<Sent, ReadError> {
         for _ in 0..8 {
-            let fault = match self.command(&cdb, buf) {
-                Ok(n) if n == buf.len() => {
-                    self.proven = self.proven.max(count);
-                    return Ok(true);
-                }
-                Ok(_) => return Err(ReadError::Medium),
+            let fault = match self.command(cdb, buf) {
+                Ok(n) if n == buf.len() => return Ok(Sent::Whole),
+                Ok(_) => return Ok(Sent::Short),
                 Err(fault) => fault,
             };
             let too_large = match &fault {
                 Fault::Size(_) => true,
-                Fault::Sense(5, 0x24, _) => count > self.proven, // invalid field in the command
+                Fault::Sense(5, 0x24, _) => untried, // invalid field in the command
                 _ => false,
             };
             match fault {
-                _ if too_large && count > 1 => {
-                    self.largest = count / 2;
-                    return Ok(false);
-                }
+                _ if too_large && count > 1 => return Ok(Sent::TooLarge),
                 // it spins up again
                 Fault::Sense(2, 0x04, _) => match self.confirm() {
                     ReadError::Medium => {}
@@ -370,14 +426,123 @@ impl MmcDrive {
                 },
                 // it was reset
                 Fault::Sense(6, asc, _) if asc != 0x28 => {}
-                // illegal mode for this track: not always damage
-                Fault::Sense(5, 0x64, 0) if self.read_cd_lost < 2 => {
-                    return self.read_forms(lba, buf).map(|()| true);
-                }
-                fault => return Err(self.read_error(fault)),
+                fault => return Ok(Sent::Failed(fault)),
             }
         }
         Err(ReadError::Medium)
+    }
+
+    /// READ CD for sectors of a film. False: too large, as in `read_piece`.
+    fn read_film_piece(&mut self, lba: u64, buf: &mut [u8]) -> Result<bool, ReadError> {
+        let count = buf.len() / FILM;
+        let mut raw = vec![0; count * RAW];
+        let cdb = read_cd(lba, count).ok_or(ReadError::Medium)?;
+        let sent = self.transfer(&cdb, &mut raw, count, count > self.film_proven)?;
+        let whole = matches!(sent, Sent::Whole);
+        let right = |(n, raw): (usize, &[u8])| is_sector(raw, lba + n as u64);
+        if whole {
+            self.film_proven = self.film_proven.max(count);
+        }
+        if whole && raw.chunks(RAW).enumerate().any(right) {
+            self.films = Films::Read;
+        } else if let Films::Unknown(misses) = &mut self.films {
+            // a drive that names a bad spot says nothing about the command, all else does
+            let named = matches!(sent, Sent::Failed(Fault::Sense(key, ..)) if key != 5);
+            *misses += u32::from(!named && !matches!(sent, Sent::TooLarge));
+        }
+        match sent {
+            Sent::Whole => {}
+            Sent::TooLarge => {
+                self.film_largest = count / 2;
+                return Ok(false);
+            }
+            Sent::Short => return Err(ReadError::Medium),
+            // the system may keep READ CD from the drive, which says nothing about the drive
+            Sent::Failed(Fault::Size(_) | Fault::Os(_)) if self.films != Films::Read => {
+                return Err(match self.command(&[0; 6], &mut []) {
+                    Ok(_) => ReadError::Medium,
+                    Err(fault) => self.read_error(fault),
+                });
+            }
+            Sent::Failed(fault) => return Err(self.read_error(fault)),
+        }
+        if !raw.chunks(RAW).enumerate().all(right) {
+            return Err(ReadError::Medium);
+        }
+        for (raw, to) in raw.chunks(RAW).zip(buf.chunks_mut(FILM)) {
+            to.copy_from_slice(&raw[24..24 + FILM]);
+        }
+        Ok(true)
+    }
+
+    /// After too many reads in vain: whether the drive reads any of nine sectors spread over all films. An adapter that hangs
+    /// on the command takes a minute each time, so two of those in a row are enough.
+    fn look_for_films(&mut self, films: &[Range<u64>]) -> Result<(), ReadError> {
+        let len = |f: &Range<u64>| f.end - f.start;
+        let mut hung = 0;
+        for mut n in spread(0..films.iter().map(len).sum()) {
+            let sector = films.iter().find_map(|f| {
+                let here = (n < len(f)).then(|| f.start + n);
+                n = n.saturating_sub(len(f));
+                here
+            });
+            let lost = self.lost;
+            match self.read_film_piece(sector.unwrap_or(films[0].start), &mut [0; FILM]) {
+                Ok(_) | Err(ReadError::Medium) => {}
+                Err(e) => return Err(e),
+            }
+            hung = if self.lost > lost { hung + 1 } else { 0 };
+            if self.films == Films::Read {
+                return Ok(());
+            }
+            if hung == 2 {
+                break;
+            }
+        }
+        self.films = Films::Cannot;
+        Ok(())
+    }
+
+    /// One lost answer is not enough here to give up READ CD: these are the first ones sent, and all films depend on them.
+    fn find_films(&mut self, layout: &mut Layout) -> Result<(), ReadError> {
+        let (before, mut asked) = (self.read_cd_lost, false);
+        if before < 2 {
+            self.read_cd_lost = 0;
+        }
+        info::find_video_tracks(layout, &mut |lba| {
+            asked = true;
+            self.begins_film(lba)
+        })?;
+        if !asked {
+            self.read_cd_lost = before;
+        }
+        Ok(())
+    }
+
+    /// Whether the sector belongs to a film, where the table of contents calls every track with files or films a data track.
+    fn begins_film(&mut self, lba: u64) -> Result<bool, ReadError> {
+        let (Some(cdb), mut s) = (read_cd(lba, 1), [0; RAW]) else {
+            return Ok(false);
+        };
+        if self.read_cd_lost >= 2 {
+            return Ok(false);
+        }
+        let result = self.command(&cdb, &mut s);
+        self.read_cd_lost = match result {
+            Err(Fault::Lost(_) | Fault::Size(_) | Fault::Os(_)) => self.read_cd_lost + 1,
+            _ => 0,
+        };
+        match result {
+            Ok(RAW) => Ok(is_sector(&s, lba)
+                && s[15] == 2
+                && s[18] & s[22] & FORM2 != 0
+                && s[24..28] == [0, 0, 1, 0xBA]),
+            Err(fault @ Fault::Sense(..)) => match self.read_error(fault) {
+                ReadError::Medium => Ok(false),
+                e => Err(e),
+            },
+            _ => Ok(false),
+        }
     }
 
     /// Reads what READ(10) refused as a whole because of the kind of a sector. Video CDs fill up their data track with Form 2
@@ -418,11 +583,9 @@ impl MmcDrive {
 
     /// READ CD: one sector with its headers.
     fn form(&mut self, lba: u64) -> Result<Form, ReadError> {
-        const FORM2: u8 = 0x20;
         const VIDEO_AUDIO_DATA: u8 = 0x0E;
-        let [a, b, c, d] = (lba as u32).to_be_bytes(); // READ(10) took it
-        let cdb = [0xBE, 0, a, b, c, d, 0, 0, 1, 0xF8, 0, 0];
-        let mut s = [0; 2352];
+        let cdb = read_cd(lba, 1).ok_or(ReadError::Medium)?;
+        let mut s = [0; RAW];
         let result = self.command(&cdb, &mut s);
         if let Err(Fault::Lost(_) | Fault::Size(_) | Fault::Os(_)) = result {
             self.read_cd_lost += 1;
@@ -430,15 +593,17 @@ impl MmcDrive {
         }
         self.read_cd_lost = 0;
         match result {
-            Ok(2352) => {}
+            Ok(RAW) => {}
             Ok(_) => return Err(ReadError::Medium),
             Err(fault) => return Err(self.read_error(fault)),
         }
-        let sync = s[0] == 0 && s[1..11] == [0xFF; 10] && s[11] == 0;
-        let f = lba + 150;
-        let time = [f / 4500, f / 75 % 60, f % 75].map(|n| (n / 10 * 16 + n % 10) as u8);
         // the sector asked for; the submode is there twice, and nothing corrects it
-        if !sync || s[12..15] != time || s[15] != 2 || s[18] != s[22] || s[18] & FORM2 == 0 {
+        if s[..12] != SYNC
+            || s[12..15] != address(lba)
+            || s[15] != 2
+            || s[18] != s[22]
+            || s[18] & FORM2 == 0
+        {
             return Ok(Form::Other);
         }
         // Padding says that it is neither video, audio nor data. Some writers sign it behind byte 2048; anything before that
@@ -588,6 +753,37 @@ impl Drive for MmcDrive {
         result
     }
 
+    /// Only inside one film track.
+    fn read_film(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        let Some(Ok(info)) = &self.disc else {
+            return Err(ReadError::Changed);
+        };
+        let end = lba + (buf.len() / FILM) as u64;
+        let films = info.tracks.iter().filter(|t| t.kind == TrackKind::VideoCd);
+        let films: Vec<_> = films.map(|t| t.lba..t.lba + t.sectors).collect();
+        let film = films.iter().find(|f| f.start <= lba && end <= f.end);
+        let film = film.ok_or(ReadError::Medium)?;
+        if self.unlocated.is_some_and(|s| (lba..end).contains(&s)) {
+            return Err(ReadError::Medium);
+        }
+        let mut done = 0;
+        while done < buf.len() {
+            let at = lba + (done / FILM) as u64;
+            if matches!(self.films, Films::Unknown(misses) if misses >= FILM_MISSES) {
+                self.look_for_films(&films)?;
+            }
+            if self.films == Films::Cannot {
+                let count = film.end - at;
+                return Err(ReadError::Form2 { lba: at, count });
+            }
+            let count = self.film_largest.min((buf.len() - done) / FILM);
+            if self.read_film_piece(at, &mut buf[done..done + count * FILM])? {
+                done += count * FILM;
+            }
+        }
+        Ok(())
+    }
+
     /// SET CD SPEED, in kB/s; a refusal changes nothing.
     fn set_slow(&mut self, slow: bool) {
         let dvd = matches!(&self.disc, Some(Ok(info)) if info.media == Media::Dvd);
@@ -600,6 +796,33 @@ impl Drive for MmcDrive {
         let cdb = [0xBB, 0, a, b, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0];
         let _ = self.command(&cdb, &mut []);
     }
+}
+
+const SYNC: [u8; 12] = [0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0];
+/// In the submode of a Mode 2 sector.
+const FORM2: u8 = 0x20;
+
+/// READ CD: whole sectors with their headers, whatever their kind.
+fn read_cd(lba: u64, count: usize) -> Option<[u8; 12]> {
+    let [a, b, c, d] = u32::try_from(lba).ok()?.to_be_bytes();
+    let [e, f] = u16::try_from(count).ok()?.to_be_bytes();
+    Some([0xBE, 0, a, b, c, d, 0, e, f, 0xF8, 0, 0])
+}
+
+/// Minute, second and frame, decimal-coded, as a sector's header has them.
+fn address(lba: u64) -> [u8; 3] {
+    let f = lba + 150;
+    [f / 4500, f / 75 % 60, f % 75].map(|n| (n / 10 * 16 + n % 10) as u8)
+}
+
+/// Whether this is the sector asked for, where nothing corrects the header: one byte of the address may be wrong. But another
+/// frame number is another sector, the one next to it perhaps.
+fn is_sector(raw: &[u8], lba: u64) -> bool {
+    let want = address(lba);
+    let wrong = (0..3).filter(|n| raw[12 + n] != want[*n]).count();
+    let frame = raw[14];
+    let other_frame = frame != want[2] && frame >> 4 < 8 && frame & 15 < 10 && frame < 0x75;
+    raw[..12] == SYNC && wrong <= 1 && !other_frame
 }
 
 /// Sense key, additional code and qualifier; none if the drive gave no reason.
@@ -721,6 +944,18 @@ mod tests {
         read_cds: u32,
         /// The same, but READ(10) lets them through, damaged another way each time.
         passed: BTreeMap<u32, Vec<u8>>,
+        /// Sectors that hold a film.
+        films: std::ops::Range<u32>,
+        /// Every READ CD in there.
+        film_reads: Vec<(u32, u16)>,
+        /// The answer to a READ CD of more sectors than that, or in front of that sector.
+        film_fault: Option<FilmFault>,
+    }
+
+    struct FilmFault {
+        most: u16,
+        before: u32,
+        fault: fn() -> Fault,
     }
 
     impl Fake {
@@ -782,13 +1017,17 @@ mod tests {
                     {
                         return Err(Fault::Sense(3, 0x11, 0));
                     }
-                    if self.refused.range(at..at + u32::from(count)).count() > 0 {
+                    let film = (at..at + u32::from(count)).any(|lba| self.films.contains(&lba));
+                    if film || self.refused.range(at..at + u32::from(count)).count() > 0 {
                         return Err(Fault::Sense(5, 0x64, 0));
                     }
                     let sectors = (at..at + u32::from(count)).flat_map(|lba| {
                         let mut s = sector(lba);
                         if self.passed.contains_key(&lba) {
                             s = vec![self.reads.len() as u8; SECTOR];
+                        }
+                        if lba == 150 && !self.films.is_empty() {
+                            s[..8].copy_from_slice(b"VIDEO_CD");
                         }
                         if lba == 13_416 {
                             s[..7].copy_from_slice(&[1, b'C', b'D', b'0', b'0', b'1', self.volume]);
@@ -799,15 +1038,29 @@ mod tests {
                 }
                 0xBE => {
                     self.read_cds += 1;
-                    assert_eq!(cdb[6..], [0, 0, 1, 0xF8, 0, 0], "one whole sector");
-                    if let Some(raw) = self.passed.get(&at) {
-                        return Ok(raw.clone());
+                    let count = u16::from_be_bytes([cdb[7], cdb[8]]);
+                    assert_eq!((cdb[1], cdb[6], &cdb[9..]), (0, 0, &[0xF8, 0, 0][..]));
+                    if self.films.contains(&at) {
+                        self.film_reads.push((at, count));
+                        let fault = self.film_fault.as_ref();
+                        if let Some(f) = fault.filter(|f| count > f.most || at < f.before) {
+                            return Err((f.fault)());
+                        }
+                    } else {
+                        assert_eq!(count, 1);
                     }
-                    match self.refused.get(&at) {
-                        Some(Err((key, asc, ascq))) => Err(Fault::Sense(*key, *asc, *ascq)),
-                        Some(Ok(raw)) => Ok(raw.clone()),
-                        None => Ok(raw(at, 0x08, &sector(at))),
-                    }
+                    let sectors = (at..at + u32::from(count)).map(|lba| {
+                        if let Some(raw) = self.passed.get(&lba) {
+                            return Ok(raw.clone());
+                        }
+                        match self.refused.get(&lba) {
+                            Some(Err((key, asc, ascq))) => Err(Fault::Sense(*key, *asc, *ascq)),
+                            Some(Ok(raw)) => Ok(raw.clone()),
+                            None if self.films.contains(&lba) => Ok(raw(lba, 0x62, &film(lba))),
+                            None => Ok(raw(lba, 0x08, &sector(lba))),
+                        }
+                    });
+                    Ok(sectors.collect::<Result<Vec<_>, _>>()?.concat())
                 }
                 _ => refused,
             }
@@ -832,6 +1085,37 @@ mod tests {
 
     fn sector(lba: u32) -> Vec<u8> {
         (lba + 1).to_be_bytes().repeat(SECTOR / 4)
+    }
+
+    /// The content of a film sector.
+    fn film(lba: u32) -> Vec<u8> {
+        let mut s = (lba + 1).to_be_bytes().repeat(FILM / 4);
+        s[..4].copy_from_slice(&[0, 0, 1, 0xBA]);
+        s
+    }
+
+    /// Files to 1000, films to 3000 and to 4000.
+    fn video_cd() -> Fake {
+        Fake {
+            toc: vec![
+                (1, 4, 0xA2, 4000),
+                (1, 4, 1, 0),
+                (1, 4, 2, 1000),
+                (1, 4, 3, 3000),
+            ],
+            largest: 32,
+            films: 1000..4000,
+            ..Default::default()
+        }
+    }
+
+    fn read_film(d: &mut MmcDrive, lba: u64, count: usize) -> Result<Vec<u8>, ReadError> {
+        let mut buf = vec![0xEE; count * FILM];
+        d.read_film(lba, &mut buf).map(|()| buf)
+    }
+
+    fn films(range: std::ops::Range<u32>) -> Vec<u8> {
+        range.flat_map(film).collect()
     }
 
     /// A two-session disc: data to 1000, audio to 2000, a gap, two data tracks from 13,400 to 15,000.
@@ -1131,7 +1415,7 @@ mod tests {
     struct Nowhere;
 
     impl Sink for Nowhere {
-        fn good(&mut self, _: u64, _: &[u8]) -> Result<(), SinkError> {
+        fn good(&mut self, _: u64, _: usize, _: &[u8]) -> Result<(), SinkError> {
             Ok(())
         }
 
@@ -1163,10 +1447,10 @@ mod tests {
                     ..Default::default()
                 };
                 let (mut d, shared) = drive(fake);
-                d.info().unwrap();
+                let disc = d.info().unwrap();
                 shared.lock().unwrap().dies = Some((left, (0..200).map(fault).collect()));
                 let mut map = SectorMap::new(sectors.into());
-                let ended = recover(&mut d, &mut map, &mut Nowhere);
+                let ended = recover(&mut d, &mut map, &disc.regions(true), &mut Nowhere);
                 let bad: Vec<_> = map.ranges().filter(|r| r.2 == State::Bad).collect();
                 if ended == Outcome::Done {
                     assert_eq!(bad, [(100, 2, State::Bad)]);
@@ -1291,5 +1575,409 @@ mod tests {
         fake.lock().unwrap().read = [field()].into();
         assert_eq!(read(&mut d, 100, 16), Err(ReadError::Medium));
         assert_eq!(d.largest, 16);
+    }
+
+    #[test]
+    fn film_sectors_come_with_all_their_bytes() {
+        let (mut d, fake) = drive(video_cd());
+        assert_eq!(
+            read_film(&mut d, 1000, 1),
+            Err(ReadError::Changed),
+            "info first"
+        );
+        let info = d.info().unwrap();
+        let kinds: Vec<_> = info.tracks.iter().map(|t| t.kind).collect();
+        assert_eq!(
+            kinds,
+            [TrackKind::Data, TrackKind::VideoCd, TrackKind::VideoCd]
+        );
+        fake.lock().unwrap().film_reads.clear(); // the search for a file system
+        assert!(read_film(&mut d, 1000, 32).unwrap() == films(1000..1032));
+        assert_eq!(read_film(&mut d, 3999, 1).unwrap(), film(3999));
+        assert_eq!(
+            fake.lock().unwrap().film_reads,
+            [(1000, 26), (1026, 6), (3999, 1)]
+        );
+        // not in one film
+        for (lba, count) in [(0, 1), (999, 2), (2999, 2), (3999, 2), (4000, 1)] {
+            assert_eq!(
+                read_film(&mut d, lba, count),
+                Err(ReadError::Medium),
+                "{lba}"
+            );
+        }
+        // for a data read they are what they were
+        let want = [sector(999), vec![0; 2 * SECTOR]].concat();
+        assert!(read(&mut d, 999, 3).unwrap() == want);
+    }
+
+    #[test]
+    fn a_film_sector_that_is_another_or_not_whole_is_never_good() {
+        let (mut d, fake) = drive(video_cd());
+        d.info().unwrap();
+        // sector 1275 is at 00:19:00, 1276 at 00:19:01
+        let with = |changes: &[(usize, u8)]| {
+            let mut s = raw(1275, 0x62, &film(1275));
+            for (at, byte) in changes {
+                s[*at] = *byte;
+            }
+            s
+        };
+        assert_eq!(with(&[])[12..15], [0, 0x19, 0]);
+        for (answer, good) in [
+            (with(&[]), true),
+            // a flipped byte: minute, second, a frame that does not exist
+            (with(&[(12, 0x40)]), true),
+            (with(&[(13, 0x18)]), true),
+            (with(&[(14, 0x80)]), true),
+            (with(&[(14, 0x0A)]), true),
+            (with(&[(14, 0x75)]), true),
+            // mode, both copies of file, channel, submode and coding, and the check sum
+            (
+                with(&[(15, 0xE2), (16, 9), (18, 0), (20, 7), (22, 8), (2351, 5)]),
+                true,
+            ),
+            // the sector next to it, or one far away
+            (raw(1276, 0x62, &film(1276)), false),
+            (raw(1274, 0x62, &film(1274)), false),
+            (raw(1300, 0x62, &film(1300)), false),
+            (raw(9000, 0x62, &film(9000)), false),
+            (with(&[(12, 0x40), (13, 0x18)]), false),
+            (with(&[(13, 0x18), (14, 0x80)]), false),
+            // sync
+            (with(&[(0, 1)]), false),
+            (with(&[(5, 0xFE)]), false),
+            (with(&[(11, 0xFF)]), false),
+            (vec![0; RAW], false),
+            // less than asked for
+            (with(&[])[..RAW - 1].to_vec(), false),
+            (Vec::new(), false),
+        ] {
+            fake.lock().unwrap().refused = [(1275, Ok(answer.clone()))].into();
+            for (lba, count) in [(1275, 1), (1274, 2), (1275, 2), (1250, 32)] {
+                let got = read_film(&mut d, lba, count);
+                if good {
+                    let lba = lba as u32;
+                    assert!(got.unwrap() == films(lba..lba + count as u32));
+                } else {
+                    let head = answer.get(..16);
+                    assert_eq!(got, Err(ReadError::Medium), "{lba} {count} {head:x?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn faults_in_a_film_mean_what_they_mean_in_data() {
+        for (fault, want) in [
+            (Fault::Sense(3, 0x11, 5), ReadError::Medium),
+            (Fault::Sense(5, 0x64, 0), ReadError::Medium),
+            (Fault::Lost("timeout".into()), ReadError::Medium),
+            (Fault::Sense(2, 0x3A, 0), ReadError::NoMedium),
+            (Fault::Sense(6, 0x28, 0), ReadError::Changed),
+            (
+                Fault::Os(io::Error::other("gone")),
+                ReadError::Device("gone".into()),
+            ),
+        ] {
+            let fake = Arc::new(Mutex::new(video_cd()));
+            let next = Arc::new(Mutex::new(None));
+            let (shared, faults) = (fake.clone(), next.clone());
+            let mut d = MmcDrive::new(move |cdb: &[u8], buf: &mut [u8]| {
+                if cdb[0] == 0xBE
+                    && let Some(fault) = faults.lock().unwrap().take()
+                {
+                    return Err(fault);
+                }
+                let answer = shared.lock().unwrap().answer(cdb)?;
+                let len = answer.len().min(buf.len());
+                buf[..len].copy_from_slice(&answer[..len]);
+                Ok(len)
+            });
+            d.info().unwrap();
+            read_film(&mut d, 1000, 26).unwrap();
+            if want == ReadError::NoMedium {
+                fake.lock().unwrap().ready = [Fault::Sense(2, 0x3A, 0)].into();
+            }
+            *next.lock().unwrap() = Some(fault);
+            assert_eq!(read_film(&mut d, 1000, 26), Err(want));
+        }
+        // a reset is no fault of the disc
+        let (mut d, fake) = drive(video_cd());
+        d.info().unwrap();
+        fake.lock().unwrap().film_reads.clear();
+        fake.lock().unwrap().refused = [(1000, Err((6, 0x29, 0)))].into();
+        assert_eq!(
+            read_film(&mut d, 1000, 1),
+            Err(ReadError::Medium),
+            "after eight tries"
+        );
+        assert_eq!(fake.lock().unwrap().film_reads.len(), 8);
+    }
+
+    #[test]
+    fn film_reads_get_smaller_for_an_adapter_and_data_reads_do_not() {
+        for fault in [
+            (|| Fault::Size(io::Error::other("too large"))) as fn() -> Fault,
+            || Fault::Sense(5, 0x24, 0),
+        ] {
+            let mut fake = video_cd();
+            let (most, before) = (8, 0);
+            fake.film_fault = Some(FilmFault {
+                most,
+                before,
+                fault,
+            });
+            let (mut d, fake) = drive(fake);
+            d.info().unwrap();
+            assert!(read_film(&mut d, 1000, 32).unwrap() == films(1000..1032));
+            fake.lock().unwrap().film_reads.clear();
+            assert!(read_film(&mut d, 1000, 32).unwrap() == films(1000..1032));
+            let sizes: Vec<_> = fake
+                .lock()
+                .unwrap()
+                .film_reads
+                .iter()
+                .map(|r| r.1)
+                .collect();
+            assert_eq!(sizes, [6, 6, 6, 6, 6, 2], "the size is kept");
+            fake.lock().unwrap().reads.clear();
+            read(&mut d, 0, 32).unwrap();
+            assert_eq!(fake.lock().unwrap().reads, [(0, 32)]);
+        }
+    }
+
+    #[test]
+    fn a_drive_that_cannot_read_films_gives_up_early() {
+        let run = |fault: fn() -> Fault, before, bad: &[u32]| {
+            let mut fake = video_cd();
+            fake.film_fault = Some(FilmFault {
+                most: 99,
+                before,
+                fault,
+            });
+            fake.bad = bad.to_vec();
+            let (mut d, fake) = drive(fake);
+            let info = d.info().unwrap();
+            fake.lock().unwrap().film_reads.clear();
+            let mut map = SectorMap::new(4000);
+            let done = recover(&mut d, &mut map, &info.regions(true), &mut Nowhere);
+            assert_eq!(done, Outcome::Done);
+            let left: Vec<_> = map.ranges().filter(|r| r.2 != State::Good).collect();
+            (left, fake.lock().unwrap().film_reads.len())
+        };
+        let faults: [fn() -> Fault; 6] = [
+            || Fault::Sense(5, 0x20, 0),
+            || Fault::Sense(5, 0x24, 0),
+            || Fault::Sense(5, 0x64, 0),
+            || Fault::Lost("timeout".into()),
+            || Fault::Size(io::Error::other("refused")),
+            || Fault::Os(io::Error::other("refused")),
+        ];
+        for fault in faults {
+            let (left, reads) = run(fault, u32::MAX, &[500]);
+            let want = [(500, 1, State::Bad), (1000, 3000, State::Bad)];
+            assert_eq!(left, want, "{}: and the files are whole", fault());
+            let look = if matches!(fault(), Fault::Lost(_)) {
+                2
+            } else {
+                9
+            };
+            // an odd size is halved first
+            assert!(reads <= 8 + look + 5, "{}: {reads}", fault());
+            if matches!(fault(), Fault::Size(_) | Fault::Os(_)) {
+                continue; // the system does not refuse by place
+            }
+            // it is the start of the film that it refuses, not films
+            let (left, _) = run(fault, 2500, &[]);
+            assert_eq!(left, [(1000, 1500, State::Bad)], "{}", fault());
+        }
+        // another try, when only damage is left and the drive refuses it instead of failing: the rest of the film still counts
+        let mut fake = video_cd();
+        let (most, before) = (99, 1200);
+        fake.film_fault = Some(FilmFault {
+            most,
+            before,
+            fault: faults[2],
+        });
+        let mut d = drive(fake).0;
+        let regions = d.info().unwrap().regions(true);
+        let mut map = SectorMap::new(4000);
+        map.mark(0, 1000, State::Good);
+        map.mark(1000, 200, State::Skipped);
+        map.mark(1200, 1700, State::Good);
+        map.mark(2900, 50, State::Skipped);
+        map.mark(2950, 1050, State::Good);
+        assert_eq!(
+            recover(&mut d, &mut map, &regions, &mut Nowhere),
+            Outcome::Done
+        );
+        assert_eq!(map.next(0, State::Bad), Some(1000..1200));
+        assert_eq!(map.count(State::Good), 3800);
+        // bad spots, however many, are no refusal
+        let (left, reads) = run(|| Fault::Sense(3, 0x11, 0), 3900, &[]);
+        assert_eq!(left, [(1000, 2900, State::Bad)]);
+        assert!(reads > 3 * 2900);
+    }
+
+    /// A disc of 98 films behind a drive that cannot read them: the verdict holds for all.
+    fn many_films(break_it: impl FnOnce(&mut Fake)) -> (Vec<(u64, u64, State)>, usize) {
+        let mut fake = video_cd();
+        fake.toc = vec![(1, 4, 0xA2, 1000 + 98 * 500)];
+        fake.toc.extend((0..99).map(|n| {
+            (
+                1,
+                4,
+                n + 1,
+                if n == 0 { 0 } else { 500 + u32::from(n) * 500 },
+            )
+        }));
+        fake.films = 1000..50_000;
+        break_it(&mut fake);
+        let (mut d, fake) = drive(fake);
+        let info = d.info().unwrap();
+        fake.lock().unwrap().film_reads.clear();
+        let mut map = SectorMap::new(50_000);
+        let done = recover(&mut d, &mut map, &info.regions(true), &mut Nowhere);
+        assert_eq!(done, Outcome::Done);
+        let reads = fake.lock().unwrap().film_reads.len();
+        (map.ranges().collect(), reads)
+    }
+
+    #[test]
+    fn a_hanging_adapter_costs_minutes_not_hours_whatever_the_disc() {
+        let want = [(0, 1000, State::Good), (1000, 49_000, State::Bad)];
+        let fault = |fault| {
+            move |fake: &mut Fake| {
+                let (most, before) = (99, u32::MAX);
+                fake.film_fault = Some(FilmFault {
+                    most,
+                    before,
+                    fault,
+                });
+            }
+        };
+        // a minute each
+        let (left, reads) = many_films(fault(|| Fault::Lost("timeout".into())));
+        assert_eq!((&left[..], reads), (&want[..], 10));
+        let (left, reads) = many_films(fault(|| Fault::Sense(5, 0x20, 0)));
+        assert_eq!((&left[..], reads), (&want[..], 17));
+    }
+
+    #[test]
+    fn answers_that_never_are_the_sector_asked_for_are_no_films() {
+        let shifted = |fake: &mut Fake| {
+            let next = |lba| (lba, Ok(raw(lba + 1, 0x62, &film(lba + 1))));
+            fake.refused = fake.films.clone().map(next).collect();
+        };
+        let (left, reads) = many_films(shifted);
+        assert_eq!(left, [(0, 1000, State::Good), (1000, 49_000, State::Bad)]);
+        assert_eq!(reads, 17);
+        // but one right sector among them is enough to go on
+        let (left, reads) = many_films(|fake| {
+            shifted(fake);
+            fake.refused.remove(&1025);
+        });
+        assert_eq!(left[1..3], [(1000, 25, State::Bad), (1025, 1, State::Good)]);
+        assert!(reads > 10_000);
+    }
+
+    #[test]
+    fn a_wrong_header_does_not_make_the_reads_smaller() {
+        let mut fake = video_cd();
+        fake.refused = [(1000, Ok(raw(1001, 0x62, &[])))].into();
+        let (mut d, fake) = drive(fake);
+        d.info().unwrap();
+        assert_eq!(read_film(&mut d, 1000, 26), Err(ReadError::Medium));
+        // the size has worked, so this is about the disc
+        let fault = || Fault::Sense(5, 0x24, 0);
+        let (most, before) = (99, 1100);
+        fake.lock().unwrap().film_fault = Some(FilmFault {
+            most,
+            before,
+            fault,
+        });
+        assert_eq!(read_film(&mut d, 1026, 26), Err(ReadError::Medium));
+        assert_eq!(d.film_largest, 26);
+    }
+
+    #[test]
+    fn one_lost_answer_does_not_hide_the_films() {
+        let kinds = |lost: u32| {
+            let mut fake = video_cd();
+            fake.bad = vec![150];
+            let fake = Mutex::new(fake);
+            let mut left = lost;
+            let mut d = MmcDrive::new(move |cdb: &[u8], buf: &mut [u8]| {
+                if cdb[0] == 0xBE && left > 0 {
+                    left -= 1;
+                    return Err(Fault::Lost("timeout".into()));
+                }
+                let answer = fake.lock().unwrap().answer(cdb)?;
+                let len = answer.len().min(buf.len());
+                buf[..len].copy_from_slice(&answer[..len]);
+                Ok(len)
+            });
+            let tracks = d.info().unwrap().tracks;
+            (tracks[1].kind, d.read_cd_lost)
+        };
+        assert_eq!(kinds(1), (TrackKind::VideoCd, 0));
+        assert_eq!(
+            kinds(2),
+            (TrackKind::Data, 2),
+            "an adapter that hangs on it"
+        );
+    }
+
+    #[test]
+    fn films_are_found_without_the_sector_that_names_them() {
+        let kinds = |mut fake: Fake| {
+            fake.bad.push(150);
+            let tracks = drive(fake).0.info().unwrap().tracks;
+            tracks.iter().map(|t| t.kind).collect::<Vec<_>>()
+        };
+        use TrackKind::{Audio, Data, VideoCd};
+        assert_eq!(kinds(video_cd()), [Data, VideoCd, VideoCd]);
+        // six of nine in the second track do not read
+        let mut fake = video_cd();
+        fake.refused = (1000..2300).map(|lba| (lba, Err((3, 0x11, 0)))).collect();
+        assert_eq!(kinds(fake), [Data, VideoCd, VideoCd]);
+        // sound, and a second session
+        assert_eq!(kinds(mixed()), [Data, Audio, Data, Data]);
+        // two tracks of files, CD-XA Form 1, also with an MPEG file in them; and Form 2 without a film
+        let files = || Fake {
+            films: 0..0,
+            ..video_cd()
+        };
+        assert_eq!(kinds(files()), [Data, Data, Data]);
+        for (submode, start) in [
+            (0x08, [0, 0, 1, 0xBA]),
+            (0x20, [0; 4]),
+            (0x64, [0, 0, 0, 1]),
+        ] {
+            let mut fake = files();
+            let track = (1000..4000).map(|lba| (lba, Ok(raw(lba, submode, &start))));
+            fake.refused = track.collect();
+            assert_eq!(kinds(fake), [Data, Data, Data], "{submode:x}");
+        }
+    }
+
+    #[test]
+    fn data_is_read_the_same_with_and_without_films() {
+        let run = |films| {
+            let mut fake = video_cd();
+            fake.bad = vec![40, 700, 701];
+            let (mut d, fake) = drive(fake);
+            let info = d.info().unwrap();
+            fake.lock().unwrap().reads.clear();
+            let mut map = SectorMap::new(4000);
+            let regions = info.regions(films);
+            recover(&mut d, &mut map, &regions, &mut Nowhere);
+            let bad: Vec<_> = map.ranges().filter(|r| r.2 == State::Bad).collect();
+            assert_eq!(bad, [(40, 1, State::Bad), (700, 2, State::Bad)]);
+            let reads: Vec<_> = fake.lock().unwrap().reads.iter().map(|r| r.0).collect();
+            reads
+        };
+        assert_eq!(run(true), run(false));
     }
 }

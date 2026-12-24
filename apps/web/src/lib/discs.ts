@@ -10,6 +10,8 @@ export type Drive = {
   state: 'empty' | 'loading' | 'ready' | 'reading' | 'encrypted' | 'unsupported' | 'error';
   disc_id: string | null;
   error: string | null;
+  /** its reader program can read the films of a Video CD */
+  films: boolean;
 };
 /** A computer with the disc reader program (`builtin`: the server's own). */
 export type Agent = {
@@ -37,7 +39,10 @@ export type Disc = {
   /** the numbers are null until the drive has read something */
   progress: {agent_id: string; drive: string; pass: number | null; lba: number | null; bytes_per_s: number | null} | null;
   image_bytes: number;
+  /** sound tracks */
   skipped_tracks: number;
+  /** of a Video CD; `missing`: there, but the read that made this image left them out */
+  films: 'none' | 'missing' | 'taken';
   /** `damaged` includes the `lost` ones, of which nothing could be read */
   counts: Record<FileKind | 'damaged' | 'lost', number>;
   indexing: boolean;
@@ -138,17 +143,18 @@ export const stripLabel = (d: Disc): {read: number; areas: number} => ({
 });
 
 /** What to say about an incomplete file list: retrying cannot help a disc with too many files, nor one that is read whole. */
-export function listNotice(d: Disc): ('missing' | 'retry' | 'limit')[] {
-  const missing = d.warnings.some((w) => w !== 'limit_reached');
+export function listNotice(d: Disc): ('missing' | 'retry' | 'limit' | 'films')[] {
+  const missing = d.warnings.some((w) => w !== 'limit_reached' && w !== 'film_errors');
   return [
     ...(missing ? (['missing'] as const) : []),
     ...(missing && d.good_bytes < d.bytes ? (['retry'] as const) : []),
     ...(d.warnings.includes('limit_reached') ? (['limit'] as const) : []),
+    ...(d.warnings.includes('film_errors') ? (['films'] as const) : []),
   ];
 }
 
-/** What to call a disc's state: `done` splits into whole and damaged. */
-export const discStatus = (d: Disc) => (d.state !== 'done' ? d.state : d.bad_bytes > 0 ? 'damaged' : 'whole');
+/** What to call a disc's state: `done` splits into whole, damaged and a Video CD without its films. */
+export const discStatus = (d: Disc) => (d.state !== 'done' ? d.state : d.films === 'missing' ? 'films' : d.bad_bytes > 0 ? 'damaged' : 'whole');
 
 /** The one thing to offer for the disc in a drive. */
 export function driveAction(drive: Drive, disc: Disc | undefined): 'read' | 'resume' | 'retry' | 'move' | 'stop' | 'none' {
@@ -160,6 +166,14 @@ export function driveAction(drive: Drive, disc: Disc | undefined): 'read' | 'res
   if (disc.state === 'new') return 'read';
   if (unread(disc)) return 'resume';
   return disc.bad_bytes > 0 ? 'retry' : 'none';
+}
+
+/** What it takes to get the films of a Video CD that are not read yet, beside what `driveAction` offers. */
+export function filmsOffer(disc: Disc, here: ReturnType<typeof holder>): 'read' | 'update' | 'insert' | null {
+  const missing = disc.films === 'missing';
+  if (!(missing || (disc.films === 'taken' && unread(disc))) || (disc.state !== 'done' && disc.state !== 'stopped')) return null;
+  if (here && !here.drive.films) return 'update';
+  return !missing ? null : here?.drive.state === 'ready' ? 'read' : 'insert';
 }
 
 /** A byte count in the unit people read it in (powers of 1000, as disc sizes are given). */

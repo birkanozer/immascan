@@ -31,9 +31,15 @@ pub enum ReadError {
     Device(String),
 }
 
+/// Bytes of a film sector (Mode 2 Form 2) without sync, headers and check sum.
+pub const FILM: usize = 2324;
+
 pub trait Drive {
     /// Fills `buf` (whole sectors) from `lba` on, or fails as a whole.
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ReadError>;
+    /// The same for sectors of a Video CD track, `FILM` bytes each. Nothing on the disc corrects them: read is not free of errors.
+    /// `Form2` from here on means that this drive cannot read any of them.
+    fn read_film(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ReadError>;
     /// Slow reading recovers more; a drive that cannot change its speed ignores it.
     fn set_slow(&mut self, slow: bool);
 }

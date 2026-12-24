@@ -23,6 +23,8 @@ reading() { grep -q 'pass 1 sector [1-9][0-9]\{3,\}' <(part "$1" "$2"); }
 fail() { echo "VMTEST FAIL: $*"; exit 1; }
 
 . /bench/disc.sh
+# a start that is not empty: the reader asks READ CD what it is
+for f in disc.iso expected.bin; do printf boot | dd of=$f conv=notrunc status=none; done
 bad_sector 500 >eject.conf
 cp disc.iso dvd.iso
 truncate -s 800M dvd.iso # more than a CD holds: QEMU then calls it a DVD
@@ -43,6 +45,7 @@ qemu-system-x86_64 -accel kvm -accel tcg -m 1024 -display none -no-reboot -seria
     -device virtio-scsi-pci -device scsi-cd,scsi-id=1,drive=eject -device scsi-cd,scsi-id=2,drive=unplug,id=unplugged \
     -drive file=blkdebug:eject.conf:dvd.iso,format=raw,if=none,id=eject,media=cdrom,readonly=on,throttling.bps-read=8000000 \
     -drive file=dvd.iso,format=raw,if=none,id=unplug,media=cdrom,readonly=on,throttling.bps-read=8000000 \
+    -trace ide_atapi_cmd_packet -D trace.log \
     -drive file=out.tar,format=raw,if=virtio <monitor >monitor.log 2>&1 &
 qemu=$!
 trap '' PIPE # the machine may be off before the last command
@@ -72,6 +75,9 @@ grep -q 'uid=10001' serial && grep -q 'CapEff:[[:space:]]*0000000000000000' seri
 ids=$(grep -m1 '^drives' serial | grep -o ' id: "[^"]*"')
 [ "$(sort -u <<<"$ids" | wc -l)" = 3 ] || fail "drive ids: $ids"
 grep -q '"28 sense' <(part damaged eject) || fail "no read error seen"
+# the films of a Video CD need it, and no emulated drive has any
+grep -qi 'be 00 00 00 00 00 00 00 01 f8' trace.log || fail "READ CD not sent: $(head -c 2000 trace.log)"
+grep -q '"be ' <(part damaged eject) && fail "READ CD refused"
 grep -q 'not permitted' <(part damaged empty) && fail "the kernel refused a command"
 grep -q '"bb Operation not permitted' <(part readonly done) || fail "speed command allowed on a read-only device file: update CLAUDE.md"
 grep -q '"label":"BENCH_DISC"' <(part damaged eject) || fail "disc description"

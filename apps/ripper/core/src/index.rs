@@ -8,6 +8,7 @@ use std::ops::Range;
 use serde::Serialize;
 
 use crate::carve::{self, Claimed};
+use crate::film;
 use crate::info::{DiscInfo, Track, TrackKind};
 use crate::map::{SectorMap, State};
 use crate::{SECTOR, iso9660, udf};
@@ -66,6 +67,7 @@ pub struct Summary {
 /// Of a session's file systems the one with the most files wins; with equal numbers UDF, then Joliet, then
 /// plain ISO 9660 with Rock Ridge names. When this list is known to be incomplete, the photos in what is left
 /// of the disc follow under `found/`; on a healthy disc those would be the ones somebody deleted.
+/// The films of a Video CD are listed by track, whatever the directories say.
 ///
 /// What is damaged is known from `map`. An error of the image file itself is an error, not damage; the entries
 /// before it are then worthless.
@@ -83,6 +85,8 @@ pub fn index(
 
     let mut filesystem = None;
     let mut warnings = BTreeSet::new();
+    let mut films = film::films(map, info);
+    let room = MAX_ENTRIES - films.len() as u64;
     let mut listed = 0;
     // the files of newer sessions
     let mut known: HashSet<(u64, u64)> = HashSet::new();
@@ -170,7 +174,7 @@ pub fn index(
             if known.contains(&key) {
                 return;
             }
-            if listed == MAX_ENTRIES {
+            if listed == room {
                 warnings.insert(LIMIT_REACHED);
                 return;
             }
@@ -178,7 +182,9 @@ pub fn index(
             if i > 0 {
                 new.push(key);
             }
-            out(entry);
+            if !film::names(&mut films, &entry) {
+                out(entry);
+            }
         });
         known.extend(new);
         warnings.append(&mut disc.warnings);
@@ -195,12 +201,22 @@ pub fn index(
     if filesystem.is_none() {
         warnings.insert(SESSION_UNREADABLE);
     }
+    let mut film_errors = false;
+    for film in films {
+        let (entry, wrong) = film::read(&mut disc, map, film);
+        film_errors |= wrong;
+        out(entry);
+    }
     if warnings.iter().any(|w| *w != LIMIT_REACHED) {
         // every sector once
         disc.budget = disc.sectors.saturating_add(4096);
         disc.warnings.clear();
-        carve::carve(&mut disc, claimed, MAX_ENTRIES - listed, out);
+        carve::carve(&mut disc, claimed, room - listed, out);
         warnings.append(&mut disc.warnings);
+    }
+    // after the search: it says nothing about the directories
+    if film_errors {
+        warnings.insert(film::FILM_ERRORS);
     }
     match disc.error {
         Some(e) => Err(e),
@@ -318,6 +334,8 @@ impl<T: Read + Seek> Image for T {}
 /// The image, as far as it holds what was on the disc.
 pub(crate) struct Disc<'a> {
     img: &'a mut dyn Image,
+    /// Bytes of the image file.
+    pub len: u64,
     /// Sorted and merged: read, in a data track and inside the image file.
     good: Vec<Range<u64>>,
     /// The data tracks inside the image file, by their start.
@@ -349,26 +367,10 @@ impl<'a> Disc<'a> {
             tracks.push(0..end);
         }
         tracks.sort_unstable_by_key(|t| t.start);
-        let mut good: Vec<Range<u64>> = Vec::new();
-        for track in &tracks {
-            let mut at = track.start.max(good.last().map_or(0, |g| g.end));
-            while let Some(run) = map.next(at, State::Good) {
-                if run.start >= track.end {
-                    break;
-                }
-                at = run.end.min(track.end);
-                match good.last_mut() {
-                    Some(last) if last.end == run.start => last.end = at,
-                    _ => good.push(run.start..at),
-                }
-                if at == track.end {
-                    break;
-                }
-            }
-        }
         Self {
             img,
-            good,
+            len,
+            good: good_runs(map, &tracks),
             tracks,
             sectors: map.sectors(),
             budget: 0,
@@ -406,19 +408,44 @@ impl<'a> Disc<'a> {
     }
 
     pub fn sector(&mut self, lba: u64) -> Option<[u8; SECTOR]> {
-        if !self.spend() || !self.is_good(lba) || self.error.is_some() {
+        if !self.spend() || !self.is_good(lba) {
             return None;
         }
         let mut buf = [0; SECTOR];
-        let at = self.img.seek(SeekFrom::Start(lba * BLOCK));
-        match at.and_then(|_| self.img.read_exact(&mut buf)) {
-            Ok(()) => Some(buf),
-            Err(e) => {
-                self.error = Some(e);
-                None
+        self.read(lba * BLOCK, &mut buf).then_some(buf)
+    }
+
+    /// False after an error of the image file.
+    pub fn read(&mut self, at: u64, buf: &mut [u8]) -> bool {
+        if self.error.is_some() {
+            return false;
+        }
+        let at = self.img.seek(SeekFrom::Start(at));
+        self.error = at.and_then(|_| self.img.read_exact(buf)).err();
+        self.error.is_none()
+    }
+}
+
+/// The good sectors of the tracks, sorted and merged. `tracks` are sorted by their start.
+pub(crate) fn good_runs(map: &SectorMap, tracks: &[Range<u64>]) -> Vec<Range<u64>> {
+    let mut good: Vec<Range<u64>> = Vec::new();
+    for track in tracks {
+        let mut at = track.start.max(good.last().map_or(0, |g| g.end));
+        while let Some(run) = map.next(at, State::Good) {
+            if run.start >= track.end {
+                break;
+            }
+            at = run.end.min(track.end);
+            match good.last_mut() {
+                Some(last) if last.end == run.start => last.end = at,
+                _ => good.push(run.start..at),
+            }
+            if at == track.end {
+                break;
             }
         }
     }
+    good
 }
 
 /// Where the bytes of a file or directory are.
@@ -544,16 +571,21 @@ impl Node {
     }
 
     fn mark_bad(&mut self, at: u64, len: u64) {
-        if len == 0 {
-            return;
-        }
-        let full = self.bad.len() == MAX_BAD;
-        match self.bad.last_mut() {
-            Some((start, n)) if *start + *n == at => *n += len,
-            // beyond any real damage: rather too much marked as bad than a list without end
-            Some((start, n)) if full => *n = at + len - *start,
-            _ => self.bad.push((at, len)),
-        }
+        mark_bad(&mut self.bad, at, len);
+    }
+}
+
+/// Adds a lost range behind the others.
+pub(crate) fn mark_bad(bad: &mut Vec<(u64, u64)>, at: u64, len: u64) {
+    if len == 0 {
+        return;
+    }
+    let full = bad.len() == MAX_BAD;
+    match bad.last_mut() {
+        Some((start, n)) if *start + *n == at => *n += len,
+        // beyond any real damage: rather too much marked as bad than a list without end
+        Some((start, n)) if full => *n = at + len - *start,
+        _ => bad.push((at, len)),
     }
 }
 

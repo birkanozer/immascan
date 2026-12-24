@@ -35,7 +35,9 @@ test('the name of a video for screen readers has its length once it is known', (
 test('what kind of video it is comes from the name the file had, the demuxer only tells DVD and Video CD apart', () => {
   expect(videoKind(base, 'VIDEO_TS/VTS_01_1.VOB')).toBe('dvd');
   expect(videoKind(base, 'AVSEQ01.DAT')).toBe('vcd');
+  expect(videoKind(base, 'track_02.mpg')).toBe('vcd'); // as ImmaScan names the films of a disc
   expect(videoKind(base, 'holiday.mpg')).toBe('MPG');
+  expect(videoKind(base, 'my_track_02.mpg')).toBe('MPG');
   expect(videoKind({...base, container: 'avi'}, 'a.b.avi')).toBe('AVI');
   expect(videoKind({...base, container: 'mov'}, 'clip')).toBe('MOV');
 });

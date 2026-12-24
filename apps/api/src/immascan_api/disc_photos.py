@@ -1532,12 +1532,13 @@ def summary(db: Session, disc: Disc, clips: list[DiscVideo] | None = None) -> Di
             },
         ),
         # the user is told to delete the disc: not while a photo or video may still be on it, seen
-        # or not. A video that does not open is one: another program may play it
+        # or not. A video that does not open is one: another program may play it. So is a film that
+        # was not taken from the disc
         finished=bool(opened or any(v.delivered for v in clips))
         and all(g.delivered == g.n for g in opened)
         and all(v.state == "not_video" or (v.delivered and not v.damaged) for v in clips)
         and not (files.unhashed or files.damaged or files.skipped or running)
-        and not (disc.want or disc.warnings),
+        and not (disc.want or disc.warnings or disc_store.films(disc.info) == "missing"),
         others=files.others,
         import_=out,
     )

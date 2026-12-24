@@ -36,11 +36,12 @@ from immascan_api.agents import (
     queue_index,
     rejected,
     require_agent,
+    seen,
 )
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, new_id
-from immascan_api.disc_store import SECTOR
+from immascan_api.disc_store import FILM, SECTOR
 from immascan_api.models import Disc, Job, JobStatus
 
 log = logging.getLogger(__name__)
@@ -95,9 +96,8 @@ def identity(info: DiscInfo) -> str:
     ).hexdigest()
 
 
-# In memory of the one API process, like `agents.Live`; a restart loses a late chunk or a hash that
-# the next read of the disc brings again.
-_seen: dict[tuple[str, str], tuple[str, DiscInfo]] = {}  # (agent, drive) -> its record and disc
+# In memory of the one API process, like `agents.Live`; a restart loses a late chunk that the next
+# read of the disc brings again.
 _late: dict[str, tuple[str, str, float]] = {}  # stopped disc -> agent, run, until (monotonic)
 
 
@@ -181,7 +181,7 @@ def _match(db: Session, info: DiscInfo, reader: tuple[str, str]) -> Disc:
         disc = _new_disc(info, _free_identity(db, identity(info)))
         db.add(disc)
         db.commit()
-    _seen[reader] = (disc.id, info)
+    seen[reader] = (disc.id, info)
     return disc
 
 
@@ -193,11 +193,17 @@ def _comparable(disc: Disc) -> bool:
     return bool(disc_store.check_ranges(_data(), disc.id, m, disc.info["tracks"]))
 
 
+def _description(disc_id: str, agent_id: str | None, drive: str | None) -> DiscInfo | None:
+    """How this reader described the disc; None when it has not done so since the API started."""
+    known_as, info = seen.get((agent_id or "", drive or ""), ("", None))
+    return info if known_as == disc_id else None
+
+
 def _confirm(db: Session, disc: Disc) -> None:
     """The reader writes, so it compared the disc: keep a volume hash the record lacks. Not
     earlier, or a look-alike would leave its own on it. Inside the disc's lock."""
-    disc_id, info = _seen.get((disc.want_agent or "", disc.want_drive or ""), ("", None))
-    if disc_id != disc.id or info is None or not info.volume_sha256:
+    info = _description(disc.id, disc.want_agent, disc.want_drive)
+    if info is None or not info.volume_sha256:
         return
     if disc.info["volume_sha256"] is None:
         with _creating:
@@ -212,35 +218,67 @@ def _label(info: DiscInfo) -> str | None:
 
 
 def _new_disc(info: DiscInfo, ident: str) -> Disc:
+    doc = info.model_dump()
+    if doc["tracks"] and doc["tracks"][0]["kind"] == "video_cd":
+        doc["tracks"][0]["kind"] = "data"  # it has the files of a Video CD, never a film
     return Disc(
         identity=ident,
         label=_label(info),
         media=info.media,
-        info=info.model_dump(),
+        info=doc,
         sector_bytes=info.sector_bytes,
         sectors=info.sectors,
     )
 
 
-def _begin(db: Session, disc: Disc, mode: str, agent_id: str, drive: str) -> bool:
+def _begin(
+    db: Session, disc: Disc, mode: str, live: Live | None, agent_id: str, drive: str
+) -> bool:
     """Want `disc` from this drive; False when the disk has no room for what is left of it."""
-    data = _data()
-    m = disc_store.load_map(data, disc.id, disc.sectors)
-    if disc_store.free(data) < (disc.sectors - m.count("good")) * SECTOR + START_FREE:
-        return False
-    seen_id, seen = _seen.get((agent_id, drive), ("", None))
-    if seen and seen_id == disc.id:
+    data, info = _data(), disc.info
+    if disc_store.image(data, disc.id).exists():
+        m = disc_store.load_map(data, disc.id, disc.sectors)
+    else:
+        m = disc_store.SectorMap(disc.sectors)  # what a map without its image says is lost
+    view = _description(disc.id, agent_id, drive)
+
+    def empty(track: dict[str, Any]) -> bool:
+        return track != info["tracks"][0] and not disc_store.holds_content(data, disc.id, m, track)
+
+    taken = _films(disc)
+    # films that readers gave as zeros. Is there more in them, or are they the first track, which
+    # has the files, then the disc stays without films
+    old_films = [t for t in disc_store.film_tracks(info) if t not in taken]
+    films = bool(taken) or bool(live and live.films and all(map(empty, old_films)))
+    if view:
         # the reader sends zeros for the video CD tracks it sees, and the index must know. Never
-        # back to data: a marker that was read once does not go away
+        # back to data: a marker that was read once does not go away. But its word alone does not
+        # turn data that was read into a film
         tracks = [
-            old | {"kind": "video_cd"} if new.kind == "video_cd" else old
-            for old, new in zip(disc.info["tracks"], seen.tracks, strict=True)
+            old | {"kind": "video_cd"}
+            if new.kind == "video_cd" and old["kind"] == "data" and empty(old)
+            else old
+            for old, new in zip(info["tracks"], view.tracks, strict=True)
         ]
-        disc.info = disc.info | {"tracks": tracks}
-    disc_store.prepare(data, disc.id, disc.info, disc.sectors)
+        info = info | {"tracks": tracks}
+        reader_films = [t.lba for t in view.tracks if t.kind == "video_cd"]
+        if reader_films or disc_store.film_tracks(info):
+            info = info | {"reader_films": reader_films}  # for `_seen_as` after a restart
+    left = 0
+    if films and (tracks := disc_store.film_tracks(info)):
+        info = info | {"films": True}
+        for t in tracks:
+            if t["sectors"]:
+                if t not in taken:
+                    m.forget(t["lba"], t["sectors"])  # the one time that good becomes unread
+                left += sum(n for _, n in m.missing(t["lba"], t["sectors"]))
     if mode == "retry":
         m.retry()
-        disc_store.save_map(data, disc.id, m)
+    space = (disc.sectors - m.count("good") - left) * SECTOR + left * FILM
+    if disc_store.free(data) < space + START_FREE:
+        return False
+    disc_store.prepare(data, disc.id, info, disc.sectors, m)
+    disc.info = info
     disc.want, disc.want_agent, disc.want_drive = mode, agent_id, drive
     disc.run, disc.last_error = new_id(), None
     _late.pop(disc.id, None)
@@ -270,6 +308,7 @@ class MapOut(BaseModel):
     check: list[dict[str, int | str]]
     # null: nothing but `check` can tell that it is the same disc
     volume_sha256: str | None
+    films: bool  # the film tracks are wanted by `put_films`, not as zeros
 
 
 @agent_router.get("/{disc_id}/map")
@@ -277,14 +316,16 @@ def get_map(disc_id: str, db: Db) -> MapOut:
     disc = _get(db, disc_id)
     m = disc_store.load_map(_data(), disc_id, disc.sectors)
     check = disc_store.check_ranges(_data(), disc_id, m, disc.info["tracks"])
-    return MapOut(**m.json(), check=check, volume_sha256=disc.info["volume_sha256"])
+    films = disc_store.films(disc.info) == "taken"
+    return MapOut(**m.json(), check=check, volume_sha256=disc.info["volume_sha256"], films=films)
 
 
 @agent_router.post("/{disc_id}/mismatch")
-def mismatch(disc_id: str, body: DiscIn, agent: AgentDep, db: Db) -> DiscId:
+def mismatch(disc_id: str, body: DiscIn, request: Request, agent: AgentDep, db: Db) -> DiscId:
     """The disc in the drive is not this one after all: another record, which takes over what was
     wanted. This one keeps its image as it is."""
     here = (agent.id, body.drive)
+    live: Live | None = request.app.state.agents.get(agent.id)
     with disc_store.lock(disc_id):
         disc = _get(db, disc_id)
         if toc(DiscInfo.model_validate(disc.info)) != toc(body.info):
@@ -302,7 +343,7 @@ def mismatch(disc_id: str, body: DiscIn, agent: AgentDep, db: Db) -> DiscId:
         other = _get(db, other_id)
         if other.want is None:
             other.want_agent, other.want_drive = here
-            if mode and not _begin(db, other, mode, *here):
+            if mode and not _begin(db, other, mode, live, *here):
                 other.last_error = "disk_full"
             db.commit()
     return DiscId(disc_id=other_id)
@@ -332,21 +373,47 @@ def _room(db: Session, disc: Disc) -> Iterator[None]:
         raise HTTPException(507, "disk_full") from None
 
 
-def _store(db: Session, disc_id: str, agent_id: str, lba: int, body: bytearray, sha: str) -> None:
-    if not body or len(body) % SECTOR or hashlib.sha256(body).hexdigest() != sha:
+def _store(
+    db: Session, disc_id: str, agent_id: str, lba: int, body: bytearray, sha: str, unit: int
+) -> None:
+    if not body or len(body) % unit or hashlib.sha256(body).hexdigest() != sha:
         raise HTTPException(422, "chunk_invalid")
+    count = len(body) // unit
     with disc_store.lock(disc_id):
         disc = _sending(db, disc_id, agent_id)
-        if not 0 <= lba <= disc.sectors - len(body) // SECTOR:
+        films, disputed = _films(disc), _disputed(disc)
+        if unit == FILM:
+            places = [*films, *disputed]
+            ok = any(t["lba"] <= lba and lba + count <= t["lba"] + t["sectors"] for t in places)
+        else:
+            ok = 0 <= lba <= disc.sectors - count
+        if not ok:
             raise HTTPException(422, "chunk_invalid")
+        # a reader that knows nothing of films sends zeros for them
+        dropped = disputed if unit == FILM else [*films, *disputed]
+        parts = _without(dropped, [(lba, count)])
         with _room(db, disc):
-            disc_store.write(_data(), disc_id, disc.sectors, lba, body)
+            for start, n in parts:
+                at = (start - lba) * unit
+                piece = body if n == count else body[at : at + n * unit]
+                disc_store.write(_data(), disc_id, disc.sectors, start, piece, unit)
         _taken(db, disc)
 
 
-@agent_router.put("/{disc_id}/sectors/{lba}", status_code=204)
-async def put_sectors(disc_id: str, lba: int, request: Request, agent: AgentDep, db: Db) -> None:
-    agent_id = agent.id
+def _films(disc: Disc) -> list[dict[str, Any]]:
+    """The film tracks, if they are taken."""
+    return disc_store.film_tracks(disc.info) if disc.info.get("films") else []
+
+
+def _without(tracks: list[dict[str, Any]], parts: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    for t in tracks:
+        parts = [p for r in parts for p in disc_store.outside(*r, t)]
+    return parts
+
+
+async def _put(
+    disc_id: str, lba: int, request: Request, agent_id: str, db: Session, unit: int
+) -> None:
     await run_in_threadpool(_sending, db, disc_id, agent_id)  # before the body is read
     body = bytearray()
     try:
@@ -357,7 +424,18 @@ async def put_sectors(disc_id: str, lba: int, request: Request, agent: AgentDep,
     except ClientDisconnect:
         raise HTTPException(422, "chunk_invalid") from None
     sha = request.headers.get("X-Sha256", "")
-    await run_in_threadpool(_store, db, disc_id, agent_id, lba, body, sha)
+    await run_in_threadpool(_store, db, disc_id, agent_id, lba, body, sha, unit)
+
+
+@agent_router.put("/{disc_id}/sectors/{lba}", status_code=204)
+async def put_sectors(disc_id: str, lba: int, request: Request, agent: AgentDep, db: Db) -> None:
+    await _put(disc_id, lba, request, agent.id, db, SECTOR)
+
+
+@agent_router.put("/{disc_id}/films/{lba}", status_code=204)
+async def put_films(disc_id: str, lba: int, request: Request, agent: AgentDep, db: Db) -> None:
+    """Sectors of one film track, 2324 bytes each."""
+    await _put(disc_id, lba, request, agent.id, db, FILM)
 
 
 class MarksIn(BaseModel):
@@ -367,15 +445,62 @@ class MarksIn(BaseModel):
 
 
 @agent_router.post("/{disc_id}/marks", status_code=204)
-def post_marks(disc_id: str, body: MarksIn, agent: AgentDep, db: Db) -> None:
+def post_marks(disc_id: str, body: MarksIn, request: Request, agent: AgentDep, db: Db) -> None:
     agent_id = agent.id
+    live: Live | None = request.app.state.agents.get(agent_id)
     with disc_store.lock(disc_id):
         disc = _sending(db, disc_id, agent_id)
         if not all(n > 0 and 0 <= lba <= disc.sectors - n for lba, n, _ in body.ranges):
             raise HTTPException(422, "chunk_invalid")
+        blind = [*_blind(disc, live), *_disputed(disc)]
+        ranges = [(*p, s) for lba, n, s in body.ranges for p in _without(blind, [(lba, n)])]
         with _room(db, disc):
-            disc_store.mark(_data(), disc_id, disc.sectors, body.ranges)
+            disc_store.mark(_data(), disc_id, disc.sectors, ranges)
         _taken(db, disc)
+
+
+def _seen_as(disc: Disc, film: bool) -> set[int]:
+    """Where the tracks start that the disc's reader takes for films, or does not."""
+    films: list[int] | None = disc.info.get("reader_films")
+    if view := _description(disc.id, disc.want_agent, disc.want_drive):
+        films = [t.lba for t in view.tracks if t.kind == "video_cd"]
+    if films is None:
+        return set()
+    return {t["lba"] for t in disc.info["tracks"] if (t["lba"] in films) == film}
+
+
+def _blind(disc: Disc, live: Live | None) -> list[dict[str, Any]]:
+    """The films that this reader surely does not read as such: it cannot, or takes them for data,
+    which fails. That says nothing about their sectors."""
+    films = _films(disc)
+    if live and not live.films:
+        return films
+    data = _seen_as(disc, film=False)
+    return [t for t in films if t["lba"] in data]
+
+
+def _disputed(disc: Disc) -> list[dict[str, Any]]:
+    """The other way round: data tracks that this reader takes for films (`_begin`). Its zeros
+    would count as whole files."""
+    films = _seen_as(disc, film=True)
+    return [t for t in disc.info["tracks"] if t["kind"] == "data" and t["lba"] in films]
+
+
+def _films_left_out(disc: Disc, live: Live | None) -> bool:
+    """This reader can read films, and ended well, but there are some that it did not read: it did
+    not see them when it began, or the image has other data in their place (`_begin`)."""
+    if not (live and live.films):
+        return False  # the page asks for a newer one
+    if disc_store.films(disc.info) == "missing" or _disputed(disc):
+        return True
+    if not _films(disc):
+        return False
+    try:
+        m = disc_store.load_map(_data(), disc.id, disc.sectors)
+    except ValueError:
+        return False  # the read must end in any case; the index says what is wrong
+    # a read that ends well leaves nothing else open
+    return m.count("good") + m.count("bad") < disc.sectors
 
 
 class FinishIn(BaseModel):
@@ -384,17 +509,20 @@ class FinishIn(BaseModel):
 
 
 @agent_router.post("/{disc_id}/finish", status_code=204)
-def finish(disc_id: str, body: FinishIn, agent: AgentDep, db: Db) -> None:
+def finish(disc_id: str, body: FinishIn, request: Request, agent: AgentDep, db: Db) -> None:
     agent_id = agent.id
+    live: Live | None = request.app.state.agents.get(agent_id)
     with disc_store.lock(disc_id):
         disc = _get(db, disc_id)
         if _late.get(disc_id, ("", ""))[:2] == (agent_id, body.run):
             del _late[disc_id]  # the stop is complete
         # a run the user stopped or replaced meanwhile has nothing to say any more
         if disc.want and (disc.want_agent, disc.run) == (agent_id, body.run):
+            error: str | None = body.outcome
             if body.outcome == "done":
                 _confirm(db, disc)
-            end_read(db, disc, None if body.outcome == "done" else body.outcome)
+                error = "films_not_read" if _films_left_out(disc, live) else None
+            end_read(db, disc, error)
             db.commit()
 
 
@@ -427,7 +555,8 @@ class DiscOut(BaseModel):
     strip: list[str]
     progress: Progress | None
     image_bytes: int
-    skipped_tracks: int
+    skipped_tracks: int  # sound
+    films: Literal["none", "missing", "taken"]  # of a Video CD; `missing`: there, not taken
     counts: Counts
     warnings: list[str]
     indexing: bool
@@ -498,7 +627,8 @@ def _out(db: Session, live: dict[str, Live], disc_id: str | None = None) -> list
                 strip=s.strip,
                 progress=progress,
                 image_bytes=disc_store.image_bytes(data, d.id),
-                skipped_tracks=sum(t["kind"] != "data" for t in d.info["tracks"]),
+                skipped_tracks=sum(t["kind"] == "audio" for t in d.info["tracks"]),
+                films=disc_store.films(d.info),
                 counts=Counts(**(d.counts or {})),
                 warnings=d.warnings or [],
                 indexing=indexing,
@@ -545,9 +675,11 @@ def _read(disc_id: str, body: ReadIn, request: Request, db: Session, mode: str) 
             raise HTTPException(409, "disc_encrypted")
         live: Live | None = request.app.state.agents.get(body.agent_id)
         here = live.drives if live and live.online and not live.outdated else []
-        if not any((d.id, d.disc_id) == (body.drive, disc_id) for d in here):
+        # without its description a film would be taken as data; the reader's next poll asks for it
+        ready = any((d.id, d.disc_id) == (body.drive, disc_id) for d in here)
+        if not ready or _description(disc_id, body.agent_id, body.drive) is None:
             raise HTTPException(409, "disc_not_in_drive")
-        if not _begin(db, disc, mode, body.agent_id, body.drive):
+        if not _begin(db, disc, mode, live, body.agent_id, body.drive):
             raise HTTPException(507, "disk_full")
         db.commit()
         return _one(request, db, disc_id)

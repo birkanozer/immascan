@@ -319,8 +319,14 @@ def _prepare(s: Session, payload: dict[str, Any], data: Path, scan: _Scan) -> No
             raise jobs.JobError("disk_full")
         probe = video_tools.probe(scan.source, scan.container)
         # the picture alone: sound that MP4 cannot hold is no obstacle
-        picture = video_tools.Plan("mp4")
-        if not video_tools.remux(scan.source, path, probe, picture, to_look=True):
+        args = scan.source, path, probe, video_tools.Plan("mp4")
+        try:
+            whole = video_tools.remux(*args, to_look=True, count=probe.picture is not None)
+        except video_tools.VideoError as e:  # a film with a wrong clock
+            if probe.demuxer != "mpeg" or probe.picture or e.code not in ("unreadable", "changed"):
+                raise
+            whole = video_tools.remux(*args, to_look=True, count=True)
+        if not whole:
             values["export_as"] = "original"
     duration = video_tools.duration_ms(path)
     times = [duration * (2 * i + 1) // (2 * PICTURES) for i in range(PICTURES)]

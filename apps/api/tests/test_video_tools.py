@@ -42,6 +42,7 @@ CLIPS: dict[str, tuple[str, str, Plan]] = {
     "faces.mp4": ("mov", "h264", Plan("mp4")),
     "uhd.mp4": ("mov", "h264", Plan("mp4")),
     "wmv2.wmv": ("asf", "wmv2", Plan("original")),
+    "vcd.mpg": ("mpeg", "mpeg1video", Plan("mp4", ("copy",))),
 }
 REMUXED = [n for n, (kind, _, p) in CLIPS.items() if kind != "mov" and p.export_as != "original"]
 
@@ -66,6 +67,45 @@ def frame_md5(of: list[str], *how: str) -> list[tuple[int, float, str]]:
     }
     rows = [line.split(",") for line in out.splitlines() if not line.startswith("#")]
     return [(int(r[0]), int(r[2]) * base[int(r[0])], r[5].strip()) for r in rows]
+
+
+def wrong_bytes(film: Path, seed: int) -> Path:
+    """1 byte in 1000, as a drive returns them from a disc whose sectors have no check sum."""
+    rng, b = random.Random(seed), bytearray(film.read_bytes())
+    for _ in range(len(b) // 1000):
+        b[int(rng.random() * len(b))] = int(rng.random() * 256)
+    film.write_bytes(b)
+    return film
+
+
+def slide_show(vob: Path, *, sound: float = 1) -> Path:
+    """dvd_ac3.vob with 3 of its pictures, one every 2 s, each shown until the next one; music for
+    this share of its 6 s."""
+    raw, es = vob.read_bytes(), vob.with_name("slides.m2v")
+    ffmpeg("-y", *source(vob, "mpeg"), "-map", "0:V:0", "-c", "copy", "-f", "rawvideo", str(es))
+    whole, start = es.read_bytes(), bytes.fromhex("000001b3")
+    groups = [start + g for g in whole.split(start)[1:]]
+    slides = []
+    for i in (0, 4, 8):  # the first picture of a group stands alone
+        second = groups[i].index(bytes.fromhex("00000100"), groups[i].index(b"\0\0\1\0") + 4)
+        dts = 45000 + i * 45000  # a group is half a second
+        stamps = [
+            bytes([mark | t >> 29 & 14, t >> 22 & 255, t >> 14 & 254 | 1, t >> 7 & 255])
+            + bytes([t << 1 & 254 | 1])
+            for mark, t in ((0x31, dts + 3600), (0x11, dts))
+        ]
+        content = b"\x80\xc0\x0a" + b"".join(stamps) + groups[i][:second]
+        slides.append(b"\0\0\1\xe0" + len(content).to_bytes(2) + content)
+    sectors = [raw[i : i + 2048] for i in range(0, len(raw), 2048)]
+    music = [s for s in sectors if s[14:18] == b"\0\0\1\xbd"]
+    third = len(music) // 3
+    out = sectors[0]
+    for i, slide in enumerate(slides):
+        out += music[0][:14] + slide  # behind the clock of a pack
+        out += b"".join(music[: round(len(music) * sound)][i * third : (i + 1) * third])
+    path = vob.with_name("slides.vob")
+    path.write_bytes(out)
+    return path
 
 
 def sound_after_picture(of: list[str]) -> float:
@@ -103,6 +143,141 @@ def test_what_a_clip_is_and_how_it_leaves(clip: Clip, name: str) -> None:
     assert p.interlaced == (name.endswith((".vob", ".mts")))
     if name.endswith(".vob"):
         assert (p.width, p.height, p.aspect) == (160, 120, 1.0)
+
+
+def packs(film: Path, **renamed: int) -> None:
+    """Give the first packs of a kind (sound or picture) another stream number, as a wrong byte
+    does: `picture=2` is 0xE0 to 0xE2 in one pack, `sound=1` 0xC0 to 0xC1."""
+    b = bytearray(film.read_bytes())
+    for kind, n in renamed.items():
+        start = b"\0\0\1" + (b"\xe0" if kind == "picture" else b"\xc0")
+        at = next(i for i in range(0, len(b), 2324) if b[i + 12 : i + 16] == start)
+        b[at + 15] += n
+    film.write_bytes(b)
+
+
+def test_streams_that_wrong_bytes_made_are_none(clip: Clip) -> None:
+    film = wrong_bytes(clip("vcd.mpg"), 526)
+    packs(film, picture=2)
+    seen = ffmpeg("-show_entries", "stream=id", "-of", "csv=p=0", *source(film, "mpeg"),
+                  tool="ffprobe").split()  # fmt: skip
+    assert len(seen) == 4 and "0x1e0" not in seen[:1]
+    p = video_tools.probe(film, "mpeg")
+    assert (p.codec, p.width, p.height) == ("mpeg1video", 352, 288)
+    assert (p.audio, p.picture) == ((Audio("mp2", 44100, 16),), "0x1e0")
+    assert video_tools.plan(p) == Plan("original")
+    (film.parent / "poster").mkdir()
+    args = film, "mpeg", 0, 4, film.parent / "poster", p.codec
+    assert len(video_tools.frames(*args, p.picture)) >= 2
+
+
+def test_a_short_sound_is_never_dropped_silently(clip: Clip) -> None:
+    """It may be a real one: not listed, but the film leaves as it is."""
+    film = clip("vcd.mpg")
+    film.write_bytes(film.read_bytes() * 2)  # one pack is less than 1 % then
+    packs(film, sound=1)
+    p = video_tools.probe(film, "mpeg")
+    assert len(p.audio) == 1 and p.picture
+    assert video_tools.plan(p) == Plan("original")
+    out = film.with_name("work.mp4")
+    assert video_tools.remux(film, out, p, Plan("mp4"), to_look=True) is False
+    assert not video_tools.remux(film, out, p, Plan("mp4"), to_look=True, count=True)
+
+
+def test_a_second_sound_of_a_film_stays(clip: Clip) -> None:
+    film = clip("dvd_ac3.vob")
+    two = film.with_name("two.vob")
+    raw = film.read_bytes()
+    # each sector with sound once more, as the second language
+    sectors = [raw[i : i + 2048] for i in range(0, len(raw), 2048)]
+    b = bytearray()
+    for sector in sectors:
+        b += sector
+        at = sector.find(b"\0\0\1\xbd")
+        if 0 <= at < 64:
+            other = bytearray(sector)
+            other[at + 9 + sector[at + 8]] += 1  # the substream: 0x80, 0x81
+            b += other
+    two.write_bytes(b)
+    p = video_tools.probe(two, "mpeg")
+    assert len(p.audio) == 2 and p.picture is None
+    assert video_tools.plan(p) == Plan("mp4", ("copy", "copy"))
+
+
+@pytest.mark.parametrize(("seed", "error"), [(20, "unreadable"), (1, "changed"), (4, "changed")])
+def test_a_wrong_clock_does_not_stop_the_look(clip: Clip, seed: int, error: str) -> None:
+    film = wrong_bytes(clip("vcd.mpg"), seed)
+    p, out = video_tools.probe(film, "mpeg"), film.with_name("work.mp4")
+    with pytest.raises(VideoError, match=error):
+        video_tools.remux(film, out, p, Plan("mp4"), to_look=True)
+    assert video_tools.remux(film, out, p, Plan("mp4"), to_look=True, count=True) is False
+    assert 7500 < video_tools.duration_ms(out) <= 8500
+    copy = ["-map", "0:V:0", "-c", "copy"]
+    md5s = [
+        [md5 for *_, md5 in frame_md5(source(path, kind), *copy)]
+        for path, kind in ((film, "mpeg"), (out, "mov"))
+    ]
+    assert md5s[0] == md5s[1]
+
+
+def test_a_film_with_a_stretched_clock_leaves_as_it_is(clip: Clip) -> None:
+    """Equal packets, but 13 s for 8 s of film."""
+    film = wrong_bytes(clip("vcd.mpg"), 4)
+    p, out = video_tools.probe(film, "mpeg"), film.with_name("work.mp4")
+    with pytest.raises(VideoError, match="unsure"):
+        video_tools.remux(film, out, p, video_tools.plan(p))
+    assert not out.exists()
+
+
+def test_a_film_of_fewer_pictures_than_its_rate_says_is_no_doubt(clip: Clip) -> None:
+    """As on an NTSC DVD made from cinema film: 25 pictures a second, 29.97 in every header."""
+    film = clip("dvd_ac3.vob")
+    b, start, n = bytearray(film.read_bytes()), bytes.fromhex("000001b3"), 0
+    while (n := b.find(start, n + 1)) >= 0:
+        b[n + 7] = b[n + 7] & 0xF0 | 4
+    film.write_bytes(b)
+    out, p, _ = remuxed(film)
+    assert out.exists() and p.rate == pytest.approx(29.97, abs=0.01)
+
+
+def test_a_slide_show_keeps_its_clock(clip: Clip) -> None:
+    """3 pictures in 6 s: the music shows that the clock is right."""
+    show = slide_show(clip("dvd_ac3.vob"))
+    out, p, plan = remuxed(show)
+    assert plan == Plan("mp4", ("copy",)) and p.rate == 25
+    assert 5500 < video_tools.duration_ms(out) < 6500
+    assert video_tools.remux(show, out, p, Plan("mp4"), to_look=True)
+    assert video_tools.duration_ms(out) > 4000
+
+
+def test_a_slide_show_whose_music_ends_early(clip: Clip) -> None:
+    """Nothing shows that the clock is right: the original leaves, but we look by its clock."""
+    show = slide_show(clip("dvd_ac3.vob"), sound=0.4)
+    p, out = video_tools.probe(show, "mpeg"), show.with_name("work.mp4")
+    with pytest.raises(VideoError, match="unsure"):
+        video_tools.remux(show, out, p, video_tools.plan(p))
+    assert video_tools.remux(show, out, p, Plan("mp4"), to_look=True) is False
+    assert video_tools.duration_ms(out) > 4000
+
+
+@pytest.mark.parametrize("code", ["timeout", "unreadable", "no_memory"])
+def test_a_count_that_fails_leaves_nothing_out(
+    clip: Clip, monkeypatch: pytest.MonkeyPatch, code: Any
+) -> None:
+    """A large hole takes long to read through."""
+    film = wrong_bytes(clip("vcd.mpg"), 526)
+    ffprobe, limits = video_tools.run, []
+
+    def run(tool: Any, args: list[str], **limit: Any) -> str:
+        if "-count_packets" in args:
+            limits.append(limit["seconds"])
+            raise VideoError(code)
+        return ffprobe(tool, args, **limit)
+
+    monkeypatch.setattr(video_tools, "run", run)
+    p = video_tools.probe(film, "mpeg")
+    assert (len(p.audio), p.picture) == (2, None)
+    assert limits and limits[0] <= video_tools.PROBE_SECONDS / 3
 
 
 def test_what_is_no_video() -> None:
@@ -207,7 +382,7 @@ def folder(tmp_path: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("name", [n for n in CLIPS if not n.endswith((".vob", ".mts"))])
+@pytest.mark.parametrize("name", [n for n in CLIPS if not n.endswith((".vob", ".mts", ".mpg"))])
 def test_frames_in_slices(clip: Clip, tmp_path: Path, name: str) -> None:
     """Two slices of an original: each frame is the one shown at its time, with square pixels."""
     path = clip(name)

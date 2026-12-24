@@ -54,8 +54,13 @@ def test_pair_then_poll(app_client: TestClient) -> None:
     assert (server["builtin"], server["online"], server["last_seen"]) == (True, False, None)
     assert (desktop["builtin"], desktop["online"], desktop["outdated"]) == (False, True, False)
     assert desktop["drives"] == [
-        {"id": "sr0", "model": "Fake DVD", "state": "ready", "disc_id": None, "error": None}
-    ]
+        {
+            "id": "sr0", "model": "Fake DVD", "state": "ready", "disc_id": None, "error": None,
+            "films": False,
+        }
+    ]  # fmt: skip
+    assert a.post("/api/agent/poll", json=POLL | {"drives": [drive()], "films": True}).is_success
+    assert app_client.get("/api/agents").json()["items"][1]["drives"][0]["films"]
 
 
 def test_agent_goes_offline_when_it_stops_polling(

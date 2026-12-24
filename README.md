@@ -48,7 +48,7 @@ A shoebox of prints is a weekend of cropping, rotating and typing dates into a p
 - **Old CDs and DVDs.** Read home backup discs, scratched ones included, in a drive on the server or on another computer (Windows or Linux). A stopped or interrupted read goes on where it was. Their photos and videos come in with one click, each exact copy once, with the camera's date and place; photos without a file name are found on damaged discs too. All other files can be listed and downloaded.
 - **Automatic split.** Prints are found, straightened, cut from the full-resolution scan and turned upright (face vote plus an orientation model). Every box can be fixed by mouse or keyboard.
 - **Non-destructive restoration.** Optional colour restoration with every step adjustable, instant in-browser colour preview, dust and scratch repair from a mask you approve, zoom and a full-resolution loupe. The scan is never altered: settings are stored and the photo is re-rendered from the master crop.
-- **Home videos.** The films of a video DVD and the video files of a disc get a date, a place and names like photos, and ImmaScan can look for faces in them. They leave as MP4 or MOV with the same picture and sound, never recompressed.
+- **Home videos.** The films of a video DVD or Video CD and the video files of a disc get a date, a place and names like photos, and ImmaScan can look for faces in them. They leave as MP4 or MOV with the same picture and sound, never recompressed.
 - **Fuzzy dates.** `1975`, `summer 1975`, `12.06.1975`, `1970s`, `c. 1960`, in English or Turkish. No precision is invented.
 - **Printed dates.** A date a photo lab printed on the white border ("JUN 74", "12.08.1983") is read and offered as a hint you apply or dismiss; it is never written by itself.
 - **Places and maps.** Offline GeoNames place packs, favourites, a map picker with online or offline (Protomaps) tiles, and Nominatim search if you turn it on.
@@ -465,14 +465,14 @@ To go back to one container: run `docker compose rm -sf worker`, remove the two 
 
 ### Old CDs and DVDs
 
-The Disc page reads data CDs and DVDs, home video DVDs included, into a disc image on the server and lists their files.
+The Disc page reads data CDs and DVDs, home video DVDs and Video CDs included, into a disc image on the server and lists their files.
 
 - **The drive.** A drive in the server, or a USB one connected to it, appears on the Disc page by itself. For a drive in another computer, install the small disc reader program there (Windows or Linux) and pair it with a code. Details, and what to do when the drive does not appear: [`deploy/README.md`](deploy/README.md).
 - **Damaged discs.** Unreadable parts are skipped first and tried again in smaller steps at the end, which can take hours on a bad disc. Stop whenever you like: what was read stays on the server. "Try the damaged parts again" works later too, also in another drive, which often reads what the first one could not.
 - **Photos and videos.** When the disc is read, they are compared with what is already in ImmaScan or was exported before, and only new ones are offered. Importing [photos](#photos-from-a-disc) and [videos](#videos-from-a-disc) is described below.
 - **Files.** The file list marks every file as whole or partly recovered. Download single files, everything as a ZIP, or the image itself. A notice appears when parts of the disc's directory could not be read, because files may then be missing from the list.
-- **Disk space.** An image takes the size of the disc (up to 700 MB for a CD, 8.5 GB for a DVD) until you delete the disc on the Disc page. Images are kept in `data/discs/`, so a backup of `./data` includes them. Imported videos need their size a second time until you delete the disc, and twice the largest one while it is looked through or exported.
-- **Not yet.** The films on Video CDs, single recordings on discs from a DVD recorder in "VR mode" (the whole file comes in as one video), and the disc reader program for macOS. Copy-protected films and music CDs are not read.
+- **Disk space.** An image takes the size of the disc (up to 700 MB for a CD, about 800 MB for a Video CD, whose image file looks twice as large because parts of it are empty, 8.5 GB for a DVD) until you delete the disc on the Disc page. Images are kept in `data/discs/`, so a backup of `./data` includes them. Imported videos need their size a second time until you delete the disc, and twice the largest one while it is looked through or exported.
+- **Not yet.** Single recordings on discs from a DVD recorder in "VR mode" (the whole file comes in as one video), and the disc reader program for macOS. Copy-protected films and music CDs are not read.
 
 #### Photos from a disc
 
@@ -493,7 +493,7 @@ Limits:
 
 #### Videos from a disc
 
-- **What is taken.** The films of a home video DVD, and the video files of a data disc: MP4, MOV, M4V, 3GP, AVI, MPEG, VOB, MTS and M2TS (AVCHD camcorders), MOD, TOD and TS (other camcorders), DV, DivX, WMV, ASF, MKV and WebM. The files of one DVD title become one video, so a camcorder DVD often gives a single long one. The menus of a DVD are left out.
+- **What is taken.** The films of a home video DVD or a [Video CD](#video-cds), and the video files of a data disc: MP4, MOV, M4V, 3GP, AVI, MPEG, VOB, MTS and M2TS (AVCHD camcorders), MOD, TOD and TS (other camcorders), DV, DivX, WMV, ASF, MKV and WebM. The files of one DVD title become one video, so a camcorder DVD often gives a single long one. The menus of a DVD are left out.
 - **Together with the photos.** "Accept all" and "Review one by one" take the videos too; untick **Also import the videos** to leave them out. Exact copies are skipped, and damaged videos come in as far as they were recovered, as for photos.
 - **Photos first.** A long video is copied and looked through when nothing else is waiting, in steps, so you can scan and work on photos meanwhile. After the copy ImmaScan reads it once more and compares it with the disc.
 - **In Review** you see ten pictures from the video and give it a date, a place, a description and names. The browser plays MP4 and MOV files with H.264 picture and AAC or MP3 sound; anything else can be downloaded.
@@ -506,7 +506,17 @@ Limits:
 - **Dates, places and names you removed** are taken out of the file. Some camcorders (AVCHD, DV) also write the date and place into the picture itself, where ImmaScan cannot take them out. When it finds one that you removed, or a name in a file it cannot change, that video is held back, and the Export page asks you; it is sent only when you agree. It cannot see such a date in every file: not in HDV, and not in a DV recording that has it in a few places only. Camcorder files can also carry a recording time that ImmaScan does not show; it does not ask about that one.
 - **Size.** Pictures up to 4K. In low-memory mode with about 320 MB, 4K video with 10-bit HEVC picture (newer phones and cameras) needs more memory than there is: such a video comes in and can be exported, but without its pictures and faces. Of one disc at most 5,000 video files are taken; the page says how many were left out.
 - **Films it cannot open.** Some old formats (Flash video, RealVideo, Ogg, MXF) are not imported. They stay on the disc's page for download, and such a disc is never called finished.
-- **Game CDs and other `.dat` files.** Video CDs keep their films in `.dat` files, and so do many games and programs, for anything. When ImmaScan cannot tell whether such a file is a film, it says so and never calls the disc finished, also when everything else on it is exported. Download the file and look; if it is no film, you can delete the disc yourself.
+- **Game CDs and other `.dat` files.** A `.dat` file can be a film copied from a Video CD, but many games and programs use that ending for anything. When ImmaScan cannot tell whether such a file is a film, it says so and never calls the disc finished, also when everything else on it is exported. Download the file and look; if it is no film, you can delete the disc yourself.
+
+#### Video CDs
+
+- **How they come in.** Put the disc in and read it like any other. ImmaScan reads the files first and then the films. Each film appears in the file list as `video-cd/track_02.mpg`, `track_03.mpg` and so on, and is imported like any other video.
+- **Read by an older version.** Up to v1.31.0 the films were left out. The Disc page says so for such a disc: put it in again and choose **Read the films**. Everything read before stays as it is.
+- **The disc reader on another computer** has to be updated too, and it does not do that by itself: install the new version there ([Windows](deploy/README.md#a-drive-on-a-windows-computer), [Linux](deploy/README.md#a-drive-on-a-linux-computer)). Until then the Disc page says that the reader needs an update, and the other files of the disc are read as before.
+- **Faults in the picture are normal on old discs.** Films on a Video CD have less protection against scratches than files have, and a drive can return wrong data without noticing it. The film still comes in, with blocks or short jumps where data is wrong or missing. When ImmaScan finds such errors, it says so and never suggests deleting the disc, not even after the export. Watch the film first, then decide yourself. **Try the damaged parts again** reads only what is missing, not what came with wrong data.
+- **What goes out.** A film without errors leaves as MP4, like other videos. One with read errors usually leaves as the `.mpg` it is, with an `.xmp` file next to it that holds date, place, description and names.
+- **Times of faces** can be too early in a film with unread parts, by as much as is missing before them.
+- **Not read:** the menus and still pictures that some Video CDs have.
 
 ### Offline places and maps
 

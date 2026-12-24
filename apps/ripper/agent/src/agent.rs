@@ -11,10 +11,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ripper_core::SECTOR;
 use ripper_core::drive::mmc::MmcDrive;
-use ripper_core::drive::{self, Drive, DriveId, DriveState, ReadError};
+use ripper_core::drive::{self, Drive, DriveId, DriveState, FILM, ReadError};
 use ripper_core::info::{DiscInfo, Track, TrackKind};
 use ripper_core::map::{SectorMap, State};
-use ripper_core::recover::{Control, Outcome, Progress, Sink, SinkError, recover};
+use ripper_core::recover::{Control, Outcome, Progress, Region, Sink, SinkError, recover};
 use ripper_desktop::{DriveLine, Link, Notice, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -162,6 +162,9 @@ struct MapAnswer {
     check: Vec<Check>,
     /// Of the record; null when no drive could read it yet.
     volume_sha256: Option<String>,
+    /// The server takes the films of this disc. An older one does not say so, and gets zeros for them.
+    #[serde(default)]
+    films: bool,
 }
 
 /// Something the image already holds.
@@ -282,7 +285,8 @@ fn session(
                 shared.reports()
             };
             host.status(shared.status(&link, paused, &reports));
-            let body = json!({"protocol": PROTOCOL, "version": VERSION, "drives": reports});
+            let body =
+                json!({"protocol": PROTOCOL, "version": VERSION, "drives": reports, "films": true});
             let was = link.clone();
             let wait = match client.post::<PollAnswer>("/api/agent/poll", &body) {
                 Ok(answer) => {
@@ -700,6 +704,7 @@ impl Watcher<'_> {
             mut map,
             check,
             volume_sha256,
+            films,
         } = self.client.get(&format!("{path}/map"))?;
         // Nobody watched the drive until now, and an open drive goes on with the description it has if the kernel took the
         // notice of a disc change.
@@ -740,6 +745,11 @@ impl Watcher<'_> {
             Err(ReadError::Device(e)) => return Ok(self.broken(&e)),
             Err(_) => return Ok(End::TakenOut),
         }
+        let regions = if films {
+            film_regions(known, &info)
+        } else {
+            info.regions(false)
+        };
         let mut sink = HttpSink {
             watcher: self,
             want,
@@ -749,7 +759,7 @@ impl Watcher<'_> {
             tried: map.count(State::Good) + map.count(State::Bad),
             failure: None,
         };
-        let outcome = recover(&mut drive, &mut map, &mut sink);
+        let outcome = recover(&mut drive, &mut map, &regions, &mut sink);
         if let Some(failure) = sink.failure {
             return Err(failure);
         }
@@ -978,6 +988,22 @@ fn video_tracks(d: &DiscInfo) -> usize {
     d.tracks.iter().filter(video).count()
 }
 
+/// What to read of a disc with films. The sector that tells their tracks from data may not read every time: a film that `known`
+/// has and the drive does not see now is left out, as data all of it would fail.
+fn film_regions(known: &DiscInfo, now: &DiscInfo) -> Vec<Region> {
+    let is_film = |d: &DiscInfo, lba| {
+        let mut tracks = d.tracks.iter();
+        tracks.any(|t| t.lba == lba && t.kind == TrackKind::VideoCd)
+    };
+    let mut all = now.clone();
+    for t in all.tracks.iter_mut().filter(|t| is_film(known, t.lba)) {
+        t.kind = TrackKind::VideoCd;
+    }
+    let mut regions = all.regions(true);
+    regions.retain(|r| r.unit != FILM || is_film(now, r.range.start));
+    regions
+}
+
 /// Can these be the same disc? On a damaged one the volume descriptors do not read every time, nor the sector that tells a
 /// video CD track from a data track.
 fn same_description(a: &DiscInfo, b: &DiscInfo) -> bool {
@@ -1081,13 +1107,17 @@ impl Watched<'_> {
     }
 }
 
-impl Drive for Watched<'_> {
-    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ReadError> {
-        let this = (lba, buf.len());
+impl Watched<'_> {
+    /// One read; `this` names it: the first sector and the bytes.
+    fn guard(
+        &mut self,
+        this: (u64, usize),
+        command: impl FnOnce(&mut dyn Drive) -> Result<(), ReadError>,
+    ) -> Result<(), ReadError> {
         if self.strikes.get(&this).is_some_and(|n| *n > 1) {
             return Err(ReadError::Medium);
         }
-        let result = self.ask(|drive| drive.read(lba, buf));
+        let result = self.ask(command);
         match &result {
             Some(Err(ReadError::Changed)) => {
                 // A drive that hung on a bad spot announces the disc at the next command. Without such a spot this read may
@@ -1096,7 +1126,11 @@ impl Drive for Watched<'_> {
                 *self.strikes.entry(cause).or_default() += strikes;
                 let cause = match cause {
                     SPEED => "setting the speed".into(),
-                    (lba, bytes) => format!("reading {} sector(s) at {lba}", bytes / SECTOR),
+                    (lba, bytes) => {
+                        // a read is far shorter than the 1 MB where both sizes fit
+                        let unit = if bytes % SECTOR == 0 { SECTOR } else { FILM };
+                        format!("reading {} sector(s) at {lba}", bytes / unit)
+                    }
                 };
                 (self.log)(&format!(
                     "the drive announced a disc after {cause}; looking what is in it"
@@ -1106,6 +1140,16 @@ impl Drive for Watched<'_> {
             _ => self.suspect = None,
         }
         result.unwrap_or(Err(ReadError::Changed))
+    }
+}
+
+impl Drive for Watched<'_> {
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        self.guard((lba, buf.len()), |drive| drive.read(lba, buf))
+    }
+
+    fn read_film(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        self.guard((lba, buf.len()), |drive| drive.read_film(lba, buf))
     }
 
     fn set_slow(&mut self, slow: bool) {
@@ -1154,10 +1198,11 @@ impl HttpSink<'_> {
 }
 
 impl Sink for HttpSink<'_> {
-    fn good(&mut self, lba: u64, data: &[u8]) -> Result<(), SinkError> {
-        let path = format!("{}/sectors/{lba}", self.path);
+    fn good(&mut self, lba: u64, unit: usize, data: &[u8]) -> Result<(), SinkError> {
+        let kind = if unit == FILM { "films" } else { "sectors" };
+        let path = format!("{}/{kind}/{lba}", self.path);
         self.send(|client| client.put(&path, data))?;
-        self.tried += (data.len() / SECTOR) as u64;
+        self.tried += (data.len() / unit) as u64;
         Ok(())
     }
 

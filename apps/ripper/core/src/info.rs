@@ -1,9 +1,13 @@
 //! What a disc says about itself; the server derives the disc's identity from it.
 //! The parsers take the drive's answers (MMC) as they are: none instead of a guess when they make no sense.
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::SECTOR;
+use crate::drive::FILM;
+use crate::recover::Region;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +49,9 @@ pub struct DiscInfo {
     /// Hash of the volume descriptors; none when they could not be read.
     pub volume_sha256: Option<String>,
     pub encrypted: bool,
+    /// The image has the content of the film tracks. Set by the server; without it their sectors are zeros that count as good.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub films: bool,
 }
 
 impl DiscInfo {
@@ -53,6 +60,33 @@ impl DiscInfo {
     pub fn system_area(&self, lba: u64, count: u64) -> bool {
         let mut data = self.tracks.iter().filter(|t| t.kind == TrackKind::Data);
         data.any(|t| lba < t.lba + 16 && t.lba < lba.saturating_add(count))
+    }
+
+    /// The whole disc in the order to read it: files first, then each film. Without films their tracks are data, which reads as
+    /// zeros.
+    pub fn regions(&self, films: bool) -> Vec<Region> {
+        let mut regions = Vec::new();
+        let (mut at, mut film) = (0, Vec::new());
+        for t in &self.tracks {
+            if films && t.kind == TrackKind::VideoCd {
+                regions.push(Region {
+                    range: at..t.lba,
+                    unit: SECTOR,
+                });
+                at = t.lba + t.sectors;
+                film.push(Region {
+                    range: t.lba..at,
+                    unit: FILM,
+                });
+            }
+        }
+        regions.push(Region {
+            range: at..self.sectors,
+            unit: SECTOR,
+        });
+        regions.append(&mut film);
+        regions.retain(|r| !r.range.is_empty());
+        regions
     }
 }
 
@@ -283,20 +317,52 @@ pub fn parse_track_information(a: &[u8]) -> Option<TrackInformation> {
     })
 }
 
-/// On a video CD the other tracks of the first session hold video in sectors that a data read refuses. A session added later
-/// is an ordinary one.
+/// The tracks that hold video if this is a video CD: the other data tracks of the first session. A session added later is an
+/// ordinary one.
+fn video_candidates(layout: &mut Layout) -> impl Iterator<Item = &mut Track> {
+    let end = layout
+        .sessions
+        .get(1)
+        .map_or(layout.sectors, |s| s.first_lba);
+    let others = layout.tracks.iter_mut().skip(1);
+    others.filter(move |t| t.kind == TrackKind::Data && t.lba < end)
+}
+
+/// On a video CD those tracks hold video in sectors that a data read refuses.
 pub fn mark_video_cd(layout: &mut Layout, info_sector: &[u8]) {
     if [&b"VIDEO_CD"[..], b"SUPERVCD", b"HQ-VCD  "].contains(&&info_sector[..8]) {
-        let end = layout
-            .sessions
-            .get(1)
-            .map_or(layout.sectors, |s| s.first_lba);
-        for t in layout.tracks.iter_mut().skip(1) {
-            if t.kind == TrackKind::Data && t.lba < end {
+        video_candidates(layout).for_each(|t| t.kind = TrackKind::VideoCd);
+    }
+}
+
+/// Nine sectors of the range.
+pub fn spread(range: Range<u64>) -> impl Iterator<Item = u64> {
+    (0..9).map(move |n| range.start + (range.end - range.start) * (2 * n + 1) / 18)
+}
+
+/// The same without that sector: `film` tells of one sector whether it begins a piece of a film. Three of up to nine spread
+/// over the track have to.
+pub fn find_video_tracks<E>(
+    layout: &mut Layout,
+    film: &mut dyn FnMut(u64) -> Result<bool, E>,
+) -> Result<(), E> {
+    for t in video_candidates(layout) {
+        let (mut yes, mut no) = (0, 0);
+        for lba in spread(t.lba..t.lba + t.sectors) {
+            match film(lba)? {
+                true => yes += 1,
+                false => no += 1,
+            }
+            if yes == 3 {
                 t.kind = TrackKind::VideoCd;
+                break;
+            }
+            if no == 7 {
+                break;
             }
         }
     }
+    Ok(())
 }
 
 /// Name and hash of the newest file system. The hash covers a fixed list of sectors or is none: a hash of what
@@ -627,5 +693,70 @@ mod tests {
         mark_video_cd(&mut layout, &sector(&[(0, b"SUPERVCD")]));
         let kinds: Vec<_> = layout.tracks.iter().map(|t| t.kind).collect();
         assert_eq!(kinds, [Data, VideoCd, Data]);
+    }
+
+    #[test]
+    fn films_without_the_sector_that_names_them() {
+        let a = toc(&[
+            (4, 1, 0),
+            (4, 2, 900),
+            (0, 3, 1800),
+            (4, 4, 2700),
+            (0, 0xAA, 3600),
+        ]);
+        let kinds = |film: &dyn Fn(u64) -> bool| {
+            let mut layout = parse_toc(&a).unwrap();
+            let mut asked = 0;
+            let mut look = |lba| {
+                asked += 1;
+                Ok::<_, ()>(film(lba))
+            };
+            find_video_tracks(&mut layout, &mut look).unwrap();
+            let kinds: Vec<_> = layout.tracks.iter().map(|t| t.kind).collect();
+            (kinds, asked)
+        };
+        assert_eq!(kinds(&|_| true), (vec![Data, VideoCd, Audio, VideoCd], 6));
+        assert_eq!(kinds(&|_| false), (vec![Data, Data, Audio, Data], 14));
+        // three of nine in the second track, two in the last
+        let some = |lba| (1500..3100).contains(&lba) && !(2700..2900).contains(&lba);
+        assert_eq!(kinds(&some), (vec![Data, VideoCd, Audio, Data], 18));
+        let mut layout = parse_toc(&a).unwrap();
+        assert_eq!(find_video_tracks(&mut layout, &mut |_| Err(7)), Err(7));
+    }
+
+    #[test]
+    fn regions_put_files_first() {
+        let a = full_toc(&[
+            (1, 4, 0xA2, 5000),
+            (1, 4, 1, 0),
+            (1, 4, 2, 1000),
+            (1, 4, 3, 3000),
+            (2, 4, 0xA2, 20_000),
+            (2, 4, 4, 16_400),
+        ]);
+        let mut layout = parse_full_toc(&a).unwrap();
+        mark_video_cd(&mut layout, &sector(&[(0, b"VIDEO_CD")]));
+        let mut info = DiscInfo {
+            media: Media::Cd,
+            sector_bytes: SECTOR as u32,
+            sectors: layout.sectors,
+            label: None,
+            sessions: layout.sessions,
+            tracks: layout.tracks,
+            volume_sha256: None,
+            encrypted: false,
+            films: false,
+        };
+        let region = |range, unit| Region { range, unit };
+        assert_eq!(info.regions(false), [region(0..20_000, SECTOR)]);
+        let want = [
+            region(0..1000, SECTOR),
+            region(5000..20_000, SECTOR),
+            region(1000..3000, FILM),
+            region(3000..5000, FILM),
+        ];
+        assert_eq!(info.regions(true), want);
+        info.tracks.iter_mut().for_each(|t| t.kind = Data);
+        assert_eq!(info.regions(true), info.regions(false));
     }
 }

@@ -38,11 +38,12 @@ export function spoken(ms: number, locale: string, unitDisplay: 'short' | 'long'
 export const withLength = (label: string, v: Video, locale: string): string =>
   v.duration_ms === null ? label : `${label}, ${spoken(v.duration_ms, locale, 'long')}`;
 
-/** `dvd` or `vcd`, else the ending of its name ("AVI"): `mpeg` is the format of both discs and of .mpg files. */
+/** `dvd` or `vcd`, else the ending of its name ("AVI"): `mpeg` is the format of both discs and of .mpg files.
+ * ImmaScan itself names the films of a Video CD `track_02.mpg`. */
 export function videoKind(v: Video, name: string): string {
   const ext = /\.(\w+)$/.exec(name)?.[1].toUpperCase();
   if (v.container === 'mpeg' && ext === 'VOB') return 'dvd';
-  if (v.container === 'mpeg' && ext === 'DAT') return 'vcd';
+  if (v.container === 'mpeg' && (ext === 'DAT' || /^track_\d+\.mpg$/.test(name))) return 'vcd';
   return ext ?? v.container.toUpperCase();
 }
 

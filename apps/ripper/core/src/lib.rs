@@ -1,6 +1,7 @@
 //! Reading, recovering and indexing CDs and DVDs. No network and no knowledge of the server.
 mod carve;
 pub mod drive;
+mod film;
 pub mod index;
 pub mod info;
 pub mod iso9660;

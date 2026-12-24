@@ -354,6 +354,10 @@ mod tests {
         let r = request(&mut pages, &cdb, 2352);
         assert_eq!((r.header.CdbLength, &r.header.Cdb[..12]), (12, &cdb[..]));
         assert_eq!((r.header.DataIn, r.header.DataTransferLength), (1, 2352));
+        // and for as much of a film as one command brings
+        let mut long = vec![Page([0; 4096]); 15];
+        let r = request(&mut long, &cdb, 26 * 2352);
+        assert_eq!((r.header.DataIn, r.header.DataTransferLength), (1, 61_152));
         let r = request(&mut [], &[0; 6], 0);
         assert_eq!((r.header.DataIn, r.header.DataTransferLength), (2, 0));
         assert!(r.header.DataBuffer.is_null());

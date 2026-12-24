@@ -16,7 +16,6 @@
 - [x] preset strip thumbnails: dropped (user 2026-12-18: not needed)
 - [ ] user test pending (user 2026-12-18: will test and report): Strong colour cast now also takes a scene's own tint, and Dark's milder lift on the real dark scans (numbers in reports/20261217_0727_presets; no contact sheets were made unattended); whether automatic restoration should pick Dark for dark prints again (still Faded colour, user 2026-12-14)
 
-### m40-video-cd — films on Video CDs, and discs of DVD recorders (DVD-VR) · status: next; outline: "Release 2" in `plans/archive/20261223_0708_m37-video/plan.md`; needs a raw copy of the user's disc (TOX_VCD) again
 ### m39-ripper-macos — macOS agent, code signing last · status: designed
 
 ## Fixes
@@ -42,8 +41,12 @@
 - Gallery bulk move (user 2026-12-23): select several photos in the Gallery and move them to another album in one step (`AlbumMove` already takes many ids; exported photos stay where they are).
 <!-- bugs and small changes that are not worth a milestone; each ships as a fix -->
 - Videos, leftovers from the last m37 review: a file made of nothing but camcorder date marks takes minutes to check (4 GB: about 12); a first name of two letters ("Su Yılmaz") is not searched on its own when names are left out.
+- Video CDs (m40), a small leftover: a film that was imported with an unread part at its very start or end is not completed in place by a better read, because its first sector or length changes; it is offered as a new video, and the damaged one stays. Gaps inside the film are completed. `disc_photos.match_video` could take the track's name as the proof.
+- Video CDs (m40), for a disc that is badly worn: read each film sector three times and take the bytes that two reads agree on. Measured on one real, damaged disc: about a third fewer wrong bytes (40 % with five reads), the rest is wrong every time; reading takes many times longer. Only as something the user starts.
+- Video CDs, leftovers from the m40 reviews: telling whether an old image has content in a film track reads up to 700 MB inside the request and the disc's lock; `edge` in `core/src/film.rs` can miss a gap at the very start of a film; a drive that answers "medium error" for every film sector runs for hours (Stop works).
 
 ## Later
+- DVD recorder discs in "VR mode" (DVD-VR): one video for each recording instead of the whole file. When a disc to try turns up.
 - Phone shots and other scans (was m29; user 2026-12-17: moved to Later, wants to think it over): perspective (keystone) correction, glare handling, HEIC (only with a permissively licensed decoder) and EXIF orientation; multi-page TIFF/PDF, very large files, original EXIF date as a date hint
 - Desktop app (user 2026-12-15, maybe): plug-and-play installers for Windows, Linux and macOS built with Tauri (system webview, not Electron; small and light on RAM), reusing the Next.js UI with the Python API packaged as a sidecar (PyInstaller). Optional parts that download today (InsightFace weights, place packs, map regions, Epson files) may keep downloading in this version; the goal is install-and-run. Open points: USB scanning outside Linux needs WIA/TWAIN (Windows) and ImageCaptureCore (macOS), so a first version may ship eSCL Wi-Fi scanning and import only; exiftool stays a separate file next to the app (GPL, subprocess only); code signing (Apple developer account and notarization, a Windows certificate). The Docker image stays the server and Raspberry Pi install. Revisits the container-only decision.
 - Real Pi hardware (optional): simulated 2026-12-19 with calibrated CPU quotas and RAM caps for Pi 5, Pi 4B, Pi 3B+ and Zero 2 W (reports/20261219_1507_pi-sim/); the arm64 core and model-runner images pass their smoke tests under qemu. A real board would settle Pi 5's v1/v2 pick. A real Zero 2 W would confirm the low-memory mode (v1.28.0, simulated in 320 MB; reports/20261223_0534_m34-zero2w-sim/).

@@ -1,8 +1,9 @@
 //! Reads a disc, easy parts first, and gets what it can out of the damaged ones.
+use std::ops::Range;
 use std::time::Instant;
 
 use crate::SECTOR;
-use crate::drive::{Drive, ReadError};
+use crate::drive::{Drive, FILM, ReadError};
 use crate::map::{SectorMap, State};
 
 /// Sectors per read while all is well, and the first jump over damage.
@@ -10,8 +11,8 @@ const BLOCK: u64 = 32;
 const MAX_JUMP: u64 = 8192;
 /// One DVD error correction block: it reads or fails as a whole.
 const ECC: u64 = 16;
-/// Sectors per `Sink::good`.
-const CHUNK: u64 = 2048;
+/// Bytes per `Sink::good`: 2048 sectors of data, 1804 of a film.
+const CHUNK: usize = 2048 * SECTOR;
 const TRIES: u32 = 3;
 
 /// Why the receiver could not take data (server away for good, key revoked, disk full). Ends the run.
@@ -32,10 +33,17 @@ pub struct Progress {
     pub bytes_per_s: u64,
 }
 
+/// A part of the disc whose sectors have one size: `SECTOR`, or `FILM` for `Drive::read_film`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Region {
+    pub range: Range<u64>,
+    pub unit: usize,
+}
+
 /// Where the sectors go. The map the engine works on changes only after the sink accepted.
 pub trait Sink {
-    /// Whole sectors, at most 2048 of them.
-    fn good(&mut self, lba: u64, data: &[u8]) -> Result<(), SinkError>;
+    /// Whole sectors of `unit` bytes and of one region, at most 4 MiB.
+    fn good(&mut self, lba: u64, unit: usize, data: &[u8]) -> Result<(), SinkError>;
     /// `(lba, count, state)`, only `Skipped` and `Bad`.
     fn mark(&mut self, ranges: &[(u64, u64, State)]) -> Result<(), SinkError>;
     /// Called after every read of the drive.
@@ -60,18 +68,25 @@ impl From<SinkError> for Outcome {
 }
 
 /// Works on everything in `map` that is not good or bad yet, so it also resumes and, after `SectorMap::retry`, retries.
-pub fn recover(d: &mut dyn Drive, map: &mut SectorMap, sink: &mut dyn Sink) -> Outcome {
+/// `regions` cover the disc once; each pass goes through them in their order.
+pub fn recover(
+    d: &mut dyn Drive,
+    map: &mut SectorMap,
+    regions: &[Region],
+    sink: &mut dyn Sink,
+) -> Outcome {
     let mut run = Run {
         d,
         map,
         sink,
+        unit: SECTOR,
         chunk_lba: 0,
         chunk: Vec::new(),
-        buf: vec![0; BLOCK as usize * SECTOR],
+        buf: vec![0; BLOCK as usize * FILM],
         speed: Speed::new(),
     };
     run.d.set_slow(false); // an earlier run may have ended in the slow pass
-    let outcome = run.passes().err().unwrap_or(Outcome::Done);
+    let outcome = run.passes(regions).err().unwrap_or(Outcome::Done);
     // Whatever ended the run, what was read before it counts.
     match (run.flush(), &outcome) {
         (Err(e), Outcome::Done | Outcome::Stopped) => e.into(),
@@ -83,6 +98,8 @@ struct Run<'a> {
     d: &'a mut dyn Drive,
     map: &'a mut SectorMap,
     sink: &'a mut dyn Sink,
+    /// Bytes per sector where it reads now. Changes only while the chunk is empty.
+    unit: usize,
     /// Good sectors the sink has not got yet.
     chunk_lba: u64,
     chunk: Vec<u8>,
@@ -91,16 +108,37 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
-    fn passes(&mut self) -> Result<(), Outcome> {
-        self.forward()?;
-        self.trim()?;
-        self.scrape()
+    fn passes(&mut self, regions: &[Region]) -> Result<(), Outcome> {
+        for r in regions {
+            self.unit = r.unit;
+            self.forward(&r.range)?;
+        }
+        for r in regions {
+            self.unit = r.unit;
+            self.trim(&r.range)?;
+        }
+        if self.map.count(State::Skipped) == 0 {
+            return Ok(());
+        }
+        self.d.set_slow(true);
+        for r in regions {
+            self.unit = r.unit;
+            self.scrape(&r.range)?;
+        }
+        self.d.set_slow(false);
+        Ok(())
+    }
+
+    /// The next run of sectors in state `s`, up to the end of the region.
+    fn next(&self, at: u64, region: &Range<u64>, s: State) -> Option<Range<u64>> {
+        let run = self.map.next(at, s)?;
+        (run.start < region.end).then(|| run.start..run.end.min(region.end))
     }
 
     /// Pass 1: large reads; jumps ever further ahead while they fail.
-    fn forward(&mut self) -> Result<(), Outcome> {
-        let (mut at, mut jump) = (0, BLOCK);
-        while let Some(range) = self.map.next(at, State::Unread) {
+    fn forward(&mut self, region: &Range<u64>) -> Result<(), Outcome> {
+        let (mut at, mut jump) = (region.start, BLOCK);
+        while let Some(range) = self.next(at, region, State::Unread) {
             let count = BLOCK.min(range.end - range.start);
             if self.read(1, range.start, count)? {
                 at = range.start + count;
@@ -115,9 +153,9 @@ impl Run<'_> {
     }
 
     /// Pass 2: the skipped areas, one error correction block at a time.
-    fn trim(&mut self) -> Result<(), Outcome> {
-        let mut at = 0;
-        while let Some(range) = self.map.next(at, State::Skipped) {
+    fn trim(&mut self, region: &Range<u64>) -> Result<(), Outcome> {
+        let mut at = region.start;
+        while let Some(range) = self.next(at, region, State::Skipped) {
             at = range.end.min((range.start / ECC + 1) * ECC);
             self.read(2, range.start, at - range.start)?;
         }
@@ -125,13 +163,9 @@ impl Run<'_> {
     }
 
     /// Pass 3: what is left sector by sector, slowly, from the far edge of the damage.
-    fn scrape(&mut self) -> Result<(), Outcome> {
-        if self.map.count(State::Skipped) == 0 {
-            return Ok(());
-        }
-        self.d.set_slow(true);
-        let mut at = 0;
-        while let Some(range) = self.map.next(at, State::Skipped) {
+    fn scrape(&mut self, region: &Range<u64>) -> Result<(), Outcome> {
+        let mut at = region.start;
+        while let Some(range) = self.next(at, region, State::Skipped) {
             at = range.end;
             for lba in range.rev() {
                 let mut good = false;
@@ -147,7 +181,6 @@ impl Run<'_> {
             }
             self.flush()?;
         }
-        self.d.set_slow(false);
         Ok(())
     }
 
@@ -155,9 +188,13 @@ impl Run<'_> {
     fn read(&mut self, pass: u8, mut lba: u64, count: u64) -> Result<bool, Outcome> {
         let end = lba + count;
         while lba < end {
-            let len = (end - lba) as usize * SECTOR;
+            let buf = &mut self.buf[..(end - lba) as usize * self.unit];
+            let result = match self.unit {
+                FILM => self.d.read_film(lba, buf),
+                _ => self.d.read(lba, buf),
+            };
             // sectors in the buffer, and behind them those that do not fit into the image
-            let (good, form2) = match self.d.read(lba, &mut self.buf[..len]) {
+            let (good, form2) = match result {
                 Ok(()) => (end - lba, 0),
                 Err(ReadError::Medium) => (0, 0),
                 Err(ReadError::Form2 { lba: at, count }) => (at - lba, count),
@@ -171,7 +208,7 @@ impl Run<'_> {
             if form2 > 0 {
                 self.mark(lba + good, form2, State::Bad)?; // not whole, and another try changes nothing
             }
-            let bytes_per_s = self.speed.add(good * SECTOR as u64);
+            let bytes_per_s = self.speed.add(good * self.unit as u64);
             let progress = Progress {
                 pass,
                 lba,
@@ -190,12 +227,12 @@ impl Run<'_> {
 
     /// Adds the sectors in `buf` to the chunk, before or behind it, or starts a new one.
     fn keep(&mut self, lba: u64, count: u64) -> Result<(), SinkError> {
-        let have = (self.chunk.len() / SECTOR) as u64;
+        let have = (self.chunk.len() / self.unit) as u64;
         let touches = lba == self.chunk_lba + have || lba + count == self.chunk_lba;
-        if have + count > CHUNK || !touches {
+        if have + count > (CHUNK / self.unit) as u64 || !touches {
             self.flush()?;
         }
-        let data = &self.buf[..count as usize * SECTOR];
+        let data = &self.buf[..count as usize * self.unit];
         if self.chunk.is_empty() || lba < self.chunk_lba {
             self.chunk.splice(0..0, data.iter().copied());
             self.chunk_lba = lba;
@@ -209,8 +246,8 @@ impl Run<'_> {
         if self.chunk.is_empty() {
             return Ok(());
         }
-        let sent = self.sink.good(self.chunk_lba, &self.chunk);
-        let count = (self.chunk.len() / SECTOR) as u64;
+        let sent = self.sink.good(self.chunk_lba, self.unit, &self.chunk);
+        let count = (self.chunk.len() / self.unit) as u64;
         self.chunk.clear(); // also after an error: the run ends, and must not offer the chunk again
         sent?;
         self.map.mark(self.chunk_lba, count, State::Good);
@@ -264,6 +301,9 @@ mod tests {
     /// A server that keeps image and map, and can stop or refuse.
     struct Server {
         image: Vec<u8>,
+        films: Vec<u8>,
+        /// Every `good` as `(lba, unit, count)`.
+        chunks: Vec<(u64, usize, u64)>,
         map: SectorMap,
         stop_at_pass: u8,
         /// Stop after this many more reads.
@@ -276,6 +316,8 @@ mod tests {
         fn new(sectors: u64) -> Self {
             Self {
                 image: vec![0; sectors as usize * SECTOR],
+                films: vec![0; sectors as usize * FILM],
+                chunks: Vec::new(),
                 map: SectorMap::new(sectors),
                 stop_at_pass: 9,
                 stop_after: usize::MAX,
@@ -292,12 +334,17 @@ mod tests {
     }
 
     impl Sink for Server {
-        fn good(&mut self, lba: u64, data: &[u8]) -> Result<(), SinkError> {
+        fn good(&mut self, lba: u64, unit: usize, data: &[u8]) -> Result<(), SinkError> {
             self.take()?;
-            let count = (data.len() / SECTOR) as u64;
-            assert!(data.len().is_multiple_of(SECTOR) && (1..=2048).contains(&count));
-            let start = lba as usize * SECTOR;
-            self.image[start..start + data.len()].copy_from_slice(data);
+            let count = (data.len() / unit) as u64;
+            assert!(data.len().is_multiple_of(unit) && (1..=4 << 20).contains(&data.len()));
+            let to = match unit {
+                FILM => &mut self.films,
+                _ => &mut self.image,
+            };
+            let start = lba as usize * unit;
+            to[start..start + data.len()].copy_from_slice(data);
+            self.chunks.push((lba, unit, count));
             self.map.mark(lba, count, State::Good);
             Ok(())
         }
@@ -334,17 +381,135 @@ mod tests {
 
     /// Runs and checks what must hold after every run.
     fn run(d: &mut FakeDrive, map: &mut SectorMap, server: &mut Server) -> Outcome {
-        let outcome = recover(d, map, server);
+        let whole = Region {
+            range: 0..map.sectors(),
+            unit: SECTOR,
+        };
+        run_in(d, map, &[whole], server)
+    }
+
+    fn run_in(
+        d: &mut FakeDrive,
+        map: &mut SectorMap,
+        regions: &[Region],
+        server: &mut Server,
+    ) -> Outcome {
+        let outcome = recover(d, map, regions, server);
         assert_eq!(*map, server.map, "both sides know the same");
-        for (lba, count, s) in map.ranges() {
-            let bytes = lba as usize * SECTOR..(lba + count) as usize * SECTOR;
-            if s == State::Good {
-                assert!(server.image[bytes.clone()] == d.data[bytes]);
-            } else {
-                assert!(server.image[bytes].iter().all(|b| *b == 0));
+        for lba in 0..map.sectors() {
+            let good = map.next(lba, State::Good).is_some_and(|r| r.start == lba);
+            let unit = regions
+                .iter()
+                .find(|r| r.range.contains(&lba))
+                .unwrap()
+                .unit;
+            for (of, got, disc) in [
+                (SECTOR, &server.image, &d.data),
+                (FILM, &server.films, &d.films),
+            ] {
+                let bytes = lba as usize * of..(lba as usize + 1) * of;
+                if good && unit == of {
+                    assert!(got[bytes.clone()] == disc[bytes], "{lba}");
+                } else {
+                    assert!(got[bytes].iter().all(|b| *b == 0), "{lba}");
+                }
             }
         }
+        for (lba, unit, count) in &server.chunks {
+            let inside = |r: &&Region| r.range.start <= *lba && lba + count <= r.range.end;
+            let region = regions.iter().find(inside).expect("inside one region");
+            assert_eq!(region.unit, *unit);
+        }
         outcome
+    }
+
+    /// Files to 1000 and from 7000, a film of 5000 sectors between them and a short one behind it.
+    fn video_cd() -> (FakeDrive, SectorMap, Server, [Region; 4]) {
+        let mut d = disc(8000);
+        d.films = (0..8000 * FILM)
+            .map(|i| (i / FILM * 17 + i % 253 + 1) as u8 | 1)
+            .collect();
+        let region = |range, unit| Region { range, unit };
+        let regions = [
+            region(0..1000, SECTOR),
+            region(7000..8000, SECTOR),
+            region(1000..6000, FILM),
+            region(6000..7000, FILM),
+        ];
+        (d, SectorMap::new(8000), Server::new(8000), regions)
+    }
+
+    #[test]
+    fn films_come_after_the_files_in_their_own_size() {
+        let (mut d, mut map, mut server, regions) = video_cd();
+        let done = run_in(&mut d, &mut map, &regions, &mut server);
+        assert_eq!((done, map.count(State::Good)), (Outcome::Done, 8000));
+        // whole chunks of reads of 32, and none crosses from one region into the next
+        let want = [
+            (0, SECTOR, 1000),
+            (7000, SECTOR, 1000),
+            (1000, FILM, 1792),
+            (2792, FILM, 1792),
+            (4584, FILM, 1416),
+            (6000, FILM, 1000),
+        ];
+        assert_eq!(server.chunks, want);
+        // the files are read as on a disc that has nothing else
+        let mut files = disc(1000);
+        run(
+            &mut files,
+            &mut SectorMap::new(1000),
+            &mut Server::new(1000),
+        );
+        assert_eq!(d.reads[..files.reads.len()], files.reads);
+        assert!(d.reads.iter().all(|r| r.0 < 1000 || r.0 >= 7000));
+        assert!(d.film_reads.iter().all(|r| (1000..7000).contains(&r.0)));
+    }
+
+    #[test]
+    fn damage_in_a_film_goes_through_the_three_passes() {
+        let (mut d, mut map, mut server, regions) = video_cd();
+        // over the end of the files, of the film and of the disc
+        d.bad = vec![990..1010, 3000..3003, 5990..6010, 7999..8000];
+        d.flaky = [(2000, 4), (6500, 2)].into();
+        let done = run_in(&mut d, &mut map, &regions, &mut server);
+        assert_eq!(done, Outcome::Done);
+        let left: Vec<_> = map.ranges().filter(|r| r.2 != State::Good).collect();
+        let want = [(990, 20), (3000, 3), (5990, 20), (7999, 1)];
+        assert_eq!(left, want.map(|(lba, n)| (lba, n, State::Bad)));
+        let tries = |lba| d.film_reads.iter().filter(|r| **r == (lba, 1)).count();
+        assert_eq!(tries(3001), TRIES as usize);
+        assert!(server.passes.is_sorted(), "each pass ends before the next");
+        assert!(!d.slow);
+    }
+
+    #[test]
+    fn stop_and_resume_in_a_film() {
+        let (mut d, mut map, mut server, regions) = video_cd();
+        d.bad = vec![998..1003, 1100..1101, 6998..7001];
+        d.flaky = [(1200, 3), (6100, 2)].into();
+        let mut stops = [0; 4];
+        for round in 0.. {
+            assert!(round < 1000);
+            server.stop_after = 7 + round % 90;
+            let known: Vec<_> = map.ranges().filter(|r| r.2 == State::Good).collect();
+            d.reads.clear();
+            d.film_reads.clear();
+            let outcome = run_in(&mut d, &mut map, &regions, &mut server);
+            for (lba, count) in d.reads.iter().chain(&d.film_reads) {
+                let again = known.iter().any(|g| *lba < g.0 + g.1 && g.0 < lba + count);
+                assert!(!again, "read a good sector again");
+            }
+            if outcome == Outcome::Done {
+                break;
+            }
+            assert_eq!(outcome, Outcome::Stopped);
+            stops[usize::from(*server.passes.last().unwrap())] += 1;
+        }
+        assert!(stops[1..].iter().all(|n| *n > 0), "{stops:?}");
+        let left: Vec<_> = map.ranges().filter(|r| r.2 != State::Good).collect();
+        let want = [(998, 5), (1100, 1), (6998, 3)];
+        assert_eq!(left, want.map(|(lba, n)| (lba, n, State::Bad)));
     }
 
     #[test]

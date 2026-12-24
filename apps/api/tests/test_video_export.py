@@ -47,6 +47,7 @@ from test_export import (  # noqa: F401
     slices,
 )
 from test_video_scan import Clip, add, video
+from test_video_tools import wrong_bytes
 
 NAME = "1999-07-04_Kadıköy_İstanbul_Türkiye_001"
 TEXT = 'Düğün "1.10"\nİkinci gün 🎉'
@@ -608,6 +609,18 @@ def test_a_tag_that_is_not_there_after_writing(
     again(app_client, job)  # it would fail for ever: the original is always possible
     assert sent(root).keys() == {f"{NAME}.avi", f"{NAME}.avi.xmp"}
     assert video(app_client, pid).export_as == "mov"  # nothing was wrong with the video
+
+
+@pytest.mark.parametrize("seed", [20, 4, 526])
+def test_a_film_with_wrong_bytes_goes_out_as_it_is(
+    app_client: TestClient, data_dir: Path, root: Path, clip: Clip, seed: int
+) -> None:
+    pid = ready(app_client, data_dir, wrong_bytes(clip("vcd.mpg"), seed))
+    run(app_client, data_dir, [pid], folder_target(app_client))
+    assert export(app_client).error is None
+    files = sent(root)
+    assert files.keys() == {f"{NAME}.mpg", f"{NAME}.mpg.xmp"}
+    assert files[f"{NAME}.mpg"].read_bytes() == source(app_client, data_dir, pid).read_bytes()
 
 
 def test_changed_packets_never_leave(

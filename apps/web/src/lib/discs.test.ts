@@ -1,6 +1,6 @@
 import {describe, expect, test} from 'bun:test';
 import type {Album} from './albums';
-import {type Agent, albumPreset, conditions, type Disc, discAlbum, type DiscFile, type DiscImport, type DiscPhotos, type Drive, discStatus, driveAction, fileRows, fileState, filesPath, goodShare, holder, discsWithJob, listNotice, listState, pairAddress, photosBusy, photosPollMs, photosState, pollMs, skippedDiscs, readShare, remainingTime, shown, sizeUnit, stripLabel} from './discs';
+import {type Agent, albumPreset, conditions, type Disc, discAlbum, filmsOffer, type DiscFile, type DiscImport, type DiscPhotos, type Drive, discStatus, driveAction, fileRows, fileState, filesPath, goodShare, holder, discsWithJob, listNotice, listState, pairAddress, photosBusy, photosPollMs, photosState, pollMs, skippedDiscs, readShare, remainingTime, shown, sizeUnit, stripLabel} from './discs';
 
 const disc = (over: Partial<Disc> = {}): Disc => ({
   id: 'd1',
@@ -16,12 +16,13 @@ const disc = (over: Partial<Disc> = {}): Disc => ({
   progress: null,
   image_bytes: 0,
   skipped_tracks: 0,
+  films: 'none',
   counts: {photo: 0, video: 0, other: 0, damaged: 0, lost: 0},
   indexing: false,
   warnings: [],
   ...over,
 });
-const drive = (over: Partial<Drive> = {}): Drive => ({id: 'sr0', model: 'GP65', state: 'ready', disc_id: 'd1', error: null, ...over});
+const drive = (over: Partial<Drive> = {}): Drive => ({id: 'sr0', model: 'GP65', state: 'ready', disc_id: 'd1', error: null, films: true, ...over});
 const agent = (over: Partial<Agent> = {}): Agent => ({id: 'a1', name: 'Desktop', online: true, outdated: false, builtin: false, last_seen: null, drives: [drive()], ...over});
 const at = (bytes_per_s: number | null) => ({agent_id: 'a1', drive: 'sr0', pass: 1, lba: 0, bytes_per_s});
 
@@ -67,10 +68,39 @@ describe('driveAction', () => {
   });
 });
 
+describe('filmsOffer: the films of a Video CD', () => {
+  const old = disc({state: 'done', good_bytes: 1000, films: 'missing'}); // read by v1.27-v1.31
+  const here = (over: Partial<Drive> = {}) => ({agent: agent(), drive: drive(over)});
+  test('not taken yet: read them, update the reader first, or insert the disc', () => {
+    expect(filmsOffer(old, here())).toBe('read');
+    expect(filmsOffer({...old, good_bytes: 900, bad_bytes: 100}, here())).toBe('read');
+    expect(filmsOffer(old, here({films: false}))).toBe('update');
+    expect(filmsOffer(old, null)).toBe('insert');
+    expect(filmsOffer(old, here({state: 'error'}))).toBe('insert');
+  });
+  test('taken in part, and now in a drive whose reader cannot go on', () => {
+    const half = disc({state: 'stopped', good_bytes: 500, films: 'taken'});
+    expect(filmsOffer(half, here({films: false}))).toBe('update');
+    expect(filmsOffer(half, here())).toBeNull();
+    expect(filmsOffer(half, null)).toBeNull();
+    expect(filmsOffer(disc({state: 'done', good_bytes: 1000, films: 'taken'}), here({films: false}))).toBeNull();
+  });
+  test('nothing for other discs, before the first read and while it reads', () => {
+    expect(filmsOffer(disc({state: 'done', good_bytes: 1000}), here({films: false}))).toBeNull();
+    expect(filmsOffer(disc({state: 'stopped', good_bytes: 500}), here({films: false}))).toBeNull();
+    for (const state of ['new', 'reading', 'waiting'] as const) expect(filmsOffer({...old, state}, here())).toBeNull();
+  });
+});
+
 test('discStatus tells a damaged disc from a whole one', () => {
   expect(discStatus(disc({state: 'done', bad_bytes: 1}))).toBe('damaged');
   expect(discStatus(disc({state: 'done'}))).toBe('whole');
   expect(discStatus(disc({state: 'stopped', bad_bytes: 1}))).toBe('stopped');
+  // a Video CD without its films is not complete
+  expect(discStatus(disc({state: 'done', films: 'missing'}))).toBe('films');
+  expect(discStatus(disc({state: 'done', films: 'missing', bad_bytes: 1}))).toBe('films');
+  expect(discStatus(disc({state: 'reading', films: 'missing'}))).toBe('reading');
+  expect(discStatus(disc({state: 'done', films: 'taken'}))).toBe('whole');
 });
 
 test('holder skips computers that are away or need an update', () => {
@@ -101,6 +131,8 @@ test('listNotice: retry only helps where something is unread, unknown codes coun
   expect(listNotice(disc({...torn, warnings: ['some_new_code']}))).toEqual(['missing', 'retry']);
   expect(listNotice(disc({good_bytes: 1000, warnings: ['directory_loop']}))).toEqual(['missing']);
   expect(listNotice(disc({...torn, warnings: ['limit_reached']}))).toEqual(['limit']);
+  expect(listNotice(disc({...torn, warnings: ['film_errors']}))).toEqual(['films']); // no file is missing for it
+  expect(listNotice(disc({...torn, warnings: ['film_errors', 'file_unreadable']}))).toEqual(['missing', 'retry', 'films']);
   expect(listNotice(disc({...torn, warnings: ['file_unreadable', 'limit_reached']}))).toEqual(['missing', 'retry', 'limit']);
 });
 

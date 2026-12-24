@@ -68,7 +68,9 @@ def _poster(file: Path, probe: video_tools.Probe, shown: tuple[int, int], folder
     frames = folder / "frames"
     frames.mkdir()
     try:
-        found = video_tools.frames(file, probe.demuxer, 0, POSTER_SECONDS, frames, probe.codec)
+        found = video_tools.frames(
+            file, probe.demuxer, 0, POSTER_SECONDS, frames, probe.codec, probe.picture
+        )
         img = pyvips.Image.thumbnail(str(found[-1][1]), side, height=side, size="down")
         img = img.colourspace("srgb").copy_memory()
     except (video_tools.VideoError, pyvips.Error) as e:

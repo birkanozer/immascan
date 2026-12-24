@@ -38,7 +38,7 @@ MEMORY = 1 << 30  # address space; a normal title needs 104 MB of memory
 MAX_PIXELS = 9_000_000  # 4K video has 8.3 million
 # of stdout: more is an error; of stderr: the end is kept
 MAX_ANSWER, MAX_LOG = 8 << 20, 64 << 10
-PROBE_SECONDS, FRAMES_SECONDS = 60, 300
+PROBE_SECONDS, COUNT_SECONDS, FRAMES_SECONDS = 60, 15, 300
 MAX_DURATION_MS = 48 * 3600 * 1000  # what a header says; ours to believe or not
 FRAME_EVERY = 1.9  # s: one frame in 2 s, also where the key frames are not exactly that far apart
 HEAD = 4096  # bytes `demuxer` wants to see
@@ -88,6 +88,9 @@ class Probe:
     audio: tuple[Audio, ...]
     subtitles: bool
     quicktime: bool  # a .mov, for the demuxer `mov` (else MP4, M4V, 3GP)
+    # its stream id, where other streams were left out because wrong bytes seem to have made them
+    picture: str | None = None
+    rate: float = 0  # pictures a second as the file says; 0: unknown
 
 
 @dataclass(frozen=True)
@@ -236,14 +239,36 @@ def _input(path: Path, demuxer: str) -> list[str]:
 FFMPEG = ["-nostdin", "-v", "error", "-filter_threads", "1"]
 
 
-def _ffprobe(path: Path, demuxer: str, args: list[str]) -> str:
+def _ffprobe(path: Path, demuxer: str, args: list[str], seconds: float = PROBE_SECONDS) -> str:
     args = [*args, *_input(path, demuxer)]
-    return run("ffprobe", args, seconds=PROBE_SECONDS, out_bytes=0, cwd=path.parent)
+    return run("ffprobe", args, seconds=seconds, out_bytes=0, cwd=path.parent)
+
+
+def _made_by_wrong_bytes(path: Path, demuxer: str, streams: list[dict[str, Any]]) -> set[str]:
+    """The ids of streams with less than 1 % of the packets of the largest one of their kind: a
+    wrong byte in a disc's sector gives its content another number. None where that takes too long,
+    as through a large hole, or fails: the video is taken all the same."""
+    entries = ["-count_packets", "-show_entries", "stream=id,nb_read_packets"]
+    # about 6 minutes: a whole DVD would take too long
+    args = ["-v", "error", "-of", "json", "-read_intervals", "%+#20000", *entries]
+    try:
+        counted = json.loads(_ffprobe(path, demuxer, args, COUNT_SECONDS)).get("streams", [])
+    except VideoError as e:
+        logger.warning("video %s: its packets were not counted: %s", path.parent.name, e.code)
+        return set()
+    packets = {s.get("id"): int(s.get("nb_read_packets", 0)) for s in counted}
+    few = set()
+    for kind in ("video", "audio"):
+        ids = [s["id"] for s in streams if s.get("codec_type") == kind]
+        most = max((packets.get(i, 0) for i in ids), default=0)
+        few |= {i for i in ids if packets.get(i, 0) * 100 < most}
+    return few
 
 
 def probe(path: Path, demuxer: str) -> Probe:
     fields = (
-        "codec_type,codec_name,width,height,sample_aspect_ratio,field_order,sample_rate,sample_fmt"
+        "id,codec_type,codec_name,width,height,sample_aspect_ratio,field_order,sample_rate,sample_fmt"
+        ",avg_frame_rate"
         ":stream_disposition=attached_pic:format_tags=major_brand"
     )
     args = ["-v", "error", "-of", "json", "-show_entries", f"stream={fields}"]
@@ -254,6 +279,10 @@ def probe(path: Path, demuxer: str) -> Probe:
     def of(kind: str) -> list[dict[str, Any]]:
         return [s for s in streams if s.get("codec_type") == kind]
 
+    few = set[str]()
+    if demuxer == "mpeg" and (len(of("video")) > 1 or len(of("audio")) > 1):
+        few = _made_by_wrong_bytes(path, demuxer, streams)
+        streams = [s for s in streams if s["id"] not in few]
     pictures = [s for s in of("video") if not s.get("disposition", {}).get("attached_pic")]
     if not pictures:
         raise VideoError("not_video")
@@ -263,6 +292,7 @@ def probe(path: Path, demuxer: str) -> Probe:
         raise VideoError("unreadable")
     # "0:1" and no value: unknown
     x, y = map(int, re.findall(r"\d+", video.get("sample_aspect_ratio", "")) or (1, 1))
+    shown, in_seconds = map(int, video.get("avg_frame_rate", "0/0").split("/"))
     brand = found.get("format", {}).get("tags", {}).get("major_brand", "qt")
     return Probe(
         demuxer=demuxer,
@@ -281,6 +311,8 @@ def probe(path: Path, demuxer: str) -> Probe:
         ),
         subtitles=bool(of("subtitle")),
         quicktime=brand.startswith("qt"),
+        picture=video["id"] if few else None,
+        rate=shown / in_seconds if in_seconds else 0,
     )
 
 
@@ -288,6 +320,8 @@ def plan(p: Probe) -> Plan:
     if p.demuxer == "mov":
         return Plan("mov" if p.quicktime else "mp4", ("copy",) * len(p.audio))
     if p.demuxer == "asf" or p.codec not in MOV_VIDEO or not all(a.rate for a in p.audio):
+        return Plan("original")
+    if p.picture:  # what was left out may be a short sound
         return Plan("original")
     if p.codec in MP4_VIDEO and all(
         # ffmpeg writes MP3 under 16 kHz only into MOV
@@ -310,6 +344,12 @@ def plan(p: Probe) -> Plan:
 COPY = ["-map", "0:V:0", "-map", "0:a?", "-c", "copy"]
 VALUE = ["-v", "error", "-of", "default=nw=1:nk=1", "-show_entries"]
 NO_TEXTS = ["-map_metadata", "-1", "-map_chapters", "-1"]
+# Clocks with wrong bits stop the writing of an MP4 or stretch it: count the pictures instead.
+# How far a picture is shown after it was read stays, where it is possible.
+# shortcut: what could not be read takes no time, so later pictures seem to be earlier; enough to
+# look for faces, sound would need the real clock
+_DTS = "if(eq(N,0),0,PREV_OUTDTS+max(1,PREV_OUTDURATION))"
+COUNT = ["-bsf:v", f"setts=dts='{_DTS}':pts='{_DTS}+if(between(PTS-DTS,0,1/TB),PTS-DTS,0)'"]
 HASHES = ["-f", "streamhash", "-hash", "md5", "pipe:1"]
 
 
@@ -319,19 +359,26 @@ def _hashes(answer: str) -> list[tuple[str, str]]:
 
 
 def remux(
-    src: Path, dst: Path, p: Probe, plan: Plan, *, to_look: bool = False, bare: bool = False
-) -> bool:
+    src: Path, dst: Path, p: Probe, plan: Plan, *,
+    to_look: bool = False, bare: bool = False, count: bool = False,
+) -> bool:  # fmt: skip
     """The streams of `src` in an MP4 or MOV, unchanged. `dst` appears only when its packets are
     all those of `src`: whatever goes wrong before leaves nothing. When there may be more in `src`
     it is `unsure`: export the original. With `to_look` (never for an export) `dst` is then what
     could be read, and the answer False. A plan without sound for a video that has some gives the
     picture alone: to look through an MPEG-PS or -TS that is exported as it is. `bare`: nothing but
-    the streams, no date, place or text of the source."""
+    the streams, no date, place or text of the source. `count` (only to look): the clock of `src` is
+    wrong, its pictures are counted; the answer is False."""
     assert plan.export_as != "original"
+    assert to_look or not (count or p.picture)  # equal packets do not show that a clock is right
     size = src.stat().st_size
     limits: dict[str, Any] = {"seconds": 120 + size / 2e6, "cwd": dst.parent}
     unpacked = any(codec != "copy" for codec in plan.audio)
     streams = [*COPY] if plan.audio or not p.audio else ["-map", "0:V:0", "-c", "copy"]
+    if p.picture:
+        streams = ["-map", f"0:i:{p.picture}", "-c", "copy"]
+    if count:
+        streams += COUNT
     if p.codec == "mpeg4":
         streams += ["-bsf:v", "mpeg4_unpack_bframes"]
     for i, (sound, codec) in enumerate(zip(p.audio, plan.audio, strict=bool(plan.audio))):
@@ -347,6 +394,8 @@ def remux(
                 *(*FFMPEG, "-v", "verbose", "-y", "-progress", "pipe:1", *_input(src, p.demuxer)),
                 # no track for the time code: a DV tape's makes ffmpeg fail
                 *(*streams, "-write_tmcd", "0", *(NO_TEXTS if bare else ())),
+                # by an edit list the first picture can be left out when the file is read
+                *(("-use_editlist", "0") if count else ()),
                 *("-f", plan.export_as, f"file:{part.absolute()}"),
                 *(*streams, *HASHES),
             ],
@@ -354,10 +403,28 @@ def remux(
             out_bytes=size * (5 if unpacked else 2) + (16 << 20),
             **limits,
         )
-        if left_out := _left_out(src, p, log, limits):
+        left_out, heard = _left_out(src, p, log, limits)
+        if left_out:
             logger.warning("video %s: a remux might leave out %s", src.parent.name, left_out)
             if not to_look:
                 raise VideoError("unsure")
+        if p.demuxer == "mpeg" and p.rate and not count:
+            pictures = int((re.findall(r"^frame= *(\d+)$", answer, re.M) or [0])[-1])
+            # of the picture, from the header of the new file; "out_time" ends with a shorter sound
+            args = [*VALUE, "stream=duration", "-select_streams", "V:0", *_input(part, "mov")]
+            said = run("ffprobe", args, out_bytes=0, **limits)
+            length = float((re.findall(r"^\d+\.\d+$", said, re.M) or [0])[0])
+            counted = pictures / p.rate
+            # wide: cinema film on an NTSC DVD has 24 pictures for 30, and some were not read
+            film = 0.6 * counted <= length <= 1.5 * counted
+            # a slide show has few pictures, but as much music as its clock says
+            if not film and not counted < length <= 1.1 * heard:
+                if not to_look:
+                    raise VideoError("unsure")
+                # counted, a slide show whose music ends early would last a moment
+                if length < counted or 0.6 * counted <= heard <= 1.5 * counted:
+                    raise VideoError("changed")
+                left_out = "a clock that may be wrong"
         want = _hashes(answer)
         got = _hashes(
             run("ffmpeg", [*FFMPEG, *_input(part, "mov"), *COPY, *HASHES], out_bytes=0, **limits)
@@ -376,7 +443,7 @@ def remux(
         with part.open("rb") as f:
             os.fsync(f.fileno())
         part.replace(dst)
-        return not left_out
+        return not (left_out or count)
     finally:
         part.unlink(missing_ok=True)
 
@@ -395,14 +462,18 @@ def same_packets(a: Path, b: Path) -> None:
         raise VideoError("changed")
 
 
-def _left_out(src: Path, p: Probe, log: str, limits: dict[str, Any]) -> str | None:
+def _left_out(
+    src: Path, p: Probe, log: str, limits: dict[str, Any]
+) -> tuple[str | None, float]:  # fmt: skip
     """What of `src` the run that wrote `log` did not take, as far as can be told; None: nothing.
+    And the seconds of its longest sound, from its packets and not from its clock.
     The file and the hashes come from the same run, and agree also when a read error cut it short.
     So a second reading must find as much, else `changed`; and the rest behind the last packet is
     read here, which fails where the disk does."""
     used = re.findall(r"Input stream #0:(\d+) \(\w+\): \d+ packets read \((\d+) bytes\)", log)
     kinds: dict[str, set[str]] = {"video": set(), "audio": set()}
     found: Counter[str] = Counter()
+    heard: Counter[str] = Counter()  # in microseconds
     streams: set[str] = set()
     end = count = 0
 
@@ -410,8 +481,10 @@ def _left_out(src: Path, p: Probe, log: str, limits: dict[str, Any]) -> str | No
         nonlocal end, count
         section, *values = row.decode("ascii", "replace").split(",")
         if section == "packet":
-            kind, stream, size, place = values[:4]
+            kind, stream, length, size, place = values[:5]
             found[stream] += int(size)
+            if kind == "audio" and re.fullmatch(r"\d+\.\d+", length):  # N/A
+                heard[stream] += round(float(length) * 1e6)
             if kind in kinds:
                 kinds[kind].add(stream)
             if place.isdecimal():  # N/A
@@ -423,19 +496,20 @@ def _left_out(src: Path, p: Probe, log: str, limits: dict[str, Any]) -> str | No
         elif section == "format":
             count = int(values[0])
 
-    entries = "packet=codec_type,stream_index,size,pos"
+    entries = "packet=codec_type,stream_index,duration_time,size,pos"
     entries += ":stream=index:stream_disposition=attached_pic:format=nb_streams"
     args = ["-v", "error", "-of", "csv", "-show_entries", entries, *_input(src, p.demuxer)]
     _run("ffprobe", args, out_bytes=0, line=line, **limits)
     if not used or not end or any(found[stream] != int(size) for stream, size in used):
         raise VideoError("changed")
+    sound = max(heard.values(), default=0) / 1e6
     if DEMUXING in log:  # bytes that are no video: junk at the end, or more of it behind a hole
-        return "what follows an error"
+        return "what follows an error", sound
     # ffprobe counts a stream that began after its first look but does not list it; ffmpeg says
     # what it is, if its words are still in the log. Subtitles are left out anyway.
     late = count - len(streams) - len(re.findall(r"New (?:subtitle|data) stream with index", log))
     if late or len(kinds["video"]) > 1 or len(kinds["audio"]) > len(p.audio):
-        return "a stream"
+        return "a stream", sound
     rest = 0
     with src.open("rb") as f:
         for _ in range(1000 if p.demuxer == "avi" else 0):  # its indexes
@@ -448,7 +522,8 @@ def _left_out(src: Path, p: Probe, log: str, limits: dict[str, Any]) -> str | No
         while piece := f.read(1 << 20):
             rest += len(piece) - piece.count(0)  # zeros: what a disc did not give
     # frames are cut into sectors, with headers
-    return "its end" if rest > min(256 << 10, (16 << 10) + src.stat().st_size // 50) else None
+    much = rest > min(256 << 10, (16 << 10) + src.stat().st_size // 50)
+    return "its end" if much else None, sound
 
 
 def _only_a_torn_start(src: Path, part: Path, p: Probe, i: int, limits: dict[str, Any]) -> bool:
@@ -497,7 +572,13 @@ def duration_ms(path: Path) -> int:
 
 
 def frames(
-    src: Path, demuxer: str, start_ms: int, seconds: int, dst: Path, codec: str
+    src: Path,
+    demuxer: str,
+    start_ms: int,
+    seconds: int,
+    dst: Path,
+    codec: str,
+    picture: str | None = None,
 ) -> list[tuple[int, Path]]:
     """One frame in 2 s of a slice, deinterlaced and with square pixels: (at_ms, JPEG in `dst`, an
     existing folder). `unreadable` where nothing can be decoded, also behind the end. An
@@ -509,7 +590,8 @@ def frames(
         *(("-skip_frame", "nokey") if codec in KEY_FRAMES else ()),
         *("-ss", f"{start_ms}ms", "-t", str(seconds)),
         *_input(src, demuxer),
-        *("-map", "0:V:0", "-vf", f"{every},estdif=mode=frame:deint=interlaced,{square}"),
+        *("-map", f"0:i:{picture}" if picture else "0:V:0"),
+        *("-vf", f"{every},estdif=mode=frame:deint=interlaced,{square}"),
         *("-fps_mode", "passthrough", "-enc_time_base", "1:1000", "-frame_pts", "1"),
         # a file with a lying clock could select every frame
         *("-frames:v", str(math.ceil(seconds / FRAME_EVERY) + 1)),

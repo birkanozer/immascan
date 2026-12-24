@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [v1.32.0] - 2026-12-24
+
+### Added
+
+- **Films on Video CDs:** the disc reader reads them now, after the other files of the disc, and each film comes in as a video, with pictures, faces and export like the others. Super Video CDs should work the same way. A disc that an older version read without its films says so on the Disc page: put it in again and choose **Read the films**; what was read before stays. The disc reader program on a Windows or Linux computer has to be updated by hand for this.
+- **Films with read errors:** old Video CDs often give wrong data that the drive does not notice. ImmaScan checks for it, says "The film was read, but with errors", and never suggests deleting such a disc. The film can still be looked through, searched for faces and exported.
+
+### Changed
+
+- A Video CD whose films were not read is no longer shown as complete, and the question before deleting it names them.
+- The image of a Video CD is larger, because the films are in it: up to about 800 MB. The downloaded image file is the same as before and does not contain the films; they are downloaded from the file list.
+
+### Fixed
+
+- MPEG and DVD films with damaged time stamps: the pictures and faces could fail, and an exported MP4 could have the wrong length. Such a film is looked through anyway and leaves as the original file.
+- MPEG and DVD films with read errors: sound tracks that do not exist were taken for real ones. They are left out now.
+
+### Known limits
+
+- Tested with one real, damaged Video CD and with generated ones. A Super Video CD was not tried at all, a healthy disc not on a real drive, and reading films with the Windows program not on any drive.
+- A film with read errors usually leaves as `.mpg` with an `.xmp` file next to it, not as MP4. Where parts of a film could not be read, the times of its faces can be too early.
+- Menus and still pictures of a Video CD are not read, and neither are single recordings on discs from a DVD recorder in "VR mode".
+
 ## [v1.31.0] - 2026-12-24
 
 ### Added

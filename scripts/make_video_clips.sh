@@ -37,6 +37,11 @@ cp dvd_ac3.vob dvd_damaged.vob
 dd if=/dev/zero of=dvd_damaged.vob bs=2048 count=8 conv=notrunc status=none
 dd if=/dev/zero of=dvd_damaged.vob bs=2048 seek=70 count=20 conv=notrunc status=none
 
+# a film of a Video CD without its sector headers
+make -f lavfi -i "$(picture 8)" -f lavfi -i "$(sound 8 44100)" -vf scale=352:288,setsar=12/11 -c:v mpeg1video -b:v 120k -maxrate 1150k \
+  -bufsize 320k -g 12 -bf 2 -c:a mp2 -b:a 224k -ac 2 -packetsize 2324 -muxrate 1411200 -f vcd vcd.mpg
+xz -6 -f vcd.mpg
+
 make -f lavfi -i "$(picture 6)" -f lavfi -i "$(sound 6)" -c:v libxvid -b:v 120k -bf 2 -g 50 -c:a libmp3lame -b:a 48k -ac 1 \
   -f avi xvid_packed.avi
 make -f lavfi -i "$(picture 6)" -f lavfi -i "$(sound 6 44100)" -c:v msmpeg4v3 -vtag DIV3 -b:v 120k -g 50 \

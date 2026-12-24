@@ -10,6 +10,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::{Kind, MTIME, Piece, SECTOR, START, Writer, is_sealed, put, seal};
+use ripper_core::drive::FILM;
 use ripper_core::index::{Entry, Summary, index};
 use ripper_core::info::{DiscInfo, Media, Session, Track, TrackKind};
 use ripper_core::map::{SectorMap, State};
@@ -29,6 +30,7 @@ fn info(sessions: &[u64]) -> DiscInfo {
         tracks: Vec::new(),
         volume_sha256: None,
         encrypted: false,
+        films: false,
     }
 }
 
@@ -1823,6 +1825,308 @@ fn random_damage_to_carved_photos() {
         }
     }
     assert!(whole > 5000 && partly > 5000, "{whole} {partly}");
+}
+
+const PACK: [u8; 4] = [0, 0, 1, 0xba];
+
+/// The first sector of the first film.
+const FILMS: u64 = 20;
+
+/// A Video CD: track 1 with a text file and the names of the films, then each film. A letter is a sector: `.` empty, `h` with
+/// a sequence header, `H` the same with a wrong start, `p` without, `x` with a wrong start, `z` one that is nearly empty, `!` not read.
+fn video_cd(films: &[&str]) -> (Vec<u8>, SectorMap, DiscInfo) {
+    let mut info = info(&[0]);
+    let mut track = |lba, sectors, kind| {
+        let n = info.tracks.len() as u8 + 1;
+        info.tracks.push(Track {
+            n,
+            lba,
+            sectors,
+            kind,
+        });
+    };
+    track(0, FILMS, TrackKind::Data);
+    let mut lba = FILMS;
+    let mut records = vec![("NOTE.TXT;1".to_owned(), 0, 19, 100)];
+    for (i, film) in films.iter().enumerate() {
+        let sectors = film.len() as u64;
+        track(lba, sectors, TrackKind::VideoCd);
+        let name = format!("AVSEQ{:02}.DAT;1", i + 1);
+        records.push((name, 0, lba as u32, film.len() as u32 * 2048));
+        lba += sectors;
+    }
+    let mut img = iso(records.into_iter());
+    assert_eq!(img.len(), 19 * SECTOR);
+    img.extend(noise(1, 100));
+    img.resize(lba as usize * (SECTOR + FILM), 0);
+    let mut bad = Vec::new();
+    for (sector, letter) in (FILMS..).zip(films.concat().bytes()) {
+        let mut s = noise(sector, FILM);
+        match letter {
+            b'!' => {
+                bad.push(sector);
+                continue;
+            }
+            // as on a real disc: not only zeros
+            b'.' => s[..FILM - 32].fill(0),
+            b'z' => s[4..].fill(0),
+            _ => (),
+        }
+        if matches!(letter, b'h' | b'p' | b'z') {
+            put(&mut s, 0, &PACK);
+        }
+        if matches!(letter, b'h' | b'H') {
+            put(&mut s, 30, &[0, 0, 1, 0xb3]);
+        }
+        put(&mut img, film_at(lba, sector), &s);
+    }
+    (img, map(lba, &bad), info)
+}
+
+fn film_at(sectors: u64, lba: u64) -> usize {
+    sectors as usize * SECTOR + lba as usize * FILM
+}
+
+fn with_films(mut info: DiscInfo) -> DiscInfo {
+    info.films = true;
+    info
+}
+
+fn paths(entries: &[Entry]) -> Vec<&str> {
+    entries.iter().map(|e| &*e.path).collect()
+}
+
+#[test]
+fn films_are_listed_by_track() {
+    let (img, map, info) = video_cd(&["..hppp..", "ph"]);
+    let (entries, summary) = run(&mut Cursor::new(&img), &map, &with_films(info));
+    assert_eq!(
+        paths(&entries),
+        ["NOTE.TXT", "video-cd/track_02.mpg", "video-cd/track_03.mpg"]
+    );
+    assert_eq!(content(&img, &entries[0]), noise(1, 100));
+    for (e, lbas) in entries[1..].iter().zip([22..26, 29..30]) {
+        let at = film_at(30, lbas.start);
+        let len = (lbas.end - lbas.start) * FILM as u64;
+        assert_eq!(e.extents, [(Some(at as u64), len)]);
+        assert_eq!((e.size, &*e.bad, e.carved), (len, &[][..], false));
+        // of the entry that is left out
+        assert!(e.mtime.is_some() && e.mtime == entries[0].mtime);
+    }
+    assert_eq!(summary.warnings, [""; 0]);
+    assert_eq!(summary.filesystem, Some("iso9660"));
+}
+
+#[test]
+fn film_ends_where_its_content_does() {
+    type Spans = &'static [(u64, u64)];
+    // the film with its first and last sector and its bad ones
+    let films: [(&str, u64, u64, Spans); 16] = [
+        ("..hppp..", 2, 6, &[]),
+        ("hppp", 0, 4, &[]),
+        ("..pphp..", 4, 6, &[]),
+        ("..hp..pp..", 2, 8, &[]),
+        // import knows a film by its first bytes
+        ("..Hpphp..", 5, 7, &[]),
+        ("..hppz..", 2, 6, &[]),
+        ("..hppx..", 2, 6, &[]),
+        ("..hp!!pp..", 2, 8, &[(2, 2)]),
+        // what an unread sector beside the content held is not known
+        ("..!!pphpp..", 2, 9, &[(0, 2)]),
+        ("!hpp..", 0, 4, &[(0, 1)]),
+        ("..hpp!!", 2, 7, &[(3, 2)]),
+        ("..hpp!!..", 2, 7, &[(3, 2)]),
+        // one between empty sectors is no part of the film
+        ("!.!.hpp.!!", 4, 7, &[]),
+        // without a sequence header: all there is
+        ("..pp!p..", 0, 8, &[(4, 1)]),
+        ("........", 0, 8, &[]),
+        ("!!!!!!!!", 0, 8, &[(0, 8)]),
+    ];
+    for (film, first, end, bad) in films {
+        let (img, map, info) = video_cd(&[film]);
+        let (entries, _) = run(&mut Cursor::new(&img), &map, &with_films(info));
+        let e = &entries[1];
+        let unit = FILM as u64;
+        let at = film_at(FILMS + film.len() as u64, FILMS + first);
+        assert_eq!(
+            e.extents,
+            [(Some(at as u64), (end - first) * unit)],
+            "{film}"
+        );
+        assert_eq!(e.size, (end - first) * unit, "{film}");
+        let bad: Vec<_> = bad.iter().map(|(at, n)| (at * unit, n * unit)).collect();
+        assert_eq!(e.bad, bad, "{film}");
+    }
+}
+
+/// What v1.31.0 made of such a disc.
+#[test]
+fn image_without_films_is_listed_as_before() {
+    let (mut img, map, info) = video_cd(&["..hppp.."]);
+    img.truncate(28 * SECTOR);
+    let json = serde_json::to_string(&info).unwrap();
+    assert!(!json.contains("films"));
+    let old: DiscInfo = serde_json::from_str(&json).unwrap();
+    for info in [info, old] {
+        let (entries, summary) = run(&mut Cursor::new(&img), &map, &info);
+        assert_eq!(paths(&entries), ["NOTE.TXT", "AVSEQ01.DAT"]);
+        let film = (20 * 2048, 8 * 2048);
+        assert_eq!(entries[1].extents, [(Some(film.0), film.1)]);
+        assert_eq!(
+            (entries[1].size, &*entries[1].bad),
+            (film.1, &[(0, film.1)][..])
+        );
+        assert_eq!(summary.warnings, [""; 0]);
+    }
+}
+
+#[test]
+fn films_need_no_directory() {
+    let (img, _, info) = video_cd(&["..hppp..", "ph"]);
+    let info = with_films(info);
+    let (named, _) = run(&mut Cursor::new(&img), &map(30, &[]), &info);
+    for (bad, warning) in [(18, "directory_unreadable"), (16, "session_unreadable")] {
+        let (entries, summary) = run(&mut Cursor::new(&img), &map(30, &[bad]), &info);
+        assert_eq!(summary.warnings, [warning]);
+        assert_eq!(entries.len(), 2);
+        for (e, named) in entries.iter().zip(&named[1..]) {
+            let mut named = named.clone();
+            named.mtime = None;
+            assert_eq!(*e, named);
+        }
+    }
+}
+
+#[test]
+fn film_with_wrong_start_codes_is_not_silent() {
+    for (len, wrong, warns) in [
+        (2000, 0, false),
+        (2000, 1, false),
+        (2000, 20, true),
+        (30_000, 300, true),
+    ] {
+        let mut film = vec![b'p'; len];
+        for i in 0..wrong {
+            film[i * (len / wrong) + 7] = b'x';
+        }
+        // pauses are no errors
+        film[500..600].fill(b'.');
+        film[0] = b'h';
+        let film = String::from_utf8(film).unwrap();
+        let (mut img, map, info) = video_cd(&[&film]);
+        // a deleted photo: only a damaged directory brings it back
+        put(&mut img, SECTOR, &jpeg(1, 1000));
+        let sectors = map.sectors();
+        let info = with_films(info);
+        let (entries, summary) = run(&mut Cursor::new(&img), &map, &info);
+        assert_eq!(paths(&entries), ["NOTE.TXT", "video-cd/track_02.mpg"]);
+        let expected: &[&str] = if warns { &["film_errors"] } else { &[] };
+        assert_eq!(summary.warnings, expected, "{wrong} of {len}");
+        let damaged = self::map(sectors, &[18]);
+        let (entries, _) = run(&mut Cursor::new(&img), &damaged, &info);
+        assert_eq!(paths(&entries)[1], "found/found_0000001.jpg");
+    }
+}
+
+#[test]
+fn hostile_tracks_stay_in_the_image() {
+    let (img, whole, info) = video_cd(&["..hppp..", "phpp"]);
+    let sectors = whole.sectors();
+    let base = film_at(sectors, 0) as u64;
+    let check = |img: &[u8], info: &DiscInfo| {
+        let (entries, _) = quick(|| run(&mut Cursor::new(img), &whole, info));
+        for e in &entries {
+            check_shape(e, img.len() as u64);
+            for &(at, len) in &e.extents {
+                assert!(at.unwrap() + len <= img.len() as u64, "{e:?}");
+                let film = e.path.starts_with("video-cd/");
+                assert!(
+                    !film || (at.unwrap() - base).is_multiple_of(FILM as u64),
+                    "{e:?}"
+                );
+            }
+        }
+        entries
+    };
+    let mut tracks = info.tracks.clone();
+    for (lba, count) in [
+        (0, u64::MAX),
+        (22, u64::MAX),
+        (sectors - 1, 2),
+        (sectors, 1),
+        (u64::MAX, u64::MAX),
+        (1 << 53, 5),
+        (24, 0),
+        (24, 6),
+    ] {
+        tracks.push(Track {
+            n: 9,
+            lba,
+            sectors: count,
+            kind: TrackKind::VideoCd,
+        });
+        let mut one = with_films(info.clone());
+        one.tracks.truncate(1);
+        one.tracks.extend(tracks.last().cloned());
+        check(&img, &one);
+    }
+    let all = DiscInfo {
+        tracks,
+        ..with_films(info.clone())
+    };
+    let entries = check(&img, &all);
+    // no sector is in two films
+    let mut spans: Vec<_> = entries
+        .iter()
+        .filter(|e| e.path.starts_with("video-cd/"))
+        .flat_map(|e| e.extents.clone())
+        .collect();
+    spans.sort_unstable();
+    assert!(
+        spans
+            .windows(2)
+            .all(|w| w[0].0.unwrap() + w[0].1 <= w[1].0.unwrap())
+    );
+
+    // an image that ends early, also inside a sector
+    let info = with_films(info);
+    for lost in [
+        1,
+        FILM,
+        3 * FILM + 1,
+        11 * FILM,
+        12 * FILM,
+        40 * FILM,
+        50 * FILM,
+    ] {
+        let img = &img[..img.len() - lost];
+        let entries = check(img, &info);
+        let last = entries.iter().find(|e| e.path == "video-cd/track_03.mpg");
+        assert!(!last.unwrap().bad.is_empty(), "{lost}");
+    }
+}
+
+#[test]
+fn many_empty_tracks_are_read_once() {
+    let sectors = 20_000;
+    let mut info = with_films(info(&[0]));
+    for n in 1..=255 {
+        info.tracks.push(Track {
+            n,
+            lba: u64::from(n),
+            sectors,
+            kind: TrackKind::VideoCd,
+        });
+    }
+    let mut img = Long {
+        head: Vec::new(),
+        tail: Vec::new(),
+        len: sectors * (SECTOR + FILM) as u64,
+        pos: 0,
+    };
+    let (entries, _) = quick(|| run(&mut img, &map(sectors, &[]), &info));
+    assert_eq!(entries.len(), 1);
 }
 
 /// For `udf/cross-check.sh`: the images of this file, and what must be in them.

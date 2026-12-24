@@ -399,6 +399,7 @@
     "import_failed": "İçe aktarma beklenmedik biçimde sona erdi. O ana kadar aktarılanlar kalır; yeniden başlatabilirsiniz.",
     "no_medium": "Disk okunurken çıkarıldı. Devam etmek için yeniden takın.",
     "drive_error": "Sürücü yanıt vermiyor. Yeniden bağlayıp devam edin.",
+    "films_not_read": "Bu diskin filmleri alınamadı ya da bir bölümü eksik kaldı. Diski temizleyip yeniden okutun ya da başka bir sürücü deneyin. İşe yaramazsa diski buradan silip baştan okutun.",
     "index_failed": "Dosya listesi çıkarılamadı. Disk imajı saklanıyor.",
     "disc_not_found": "Bu disk artık burada değil. Silinmiş olabilir.",
     "disc_not_in_drive": "Disk artık o sürücüde değil ya da bilgisayarı kapalı.",
@@ -1132,7 +1133,8 @@
     "listNotice": {
       "missing": "Diskin dizininin bazı bölümleri okunamadığı için bazı dosyalar listede eksik olabilir.",
       "retry": "Okumayı sürdürmek ya da yeniden denemek bu dosyaları geri getirebilir.",
-      "limit": "Bu diskte ImmaScan'in listeleyebileceğinden çok dosya ya da klasör var; bu yüzden bazıları listede yok. Okunan her şey yine de disk imajında durur."
+      "limit": "Bu diskte ImmaScan'in listeleyebileceğinden çok dosya ya da klasör var; bu yüzden bazıları listede yok. Okunan her şey yine de disk imajında durur.",
+      "films": "Film okundu, ama hatalar var: görüntüde bozukluklar olabilir."
     },
     "title": "Disk",
     "intro": "Eski yedek CD ve DVD'lerinizdeki fotoğraf ve videoları okuyun. Sunucuya ve eşleştirilmiş bilgisayarlara bağlı sürücüler burada görünür.",
@@ -1186,7 +1188,8 @@
       "waiting": "Bekliyor",
       "stopped": "Durduruldu",
       "damaged": "Kötü sektör var",
-      "whole": "Tam"
+      "whole": "Tam",
+      "films": "Filmler okunmadı"
     },
     "heading": {
       "new": "Henüz okunmadı",
@@ -1194,7 +1197,8 @@
       "waiting": "Disk bekleniyor",
       "stopped": "Okuma durdu",
       "damaged": "Okuma bitti",
-      "whole": "Okuma bitti"
+      "whole": "Okuma bitti",
+      "films": "Okuma bitti"
     },
     "share": "{share} sağlam",
     "unreadable": "{size} okunamadı",
@@ -1221,7 +1225,14 @@
     "stoppedHelp": "Okunan kısım saklanır. Okuma kaldığı yerden devam eder.",
     "retryHelp": "Kötü bölümleri daha sonra, başka bir sürücüde de yeniden deneyebilirsiniz.",
     "insertHelp": "Devam etmek için bu diski bağlı bir sürücüye takın.",
-    "skippedTracks": "{count, plural, other {# parça atlandı}}: müzik ve Video CD parçaları henüz okunmuyor.",
+    "skippedTracks": "{count, plural, other {# müzik parçası atlandı}}: ImmaScan müzik parçalarını okumuyor.",
+    "films": {
+      "missing": "Bu bir Video CD. Filmleri henüz okunmadı; diğer dosyalar olduğu gibi kalır.",
+      "read": "Filmleri oku",
+      "update": "Bu diskin filmlerini okumak için {builtin, select, true {sunucudaki} other {{name} bilgisayarındaki}} disk okuyucu programını güncelleyin.",
+      "insert": "Filmlerini okumak için diski yeniden takın.",
+      "confirm": "Filmleri okunmadı; ImmaScan'de kopyaları yok."
+    },
     "files": "Dosyalar",
     "indexing": "Dosya listesi hazırlanıyor…",
     "filesEmpty": "Gösterilecek dosya yok.",
