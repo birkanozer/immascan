@@ -15,48 +15,34 @@ import numpy as np
 import pyvips
 from numpy.typing import NDArray
 
-from immascan_api import lowmem
+from immascan_api import decode, lowmem
 from immascan_api.config import Settings
 from immascan_api.jobs import JobError
 from immascan_api.models import Photo
 
 log = logging.getLogger(__name__)
 
-# Scans and imports are untrusted: only the JPEG, PNG and TIFF parsers may ever run (blocked
-# before any parse, not refused after it), and the magic bytes are checked before libvips sniffs.
-pyvips.operation_block_set("VipsForeignLoad", True)
-for _loader in ("VipsForeignLoadJpeg", "VipsForeignLoadPng", "VipsForeignLoadTiff"):
-    pyvips.operation_block_set(_loader, False)
-# files are rewritten in place (re-cut masters); a long-lived process must not serve old pixels
-pyvips.cache_set_max(0)
-LOADERS = {"jpegload", "pngload", "tiffload"}
-MAGIC = (  # classic TIFF only: BigTIFF is not on the allow-list
-    (b"\xff\xd8\xff", ".jpg"),
-    (b"\x89PNG\r\n\x1a\n", ".png"),
-    (b"II*\x00", ".tif"),
-    (b"MM\x00*", ".tif"),
-)
-HEAD = 8  # longest magic
-
 
 def open_image(path: Path, access: str = "sequential") -> pyvips.Image:
-    """Open `path` lazily (header only) if it is a JPEG, PNG or TIFF, else JobError
-    `unsupported_image`. `access="random"` for region reads (cutting photos)."""
+    """`decode.open_image`; JobError `unsupported_image` for anything but a JPEG, PNG or TIFF."""
     try:
-        with path.open("rb") as f:
-            head = f.read(HEAD)
-    except OSError as e:
+        return decode.open_image(path, access)
+    except decode.Unusable as e:
         raise JobError("unsupported_image") from e
-    if not any(head.startswith(m) for m, _ in MAGIC):
-        raise JobError("unsupported_image")
-    try:
-        img = pyvips.Image.new_from_file(str(path), access=access)
-        loader = str(img.get("vips-loader"))
-    except pyvips.Error as e:
-        raise JobError("unsupported_image") from e
-    if loader.removesuffix("_source").removesuffix("_buffer") not in LOADERS:
-        raise JobError("unsupported_image")
-    return img
+
+
+def open_master(
+    path: Path, access: str = "sequential", long_side: int | None = None
+) -> pyvips.Image:
+    """Open a `photos.master_path`: the only way to do it. The file of a disc photo
+    (`original-*`, never rewritten) comes back `decode.upright`; `long_side` saves decoding when
+    not every pixel is needed. A photo cut from a scan opens as it is, `long_side` ignored."""
+    if path.name.startswith("original-"):
+        try:
+            return decode.upright(path, access, long_side)
+        except decode.Unusable as e:
+            raise JobError("unsupported_image") from e
+    return open_image(path, access)
 
 
 def page_dpi(page: pyvips.Image, dpi: int | None) -> float:
@@ -364,23 +350,62 @@ def weights_file(name: str) -> Path | None:
 
 YUNET = Path(__file__).parent / "weights" / "face_detection_yunet_2026may.onnx"
 YUNET_SHA256 = "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0"
+YUNET_SCORE = 0.8
 ORIENT_LONG_SIDE = 640
 Faces = Callable[[NDArray[np.uint8]], list[float]]  # BGR image -> face confidences
 
 
+def _yunet_file() -> bytes:
+    if hashlib.sha256(data := YUNET.read_bytes()).hexdigest() != YUNET_SHA256:
+        raise RuntimeError("yunet weights do not match their pinned sha256")
+    return data
+
+
 @cache
 def _yunet() -> cv2.FaceDetectorYN:
-    if hashlib.sha256(YUNET.read_bytes()).hexdigest() != YUNET_SHA256:
-        raise RuntimeError("yunet weights do not match their pinned sha256")
-    return cv2.FaceDetectorYN.create(str(YUNET), "", (320, 320), score_threshold=0.8)
+    _yunet_file()
+    return cv2.FaceDetectorYN.create(str(YUNET), "", (320, 320), score_threshold=YUNET_SCORE)
 
 
 def yunet_rows(bgr: NDArray[np.uint8]) -> NDArray[np.float32]:
     """YuNet detections, one row each: x, y, w, h, five (x, y) landmarks, score (px)."""
+    if lowmem.active():
+        return _yunet_lean(bgr)
     detector = _yunet()
     detector.setInputSize((bgr.shape[1], bgr.shape[0]))
     _, faces = detector.detect(bgr)
     return np.empty((0, 15), np.float32) if faces is None else np.asarray(faces, np.float32)
+
+
+def _yunet_lean(bgr: NDArray[np.uint8]) -> NDArray[np.float32]:
+    """The rows of OpenCV's FaceDetectorYN with 42 MB instead of 77 at 1120 px, and nothing kept:
+    the network in ONNX Runtime, and what OpenCV's postProcess does with its answers."""
+    import onnxruntime as ort
+
+    opts = lowmem.ort_options(1)
+    opts.log_severity_level = 3
+    net = ort.InferenceSession(_yunet_file(), opts, providers=["CPUExecutionProvider"])
+    h, w = bgr.shape[:2]
+    x = np.zeros((1, 3, -(-h // 32) * 32, -(-w // 32) * 32), np.float32)
+    x[0, :, :h, :w] = bgr.transpose(2, 0, 1)
+    outputs = [o.name for o in net.get_outputs()]
+    out = dict(zip(outputs, net.run(None, {"input": x}), strict=True))
+    found = []
+    for step in (8, 16, 32):
+        cls, obj, box, points = (out[f"{k}_{step}"][0] for k in ("cls", "obj", "bbox", "kps"))
+        score = np.sqrt(cls[:, 0].clip(0, 1) * obj[:, 0].clip(0, 1))
+        hit = np.flatnonzero(score >= YUNET_SCORE)
+        cell = np.stack(np.divmod(hit, x.shape[3] // step)[::-1], axis=1)  # column, row
+        size = np.exp(box[hit, 2:]) * step
+        corner = (cell + box[hit, :2]) * step - size / 2
+        marks = (points[hit].reshape(-1, 5, 2) + cell[:, None]) * step
+        found.append(np.hstack([corner, size, marks.reshape(-1, 10), score[hit, None]]))
+    rows = np.vstack(found).astype(np.float32)
+    if len(rows) > 1:
+        boxes = rows[:, :4].astype(int).tolist()
+        keep = cv2.dnn.NMSBoxes(boxes, rows[:, 14].tolist(), YUNET_SCORE, 0.3)
+        rows = rows[np.asarray(keep, np.intp)]
+    return rows
 
 
 def yunet_faces(bgr: NDArray[np.uint8]) -> list[float]:

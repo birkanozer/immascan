@@ -4,6 +4,40 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [v1.30.0] - 2026-12-24
+
+### Added
+
+- **Photos from discs:** the photos of a CD or DVD come into ImmaScan from the Disc page. **Accept all** takes date, place and camera from the files and marks the photos Ready, for one disc or for all of them; **Review one by one** offers what the camera noted as a hint. Photos whose camera date looks wrong wait in Review. Each disc gets its own album, if you do not choose another.
+- **Exact copies are skipped:** a photo that is already in ImmaScan, or was exported or deleted before, is not brought in again by the next disc. Deleted ones can be imported again on request.
+- **Damaged photos** come in as far as they were recovered. A later try or another disc with the whole file completes them in place, with everything you entered. On discs whose directory is damaged, JPEG photos are also found without their file name.
+- **Export of the original file:** a disc photo you did not correct is sent as the file it was, with the same picture data and the camera's tags, plus your date, place, people and keywords. The Export page can filter by album and shows long lists in part.
+- An album option corrects the colours of its disc photos automatically (off by default).
+
+### Changed
+
+- **The CD and DVD reader of the server is on by default.** A drive in or on the server appears on the Disc page without any setting; without a drive the small `ripper` container waits. `COMPOSE_PROFILES=ripper` is no longer needed, `IMMASCAN_DISC_READER=0` turns it off. If your override sets `user:` for `immascan`, set the same for `ripper`, or the reader cannot sign in. **Rootless Docker:** set `IMMASCAN_DISC_READER=0` before you update; it cannot mount `/dev`, and the update would stop there.
+- An export works in slices, so a scan or another job no longer waits until hundreds of photos are sent.
+- Exports are faster: the program that writes the tags is started once, not for every photo (about a second less for a photo sent as it is, more on a small computer).
+- Low-memory mode: large photos are corrected with less memory (colours and dust of a 24-megapixel photo: about 80 MB instead of 165), and faces are found and compared with 35 to 55 MB less, with the same results.
+
+### Fixed
+
+- Export: a retried photo kept the file name of its first attempt, even after its date or place was changed or removed, and could overwrite another photo that had taken the name meanwhile. This was so in earlier releases too.
+- Export: a place name of more than about 100 characters cut the photo's number off the file name, and in a large export such a photo could overwrite another one. The place is shortened now, and a name that another photo has taken is never written over.
+- Export to a folder: a photo counts as exported only when its name is safe on the disk too, not just its contents.
+- Export page: when a send stopped as a whole, the page showed neither the reason nor a way to retry it.
+- Gallery: thousands of photos froze the page. It shows 200 at a time now, with **Load more**.
+- Disc page: files of which nothing could be read were counted as "partly recovered" (since v1.27.0). They have a count of their own now.
+- **Disc reader for Windows:** a pasted pairing command that names a certificate (`--ca-cert`) is no longer turned into a plain `http://` pairing.
+- Dust removal: a long scratch on a large photo took up to 8 GB of memory and could be left partly white. It is filled piece by piece now, with about 430 MB on a 32-megapixel photo, and looks better. Photos already corrected keep their picture until their settings change.
+
+### Known limits
+
+- Very large and some unusual files are not imported, but can be downloaded: see "Photos from a disc" in the README. Videos are not imported yet.
+- When a date, place, caption or name of a disc photo is changed or removed, its metadata is written anew: the camera maker's private notes and small preview pictures are left out.
+- Immich keeps the file name a photo had when it first arrived, also when a retry sends it under a new one.
+
 ## [v1.29.0] - 2026-12-24
 
 ### Added

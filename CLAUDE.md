@@ -18,7 +18,7 @@ Self-hosted, container-only web app for digitizing old printed photos: scan seve
 - Python (uv workspace: `apps/api`, `apps/model-runner`), FastAPI, SQLAlchemy 2, Alembic, SQLite WAL, pyvips, OpenCV headless, onnxruntime CPU; Next.js static export on Bun with next-intl EN/TR, PrimeReact, TanStack Query, MapLibre. Versions pinned at m0 (`.python-version`, `.bun-version`).
 - Rust (`apps/ripper`): no host toolchain, `scripts/cargo.sh <args>` runs the pinned container; permissive crates only (`deny.toml`).
 - Tests: SQLite in pytest tmp dirs (no shared DB); frontend logic via `bun test`; Playwright e2e and export integration tests outside the gate. No Makefile.
-- Images: core multi-arch (amd64/arm64, Debian slim), model runner, and `immascan-drivers` (a watcher next to the app that prepares Epson Scan 2 from the user's own uploaded files within seconds; holds no Epson files, so it is published like the others), and `immascan-ripper` (reads a CD/DVD drive on the server; optional compose profile `ripper`, off by default).
+- Images: core multi-arch (amd64/arm64, Debian slim), model runner, and `immascan-drivers` (a watcher next to the app that prepares Epson Scan 2 from the user's own uploaded files within seconds; holds no Epson files, so it is published like the others), and `immascan-ripper` (reads a CD/DVD drive on the server; on by default, idle without a drive, `IMMASCAN_DISC_READER=0` turns it off).
 
 - Dev server = `docker compose -f compose.dev.yaml up -d --build` (project `immascan-dev`, port 8480, data under `${IMMASCAN_DEV_DIR:-/data/immascan-dev}`, includes the model runner; production is `deploy/compose.yaml`, never edited for dev).
 

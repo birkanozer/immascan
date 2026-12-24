@@ -57,6 +57,8 @@ HEAVY = frozenset(
         "photo_ocr",
         "re_embed",
         "orientation_benchmark",
+        "disc_import",
+        "photo_analyse",
     ]
 )
 LOGIN_WAIT = 50.0  # seconds a login waits for such a job; proxies often give up at 60
@@ -118,7 +120,7 @@ def release() -> None:
     """After a job or a `room` in low-memory mode: drop every cached model session and photo copy,
     collect, and give freed heap back to the system. A zygote's child exits anyway; this is for
     the pool fallback and the API process, which lives on."""
-    from immascan_api import embeddings, faces, imaging, ocr, restore
+    from immascan_api import embeddings, exiftool, faces, imaging, ocr, restore
 
     for cached in (
         embeddings._session,
@@ -132,6 +134,7 @@ def release() -> None:
         restore._preview_master,
     ):
         cached.cache_clear()
+    exiftool.rest()  # 40 MB
     gc.collect()
     with contextlib.suppress(OSError, AttributeError):  # not glibc: nothing to trim
         ctypes.CDLL("libc.so.6").malloc_trim(0)

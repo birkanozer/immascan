@@ -340,6 +340,8 @@ def photo_ocr(payload: dict[str, Any]) -> None:
         with Session(engine) as s:
             if (photo := s.get(Photo, payload["photo_id"])) is None or not photo.master_path:
                 return
+            if photo.original:  # a camera's file has no paper border
+                return
             photo_id, rect, master = photo.id, dict(photo.rect), data / photo.master_path
             start, sides = time.perf_counter(), list[str]()
             try:

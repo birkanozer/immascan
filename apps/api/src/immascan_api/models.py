@@ -16,7 +16,7 @@ from sqlalchemy import (
     text,
     true,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from immascan_api.db import new_id, now
 
@@ -204,7 +204,10 @@ class Photo(Base):
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
-    scan_id: Mapped[str] = mapped_column(ForeignKey("scans.id", ondelete="CASCADE"))
+    # None: a photo from a disc (m36), with its file in `original`; `rect` is then the whole picture
+    scan_id: Mapped[str | None] = mapped_column(
+        ForeignKey("scans.id", ondelete="CASCADE"), default=None
+    )
     index: Mapped[int] = mapped_column(Integer)
     rect: Mapped[dict[str, Any]] = mapped_column(JSON)  # cx, cy, w, h, angle in scan px
     master_path: Mapped[str] = mapped_column(String)
@@ -249,6 +252,66 @@ class Photo(Base):
     exported_at: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[str] = mapped_column(String, default=now)
     updated_at: Mapped[str] = mapped_column(String, default=now, onupdate=now)
+
+    original: Mapped[PhotoOriginal | None] = relationship(
+        lazy="selectin", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class PhotoOriginal(Base):
+    """The file a disc photo came as (m36), 1:1 with its photo; `photos.master_path` is that file,
+    never rewritten."""
+
+    __tablename__ = "photo_originals"
+    __table_args__ = (
+        CheckConstraint("orientation BETWEEN 1 AND 8", name="photo_originals_orientation"),
+        CheckConstraint("analysed BETWEEN 0 AND 15", name="photo_originals_analysed"),
+        Index("photo_originals_sha256", "sha256"),
+    )
+
+    photo_id: Mapped[str] = mapped_column(
+        ForeignKey("photos.id", ondelete="CASCADE"), primary_key=True
+    )
+    disc_id: Mapped[str | None] = mapped_column(
+        ForeignKey("discs.id", ondelete="SET NULL"), default=None
+    )
+    path: Mapped[str] = mapped_column(String)  # as on the disc: never a path on this machine
+    offset: Mapped[int | None] = mapped_column(Integer, default=None)  # where it begins on the disc
+    sha256: Mapped[str] = mapped_column(String)  # of the bytes taken from the disc; not unique
+    size: Mapped[int] = mapped_column(Integer)
+    format: Mapped[str] = mapped_column(String)  # of the master; no CHECK: m37 adds video
+    source_path: Mapped[str | None] = mapped_column(String, default=None)  # the kept BMP or GIF
+    width: Mapped[int] = mapped_column(Integer)  # stored pixels, before the EXIF turn
+    height: Mapped[int] = mapped_column(Integer)
+    orientation: Mapped[int] = mapped_column(Integer, default=1)  # EXIF, 1-8
+    taken_at: Mapped[str | None] = mapped_column(String, default=None)  # local, to the second
+    file_date: Mapped[str | None] = mapped_column(String, default=None)  # YYYY-MM-DD
+    camera: Mapped[str | None] = mapped_column(String, default=None)
+    lat: Mapped[float | None] = mapped_column(Float, default=None)
+    lon: Mapped[float | None] = mapped_column(Float, default=None)
+    doubtful: Mapped[bool] = mapped_column(Boolean, default=False)  # the camera's clock was wrong
+    hint_open: Mapped[bool] = mapped_column(Boolean, default=False)  # not applied or dismissed yet
+    # the user has decided on the date (place): that the photo has none is no open question then
+    date_settled: Mapped[bool] = mapped_column(Boolean, default=False)
+    place_settled: Mapped[bool] = mapped_column(Boolean, default=False)
+    carved: Mapped[bool] = mapped_column(Boolean, default=False)  # found without a file name
+    bad: Mapped[list[list[int]]] = mapped_column(JSON, default=list)  # [file offset, length]
+    damaged_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    # photo_analyse: 0 waiting, 1 being worked on, 2 done, 3 crashed; + 4 its faces were looked for
+    # before, + 8 a run died on it once
+    analysed: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class KnownFile(Base):
+    """A disc file that needs no import any more (m36). Hashes only; survives cleanup and the
+    disc's deletion."""
+
+    __tablename__ = "known_files"
+    __table_args__ = (CheckConstraint("why IN ('exported', 'deleted')", name="known_files_why"),)
+
+    sha256: Mapped[str] = mapped_column(String, primary_key=True)
+    why: Mapped[str] = mapped_column(String)
+    at: Mapped[str] = mapped_column(String, default=now)
 
 
 class Person(Base):
@@ -353,6 +416,7 @@ class Export(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(Text, default=None)
     remote_ref: Mapped[str | None] = mapped_column(String, default=None)
+    size: Mapped[int | None] = mapped_column(Integer, default=None)  # of the file sent last
     finished_at: Mapped[str | None] = mapped_column(String, default=None)
 
 
@@ -508,6 +572,8 @@ class Disc(Base):
     counts: Mapped[dict[str, int] | None] = mapped_column(JSON, default=None)  # of the index
     # codes of the indexer: why the file list may be incomplete
     warnings: Mapped[list[str] | None] = mapped_column(JSON, default=None)
+    # the `import` object of GET /api/discs/{id}/photos (m36)
+    import_state: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
     created_at: Mapped[str] = mapped_column(String, default=now)
 
 
@@ -518,6 +584,7 @@ class DiscFile(Base):
     __table_args__ = (
         CheckConstraint("kind IN ('photo', 'video', 'other')", name="disc_files_kind"),
         Index("disc_files_disc_id_id", "disc_id", "id"),
+        Index("disc_files_disc_id_sha256", "disc_id", "sha256"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
@@ -530,3 +597,8 @@ class DiscFile(Base):
     extents: Mapped[list[list[int | None]]] = mapped_column(JSON)
     bad: Mapped[list[list[int]]] = mapped_column(JSON)  # [file offset, length]
     damaged_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    sha256: Mapped[str | None] = mapped_column(String, default=None)  # photos only, by disc_hash
+    # trying (being decoded now), crashed, unreadable, too_large, too_large_lowmem, animated
+    import_error: Mapped[str | None] = mapped_column(String, default=None)
+    # found in unlisted sectors, without a file name
+    carved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())

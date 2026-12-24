@@ -32,6 +32,7 @@ Optical disc reader in Rust. `core` (`ripper-core`, library): sector map, recove
 
 ## Conventions
 
+- `carve.rs` looks for JPEGs in the sectors no listed file claims, and only when the index has a warning; they go into the list as `found/found_<sector>.jpg` with `carved`.
 - Permissive crates only (`deny.toml`); never read or copy GPL code (ddrescue, libcdio, libdvdread, kernel).
 - Never log or quote what was typed for pairing: the code may be in the address field.
 - After a pause or unpairing a drive thread sends no `finish` (`Watcher::left`): that would end the user's wish. `Host::stops` rises with every pause, pairing and unpairing, and stays risen, so a short pause cannot look like an unplugged drive.

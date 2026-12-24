@@ -4,6 +4,7 @@ released after a job, and jobs run by the zygote (in a fresh process: zygote_dri
 import fcntl
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -26,6 +27,7 @@ from fastapi.testclient import TestClient
 from immascan_api import (
     auth,
     embeddings,
+    exiftool,
     exports,
     faces,
     imaging,
@@ -212,7 +214,9 @@ def test_image_work_stays_within_its_memory(tmp_path: Path) -> None:
     assert peak_mb(lambda: imaging.detect(rgb, 100, full)) < 60  # 98 before m34
     photo = np.random.default_rng(0).random((1700, 2300, 3), np.float32)  # largest stats copy
     assert peak_mb(lambda: restore.pick_preset(photo)) < 140  # 334
-    assert peak_mb(lambda: restore.detect_dust((photo * 255).astype(np.uint8))) < 120  # 380
+    assert (
+        peak_mb(lambda: restore.detect_dust((photo * 255).astype(np.uint8))) < 95
+    )  # 380, 105 in v1.28.0
 
 
 def test_low_memory_searches_faces_on_a_smaller_copy(low: None) -> None:
@@ -346,6 +350,16 @@ def test_review_requests_take_their_turn_and_keep_nothing(
         assert renamed.status_code == 200  # decodes nothing: does not wait
 
 
+@pytest.mark.skipif(shutil.which("exiftool") is None, reason="exiftool not installed here")
+def test_a_room_ends_the_kept_exiftool(low: None) -> None:
+    """40 MB, which a login needs while the export uploads."""
+    with exiftool.keep():
+        with lowmem.room():
+            exiftool.run("-ver")
+            assert exiftool._own.kept
+        assert exiftool._own.kept is None
+
+
 def test_logins_whose_wait_is_over_hash_one_by_one(
     low: None, app_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -418,6 +432,9 @@ def test_an_export_takes_its_turn_per_photo_and_not_while_it_uploads(
         return tmp / "out.jpg"
 
     class Target:
+        def exists(self, name: str) -> bool:
+            return False
+
         def put(self, *args: object, **kwargs: object) -> str:
             seen.append(f"put {free()}")
             return "ref"
@@ -429,7 +446,7 @@ def test_an_export_takes_its_turn_per_photo_and_not_while_it_uploads(
         known = {"phash": "aa", "dhash": "bb", "embedding_model": embeddings.MODEL_ID}
         s.add(photo := Photo(scan_id=scan.id, index=0, rect={}, master_path="m.tif", **known))
         s.flush()
-        row = Export(photo_id=photo.id, remote_ref="out.jpg")
+        row = Export(photo_id=photo.id)
         exports._send_one(s, Path(), Target(), row, {}, exports.DEFAULT_TEMPLATE, 90)  # type: ignore[arg-type]
         s.rollback()
     assert seen == ["make False", "put True"]
@@ -520,6 +537,29 @@ def test_zygote_runs_jobs_survives_crashes_and_hands_over_the_env(data_dir: Path
     # env set after the zygote started reaches every child; a cached model is gone next job
     assert notes == ["set-after-start", "0", "0", "set-after-start"]
     assert got["alive"] is True  # crashed children leave the zygote running
+
+
+def test_a_render_that_needs_too_much_fails_once(data_dir: Path) -> None:
+    """Killed for its memory, as colour and dust on a large disc photo can be. The app lives, no
+    start queues it again, the user may; the photo has a picture all the time."""
+    got = drive(data_dir, "render")
+    done, killed = ["done", None], ["failed", "worker_crashed"]
+    assert got["steps"] == {
+        "rendered": {"jobs": [done], "render": True, "shown": 200},
+        "killed": {"jobs": [done, killed], "render": False, "shown": 200},
+        "again": {"jobs": [done, killed], "render": False, "shown": 200},
+        "dust off": {"jobs": [done, killed, ["queued", None]], "render": True, "shown": 200},
+        "end": {"jobs": [done, killed, done], "render": True, "shown": 200},
+    }
+    assert got["renders"] == 3  # the first, the killed one, the retry
+    assert got["alive"] is True
+
+
+def test_again_comes_back_through_the_zygote(data_dir: Path) -> None:
+    got = drive(data_dir, "again")
+    assert [(j["status"], j["error"]) for j in got["jobs"]] == [("done", None)]  # type: ignore[attr-defined]
+    assert len(got["notes"]) == 2  # type: ignore[arg-type]
+    assert got["alive"] is True
 
 
 def test_zygote_soak_of_mixed_jobs_never_hangs(data_dir: Path) -> None:

@@ -18,7 +18,7 @@ Pi simulation (on the host, needs docker; amd64 image, CPUs 0-3 distinct physica
   scaled range (x86 time / r) is the estimate; r is calibrated against published Pi results.
 App scenario (on the host, needs docker with the systemd cgroup driver; the m34 pass criterion):
   python3 scripts/pi_bench.py --app IMAGE [--mem MB] [--pages N] [--auto-colour] [--dust]
-      [--review] [-e KEY=VALUE ...]
+      [--review] [--disc N] [-e KEY=VALUE ...]
   runs the real container as deploy/compose.yaml does, on an empty data volume, capped at MB
   (default: the Zero 2 W's, swap off): setup, first-start jobs, one page import (split, cut,
   renders), another login during each job it sees running. PASS (exit 0): no oom_kill,
@@ -30,12 +30,20 @@ App scenario (on the host, needs docker with the systemd cgroup driver; the m34 
   run (asking again on `app_busy`, as the web does), and an export. When the app says low-memory
   mode is on, its log must say that the zygote runs the jobs. One print of
   each page shows a face, so SFace runs too.
+  `--disc N` takes a disc instead of a page (m36): N photos of 8 MP, a progressive one of 8 MP, one
+  of 24 MP turned by its EXIF (the largest that low-memory mode takes), all with a face, and an
+  interlaced PNG of 196 MP that must be refused as too large. It is read, accepted whole (import and
+  analysis; with `--review` such requests and logins meanwhile) and exported. `--review` and
+  `--dust` correct the two large ones. A stand-in for the Rust indexer lists the files
+  (`apps/web/e2e/fake_indexer.py`), so carving is not measured. Every half second the web is asked
+  for something small: each answer must come, within ANSWER_S.
   Verdict, per-process peaks and jobs (time, most anon memory in the container while it ran) to
   stdout, raw JSON line to stderr.
 """
 
 import argparse
 import contextlib
+import hashlib
 import itertools
 import json
 import math
@@ -51,7 +59,7 @@ import urllib.error
 import urllib.request
 import uuid
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from http.client import HTTPException
 from pathlib import Path
@@ -68,6 +76,9 @@ STEPS = ("page", "split", "orient:v1", "orient:v2", "render", "ocr")
 ONNX = ("orient:v1", "orient:v2", "ocr")  # NEON vs AVX2: scaled by r_ml, not r
 ONNX_THREADS = 2  # intra_op_num_threads of the app's ONNX sessions
 ZYGOTE_LOG = "jobs run in children of a zygote"  # immascan_api/zygote.py
+ANSWER_S = 15  # the longest the web may take for a small answer while jobs run
+INDEXER = "apps/web/e2e/fake_indexer.py"
+SECTOR = 2048
 PHASE_S = 600  # app scenario: health, first-start jobs, page jobs; each
 
 
@@ -119,6 +130,39 @@ def make_page(work: Path) -> dict[str, Any]:
     img.copy(xres=DPI / 25.4, yres=DPI / 25.4, interpretation="srgb").tiffsave(
         str(work / "page.tif"), compression="deflate"
     )
+    return {}
+
+
+def make_disc(work: Path, count: int) -> dict[str, Any]:
+    """The disc of `--disc` as an image for the stand-in indexer."""
+    import pyvips
+
+    sys.path.insert(0, "/e2e")
+    from fake_indexer import write_disc
+
+    def shot(w: int, h: int, n: int, **options: Any) -> bytes:
+        """The face with something around it, moved a little for each `n`, and some noise."""
+        face = pyvips.Image.new_from_file(str(FACE)).colourspace("srgb")
+        face = face.resize(0.7 * h / face.height)
+        img = face.embed(w // 4 + 7 * n, h // 8 + n, w, h, extend="mirror")
+        noise = pyvips.Image.gaussnoise(w, h, sigma=6, mean=0, seed=n)
+        img = (img + noise).cast("uchar").copy(interpretation="srgb").copy()
+        taken = f"2006:07:{n % 28 + 1:02} 12:{n % 60:02}:00"
+        text = f"{taken} (x, ASCII, {len(taken) + 1} components, {len(taken) + 1} bytes)"
+        img.set_type(pyvips.GValue.gstr_type, "exif-ifd2-DateTimeOriginal", text)
+        if turn := options.pop("orientation", None):
+            img.set_type(pyvips.GValue.gint_type, "orientation", turn)
+        return bytes(img.jpegsave_buffer(Q=92, **options))
+
+    def files() -> Iterator[tuple[str, bytes]]:
+        for n in range(count):
+            yield f"DCIM/IMG_{n:04}.JPG", shot(3264, 2448, n)
+        yield "DCIM/PROG_8.JPG", shot(3264, 2448, count, interlace=True, subsample_mode="off")
+        yield "DCIM/TURN_24.JPG", shot(6000, 4000, count + 1, orientation=6)
+        bomb = pyvips.Image.black(14000, 14000, bands=3).copy(interpretation="srgb")
+        yield "DCIM/BOMB.PNG", bytes(bomb.pngsave_buffer(interlace=True))
+
+    write_disc(work / "disc.img", files(), first=100)
     return {}
 
 
@@ -206,6 +250,7 @@ def child(step: str, work: Path) -> None:
     name, _, arg = step.partition(":")
     out = {
         "page": lambda: make_page(work),
+        "disc": lambda: make_disc(work, int(arg)),
         "split": lambda: step_split(work),
         "orient": lambda: step_orient(work, arg),
         "render": lambda: step_render(work),
@@ -362,8 +407,9 @@ class Watch(threading.Thread):
             except OSError, KeyError:  # gone meanwhile, or exiting
                 continue
             # in this order: the multiprocessing helpers' command lines name uvicorn too
-            names = {"resource_tracker": "resource-tracker", "forkserver": "forkserver",
-                     "urllib": "healthcheck", "runc": "runc", "uvicorn": "api"}  # fmt: skip
+            names = {"immascan_api.decode": "decoder", "exiftool": "exiftool",
+                     "resource_tracker": "resource-tracker", "forkserver": "forkserver",
+                     "api/health": "healthcheck", "runc": "runc", "uvicorn": "api"}  # fmt: skip
             name = next((v for k, v in names.items() if k in args), args[:40])
             found[pid] = (name, fields["PPid"].strip(), rss)
         for pid, (name, parent, rss) in found.items():
@@ -393,53 +439,220 @@ def thick_defect(w: int, h: int) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + b"".join(parts)
 
 
+LOOK = {"enabled": True, "preset": "faded"}
+
+
+def ask_review(api: Any, when: str, photo: str, watch: Watch, raw: dict[str, Any]) -> None:
+    """The Review requests that decode a photo or load a model in the API process."""
+    for method, what, body in (
+        ("GET", "colour/presets", None),
+        ("GET", "colour/auto", None),
+        ("POST", "colour/lut", LOOK),
+        ("POST", "colour/preview", LOOK | {"clahe": True}),
+        ("POST", "faces", {"box": {"x": 0.3, "y": 0.2, "w": 0.3, "h": 0.4}}),
+    ):
+        begun, data = time.time(), json.dumps(body).encode() if body else None
+        headers = {"X-ImmaScan": "1", "Content-Type": "application/json"}
+        url = f"{api.base}/api/photos/{photo}/{what}"
+        req = urllib.request.Request(url, data, headers, method=method)
+        while True:
+            try:
+                with api.opener.open(req, timeout=120) as res:  # colour tables are not JSON
+                    res.read()
+                break
+            except urllib.error.HTTPError as e:
+                if e.code != 503 or time.time() - begun > PHASE_S:
+                    raise
+                time.sleep(1)
+        took, anon = round(time.time() - begun, 1), watch.anon_peak(begun, time.time())
+        raw["requests"].setdefault(f"{when} {what}", []).append((took, anon))
+
+
 def review(
     api: Any, ids: list[str], settle: Callable[[str], list[str]], watch: Watch, raw: dict[str, Any]
 ) -> list[str]:
-    """The Review requests that decode a photo or load a model in the API process."""
-    look = {"enabled": True, "preset": "faded"}
-
-    def ask(when: str, photo: str) -> None:
-        for method, what, body in (
-            ("GET", "colour/presets", None),
-            ("GET", "colour/auto", None),
-            ("POST", "colour/lut", look),
-            ("POST", "colour/preview", look | {"clahe": True}),
-            ("POST", "faces", {"box": {"x": 0.3, "y": 0.2, "w": 0.3, "h": 0.4}}),
-        ):
-            begun, data = time.time(), json.dumps(body).encode() if body else None
-            headers = {"X-ImmaScan": "1", "Content-Type": "application/json"}
-            url = f"{api.base}/api/photos/{photo}/{what}"
-            req = urllib.request.Request(url, data, headers, method=method)
-            while True:
-                try:
-                    with api.opener.open(req, timeout=120) as res:  # colour tables are not JSON
-                        res.read()
-                    break
-                except urllib.error.HTTPError as e:
-                    if e.code != 503 or time.time() - begun > PHASE_S:
-                        raise
-                    time.sleep(1)
-            took, anon = round(time.time() - begun, 1), watch.anon_peak(begun, time.time())
-            raw["requests"].setdefault(f"{when} {what}", []).append((took, anon))
-
+    """What a user does in Review, then an export."""
     for photo in ids:
-        ask("idle", photo)
+        ask_review(api, "idle", photo, watch, raw)
     for strength in (80, 60):  # two renders a photo, after and next to such requests
         for photo in ids:
-            api.call("PATCH", f"/api/photos/{photo}", {"colour": look | {"strength": strength}})
+            api.call("PATCH", f"/api/photos/{photo}", {"colour": LOOK | {"strength": strength}})
         for photo in ids:
-            ask("busy", photo)
+            ask_review(api, "busy", photo, watch, raw)
         if failed := settle("review renders"):
             return failed
     api.call("PATCH", "/api/photos", {"ids": ids, "status": "ready"})
+    return send(api, ids, settle)
+
+
+def fill_defect(base: str, api: Any, photo: str, settle: Callable[[str], list[str]]) -> list[str]:
+    """Finds dust, then approves a thick defect."""
+    url = f"/api/photos/{photo}"
+    api.call("PATCH", url, {"dust": {"enabled": True}})
+    failed = settle("dust mask")
+    with api.opener.open(f"{base}{url}/dustmask", timeout=60) as res:
+        size = struct.unpack(">2I", res.read(24)[16:])
+    api.call("PUT", f"{url}/dustmask", raw=("image/png", thick_defect(*size)))
+    return failed or settle("dust render")
+
+
+def send(api: Any, ids: list[str], settle: Callable[[str], list[str]]) -> list[str]:
     config = {"path": "bench"}
     target = api.call("POST", "/api/targets", {"kind": "folder", "name": "b", "config": config})
     api.call("POST", "/api/exports", {"photo_ids": ids, "target_id": target["id"]})
     return settle("export")
 
 
-def scenario(base: str, watch: Watch, page: bytes, raw: dict[str, Any]) -> list[str]:
+class Probe(threading.Thread):
+    """Asks the web for the running jobs every half second: how long the answers take, how many
+    fail, and for how long each kind of job was seen running."""
+
+    def __init__(self, api: Any) -> None:
+        super().__init__(daemon=True)
+        self.api, self.done = api, threading.Event()
+        self.slowest, self.asked, self.lost = 0.0, 0, 0
+        self.busy: dict[str, float] = {}
+
+    def run(self) -> None:
+        last = time.time()
+        while not self.done.wait(0.5):
+            begun = time.time()
+            self.asked += 1
+            try:
+                items = self.api.call("GET", "/api/jobs?status=running&limit=20")["items"]
+            except OSError, HTTPException:
+                self.lost, items = self.lost + 1, []
+            now = time.time()
+            self.slowest = max(self.slowest, now - begun)
+            for kind in {j["kind"] for j in items}:
+                self.busy[kind] = self.busy.get(kind, 0.0) + now - last
+            last = now
+
+
+def read_disc(api: Any, image: Path) -> str:
+    """Plays the disc reader program for one disc; the id of the read disc."""
+    from smoke import Api
+
+    count = image.stat().st_size // SECTOR
+    agent = Api(api.base)
+    code = api.call("POST", "/api/agents/code")["code"]
+    paired = {"code": code, "host": "bench", "version": "0.0.0", "protocol": 1}
+    key = agent.call("POST", "/api/agent/pair", paired)["key"]
+    agent.opener.addheaders = [("Authorization", f"Bearer {key}")]
+    drive = {"id": "sr0", "model": "BENCH", "state": "ready", "disc_id": None, "pass": None,
+             "lba": None, "bytes_per_s": None, "error": None}  # fmt: skip
+
+    def poll() -> list[dict[str, Any]]:
+        body = {"protocol": 1, "version": "0.0.0", "drives": [drive]}
+        return list(agent.call("POST", "/api/agent/poll", body)["want"])
+
+    poll()
+    info = {"media": "dvd", "sector_bytes": SECTOR, "sectors": count, "label": "BENCH",
+            "sessions": [{"first_lba": 0}], "encrypted": False,
+            "tracks": [{"n": 1, "lba": 0, "sectors": count, "kind": "data"}],
+            "volume_sha256": hashlib.sha256(image.name.encode()).hexdigest()}  # fmt: skip
+    disc = agent.call("POST", "/api/agent/discs", {"drive": "sr0", "info": info})["disc_id"]
+    drive["disc_id"] = disc
+    poll()
+    me = next(a["id"] for a in api.call("GET", "/api/agents")["items"] if a["name"] == "bench")
+    api.call("POST", f"/api/discs/{disc}/read", {"agent_id": me, "drive": "sr0"})
+    while not (want := poll()):
+        time.sleep(0.2)
+    with image.open("rb") as f:
+        for at in range(0, count, 512):
+            body = f.read(512 * SECTOR)
+            headers = {"X-ImmaScan": "1", "Content-Type": "application/octet-stream",
+                       "X-Sha256": hashlib.sha256(body).hexdigest()}  # fmt: skip
+            url = f"{api.base}/api/agent/discs/{disc}/sectors/{at}"
+            req = urllib.request.Request(url, body, headers, method="PUT")
+            with agent.opener.open(req, timeout=60):
+                pass
+            if at % 8192 == 0:
+                poll()
+    end = {"run": want[0]["run"], "outcome": "done"}
+    agent.call("POST", f"/api/agent/discs/{disc}/finish", end)
+    return str(disc)
+
+
+def disc_scenario(
+    base: str,
+    api: Any,
+    image: Path,
+    settle: Callable[[str], list[str]],
+    watch: Watch,
+    raw: dict[str, Any],
+) -> list[str]:
+    """Read, accept, export the disc of `make_disc`."""
+    probe = Probe(api)
+    probe.start()
+    phases: dict[str, Any] = raw["phases"]
+
+    def timed(name: str, run: Callable[[], list[str]]) -> list[str]:
+        begun = time.time()
+        failed = run()
+        phases[name] = (round(time.time() - begun, 1), watch.anon_peak(begun, time.time()))
+        return failed
+
+    def import_all() -> list[str]:
+        api.call("POST", f"/api/discs/{disc}/photos", {"accept": True, "new_album": "BENCH"})
+        stop = threading.Event()
+
+        def user() -> None:  # opens photos while the rest still comes in
+            seen: set[str] = set()
+            while not stop.wait(1):
+                items = api.call("GET", "/api/photos?limit=500")["items"]
+                if fresh := [p["id"] for p in items if p["id"] not in seen][:1]:
+                    seen.update(fresh)
+                    ask_review(api, "importing", fresh[0], watch, raw)
+
+        busy = threading.Thread(target=user, daemon=True)
+        if raw["review"]:
+            busy.start()
+        try:
+            return settle("import and analysis")
+        finally:
+            stop.set()
+            if raw["review"]:
+                busy.join(PHASE_S)
+
+    try:
+        begun = time.time()
+        disc = read_disc(api, image)
+        phases["read"] = (round(time.time() - begun, 1), watch.anon_peak(begun, time.time()))
+        failed = timed("list and check", lambda: settle("check")) or timed("import", import_all)
+        out = api.call("GET", f"/api/discs/{disc}/photos")
+        raw["import"] = out["import"]
+        files = api.call("GET", f"/api/discs/{disc}/files?limit=500")["items"]
+        raw["refused"] = {f["path"]: f["import_error"] for f in files if f["import_error"]}
+        if raw["refused"] != {"DCIM/BOMB.PNG": "too_large"}:
+            failed = [*failed, f"refused: {raw['refused']}"]
+        photos: list[dict[str, Any]] = []
+        for status in ("ready", "review"):
+            photos += api.call("GET", f"/api/photos?limit=500&status={status}")["items"]
+        ids = [p["id"] for p in photos]
+        raw["photos"] = raw["import"]["added"]
+        raw["faces"] = sum(len(api.call("GET", f"/api/photos/{i}/faces")) for i in ids)
+        # the two large ones become corrected ones
+        big = [p["id"] for p in photos if "IMG_" not in p["original"]["name"]]
+        if raw["review"] and not failed:
+            failed = timed("review", lambda: review(api, big, settle, watch, raw))
+            ids = [i for i in ids if i not in big]
+        if raw["dust"] and not failed:
+            failed = timed(
+                "dust", lambda: [f for i in big for f in fill_defect(base, api, i, settle)]
+            )
+        failed = failed or timed("export", lambda: send(api, ids, settle))
+    finally:
+        probe.done.set()
+        probe.join()
+    raw["web"] = {"asked": probe.asked, "lost": probe.lost, "slowest_s": round(probe.slowest, 1)}
+    raw["busy_s"] = {k: round(v, 1) for k, v in probe.busy.items()}
+    if probe.lost or probe.slowest > ANSWER_S:
+        failed = [*failed, "the web did not answer"]
+    return failed
+
+
+def scenario(base: str, watch: Watch, made: Path, raw: dict[str, Any]) -> list[str]:
     """The user's flow against the running container; fills `raw`, returns why it fails."""
     from smoke import PASSWORD, Api
 
@@ -462,15 +675,20 @@ def scenario(base: str, watch: Watch, page: bytes, raw: dict[str, Any]) -> list[
     jobs: dict[str, Any] = raw["jobs"]
     during: dict[str, str] = raw["login_during"]
 
+    asked: dict[str, float] = {}  # job -> the last login while it ran
+    again = math.inf if raw["disc"] is None else 20  # the jobs of a disc run for minutes
+
     def settle(phase: str) -> list[str]:
-        end, quiet = time.time() + PHASE_S, 0
+        end, quiet = time.time() + PHASE_S + 20 * (raw["disc"] or 0), 0
         while time.time() < end:
             items = api.call("GET", "/api/jobs?limit=200")["items"]
             jobs.update({j["id"]: j for j in items})
             for j in items:
                 # argon2's spike on top of the job's memory
-                if j["status"] == "running" and j["id"] not in during:
+                due = j["id"] not in asked or time.time() > asked[j["id"]] + again
+                if j["status"] == "running" and due:
                     during[j["id"]] = j["kind"]  # first: the spike may kill the API
+                    asked[j["id"]] = time.time()
                     api.call("POST", "/api/login", {"password": PASSWORD})
             busy = any(j["status"] in ("queued", "running") for j in items)
             quiet = 0 if busy else quiet + 1
@@ -481,7 +699,9 @@ def scenario(base: str, watch: Watch, page: bytes, raw: dict[str, Any]) -> list[
 
     if failed := settle("first-start"):
         return failed
-    boundary = "immascan" + uuid.uuid4().hex
+    if raw["disc"] is not None:
+        return disc_scenario(base, api, made, settle, watch, raw)
+    page, boundary = made.read_bytes(), "immascan" + uuid.uuid4().hex
     head = f'--{boundary}\r\nContent-Disposition: form-data; name="files"; filename="page.tif"\r\n'
     body = head.encode() + b"Content-Type: image/tiff\r\n\r\n" + page
     body += f"\r\n--{boundary}--\r\n".encode()
@@ -492,13 +712,7 @@ def scenario(base: str, watch: Watch, page: bytes, raw: dict[str, Any]) -> list[
     raw["photos"] = len(photos)
     raw["faces"] = sum(len(api.call("GET", f"/api/photos/{p['id']}/faces")) for p in photos)
     if raw["dust"] and photos and not failed:
-        url = f"/api/photos/{photos[0]['id']}"
-        api.call("PATCH", url, {"dust": {"enabled": True}})  # finds dust: the mask to edit
-        failed = settle("dust mask")
-        with api.opener.open(f"{base}{url}/dustmask", timeout=60) as res:
-            size = struct.unpack(">2I", res.read(24)[16:])
-        api.call("PUT", f"{url}/dustmask", raw=("image/png", thick_defect(*size)))
-        failed = failed or settle("dust render")
+        failed = fill_defect(base, api, photos[0]["id"], settle)
     if raw["review"] and photos and not failed:
         failed = review(api, [p["id"] for p in photos], settle, watch, raw)
     return failed
@@ -526,6 +740,7 @@ def app(argv: list[str]) -> None:
     parser.add_argument("--auto-colour", action="store_true")
     parser.add_argument("--dust", action="store_true")
     parser.add_argument("--review", action="store_true")
+    parser.add_argument("--disc", type=int, metavar="N", help="a disc of N photos, not a page")
     parser.add_argument("-e", action="append", default=[], metavar="KEY=VALUE")
     opts = parser.parse_args(argv)
     scripts = Path(__file__).resolve().parent
@@ -538,21 +753,28 @@ def app(argv: list[str]) -> None:
         "pages": opts.pages,
         "auto_colour": opts.auto_colour,
     }
+    raw |= {"disc": opts.disc, "phases": {}, "import": None}
     raw |= {"dust": opts.dust, "review": opts.review, "requests": {}, "low_memory": False}
-    with tempfile.TemporaryDirectory() as tmp:  # the page: drawn by the image, it has the libraries
-        cmd = ["docker", "run", "--rm", "--platform=linux/amd64", "-v", f"{scripts}:/b:ro"]
-        cmd += ["-v", f"{scripts.parent / FACE_FIXTURE}:{FACE}:ro"]
-        cmd += ["--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{tmp}:/w", opts.image]
-        subprocess.run([*cmd, "python", "/b/pi_bench.py", "page", "/w"], check=True,
-                       capture_output=True)  # fmt: skip
-        page = (Path(tmp) / "page.tif").read_bytes()
+    tmp = (
+        tempfile.TemporaryDirectory()
+    )  # the page or disc: drawn by the image, it has the libraries
+    indexer = ["-v", f"{scripts.parent / INDEXER}:/e2e/fake_indexer.py:ro"]
+    cmd = ["docker", "run", "--rm", "--platform=linux/amd64", "-v", f"{scripts}:/b:ro", *indexer]
+    cmd += ["-v", f"{scripts.parent / FACE_FIXTURE}:{FACE}:ro"]
+    cmd += ["--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{tmp.name}:/w", opts.image]
+    step, made = ("page", "page.tif") if opts.disc is None else (f"disc:{opts.disc}", "disc.img")
+    drawn = subprocess.run([*cmd, "python", "/b/pi_bench.py", step, "/w"], capture_output=True)
+    if drawn.returncode:
+        sys.exit(drawn.stderr.decode()[-2000:])
     # /data is the image's VOLUME: an anonymous one, owned by its user, on disk (a tmpfs would
     # count against the cap); `rm -v` drops it
     cmd = ["docker", "run", "-d", "--platform=linux/amd64", "--name", name]
     cmd += ["-p", "127.0.0.1::8470", "--read-only", "--tmpfs", "/tmp", "--cap-drop=ALL"]
     cmd += ["--security-opt=no-new-privileges:true", "--cpuset-cpus=0-3"]
     cmd += [f"--memory={opts.mem}m", f"--memory-swap={opts.mem}m"]
-    cmd += ["-e", "IMMASCAN_EXPORT_ROOT=/data"] if opts.review else []
+    cmd += ["-e", "IMMASCAN_EXPORT_ROOT=/data"] if opts.review or opts.disc is not None else []
+    if opts.disc is not None:
+        cmd += [*indexer, "-e", "IMMASCAN_RIPPER_BIN=/e2e/fake_indexer.py"]
     cmd += [arg for pair in opts.e for arg in ("-e", pair)]
     watch = None
     try:
@@ -563,9 +785,11 @@ def app(argv: list[str]) -> None:
             port = subprocess.run(["docker", "port", name, "8470"], check=True,
                                   capture_output=True, text=True)  # fmt: skip
             base = f"http://127.0.0.1:{port.stdout.split(':')[-1].strip()}"
-            reasons = scenario(base, watch, page, raw)
+            reasons = scenario(base, watch, Path(tmp.name) / made, raw)
         except (OSError, HTTPException, ValueError, subprocess.CalledProcessError) as e:
             reasons = [f"container or API lost: {type(e).__name__}"]
+            if isinstance(e, urllib.error.HTTPError):
+                reasons.append(f"{e.code} for {e.url}: {e.read(300)!r}")
         watch.done.set()
         watch.join()
         watch.sample()
@@ -579,6 +803,7 @@ def app(argv: list[str]) -> None:
         if watch:
             watch.done.set()
         subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+        tmp.cleanup()
     jobs = [
         {"kind": j["kind"], "status": j["status"], "error": j["error"], "s": seconds(j)}
         | {"anon_mb": anon_mb(j, watch)}
@@ -590,13 +815,17 @@ def app(argv: list[str]) -> None:
         reasons.append("OOM")
     if any(j["status"] != "done" for j in jobs):
         reasons.append("job not done")
-    if raw["photos"] != 2 * opts.pages:
-        reasons.append(f"{raw['photos']} photos, not {2 * opts.pages}")
+    want = 2 * opts.pages if opts.disc is None else opts.disc + 2
+    if raw["photos"] != want:
+        reasons.append(f"{raw['photos']} photos, not {want}")
     if not raw["faces"]:
         reasons.append("no face found")
     raw["login_during"] = sorted(raw["login_during"].values())
-    if not {"scan_split", "photo_render"} & set(raw["login_during"]):
-        reasons.append("no login while a split or render ran")
+    heavy = (
+        ("scan_split", "photo_render") if opts.disc is None else ("disc_import", "photo_analyse")
+    )
+    if not set(heavy) & set(raw["login_during"]):
+        reasons.append(f"no login while {' or '.join(heavy)} ran")
     raw |= {"verdict": "FAIL" if reasons else "PASS", "reasons": reasons, "jobs": jobs}
     raw |= {"oom_kills": watch.oom_kills, "oom_killed": killed, "cgroup_peak_mb": watch.peak_mb}
     raw |= {"peak_rss_mb": watch.peaks(), "anon_peak_mb": watch.anon_peak(0, math.inf)}
@@ -607,6 +836,10 @@ def app(argv: list[str]) -> None:
         + (f" ({'; '.join(reasons)})" if reasons else "")
     )
     print("peak RSS MB:", ", ".join(f"{k} {v}" for k, v in raw["peak_rss_mb"].items()))
+    if opts.disc is not None:
+        print("Disc phases, (s, anon MB):", raw["phases"])
+        print("Seconds a kind of job ran:", raw.get("busy_s"), "web:", raw.get("web"))
+        print("Import:", raw["import"], "refused:", raw.get("refused"))
     if opts.review:
         print("Review requests, (s, anon MB):")
         for name, calls in raw["requests"].items():

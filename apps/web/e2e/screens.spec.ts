@@ -498,6 +498,18 @@ test('details date typed on photo 1 and Ctrl+Enter at once saves to photo 1 only
   expect(p2.date.text).toBeNull();
 });
 
+test('gallery shows thousands of photos in parts', async ({page}) => {
+  await login(page);
+  const items = Array.from({length: 5000}, (_, n) => ({id: `p${n}`, status: 'ready', album_id: null, rotation: 0, updated_at: 'x'}));
+  await page.route('**/api/photos?status=ready&status=exported**', (r) => r.fulfill({json: {items, next_cursor: null}}));
+  await page.route('**/api/photos/*/image**', (r) => r.fulfill({status: 404}));
+  await page.goto('/en/gallery/');
+  const photos = page.getByRole('button', {name: /^Open photo \d+ large$/});
+  await expect(photos).toHaveCount(200);
+  await page.getByRole('button', {name: 'Load more'}).click();
+  await expect(photos).toHaveCount(400);
+});
+
 // Review Focus 4: old /settings/platform bookmark lands on /settings/drivers in the same locale,
 // and the merged page passes axe at 390 and 1440 px.
 test('settings/platform redirects to settings/drivers in EN and TR and passes axe at 390 and 1440px', async ({page}) => {

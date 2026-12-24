@@ -1,6 +1,9 @@
 """Write a photo's metadata into an exported file with exiftool (GPL: run as a subprocess only).
 
 `build_tags` maps a photo to exiftool tags; `write` copies `src` to `dst` with them applied.
+`write_original` does the same for the file a disc photo came as (m36): its picture data stays as it
+is. The file keeps all it has as long as nothing has to be removed from it; else its metadata is
+built anew from the tags named here, so that no old value is left in a place nobody thought of.
 Tags travel in a JSON import file (`-j=`), not on the command line: it carries newlines and
 structures (face regions) without escaping, and no value ever reaches a shell.
 """
@@ -8,19 +11,26 @@ structures (face regions) without escaping, and no value ever reaches a shell.
 import base64
 import contextlib
 import json
+import logging
+import mmap
 import re
-import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from immascan_api import dates
+import pyvips
+
+from immascan_api import dates, exiftool, imaging, lowmem
+from immascan_api.jobs import JobError
 from immascan_api.models import Photo
 
+log = logging.getLogger(__name__)
 IPTC_CAPTION_BYTES = 2000  # IPTC:Caption-Abstract cannot hold more
 IPTC_KEYWORD_BYTES = 64  # and IPTC:Keywords holds 64 bytes per keyword
+# no more than reading an original takes (555 MB); a TIFF of 200 MP in 16 px tiles needs 384
+EDIT_MEMORY = 512 << 20
 # a clockwise turn as the EXIF orientation that shows the unturned pixels upright
 ORIENTATION = {
     0: "Horizontal (normal)",
@@ -28,6 +38,125 @@ ORIENTATION = {
     180: "Rotate 180",
     270: "Rotate 270 CW",
 }
+# EXIF orientation -> exiftool's name for it, and -> the one after a further clockwise turn
+ORIENTATIONS = (
+    "Horizontal (normal)", "Mirror horizontal", "Rotate 180", "Mirror vertical",
+    "Mirror horizontal and rotate 270 CW", "Rotate 90 CW", "Mirror horizontal and rotate 90 CW",
+    "Rotate 270 CW",
+)  # fmt: skip
+CLOCKWISE = {1: 6, 6: 3, 3: 8, 8: 1, 2: 7, 7: 4, 4: 5, 5: 2}
+# tags of other programs and cameras that hold the name of a person, to find it in the keywords;
+# test_metadata_export compares this with exiftool's own list of tags
+NAMES = re.compile(
+    r"((ACDSee|Image)?Region|PersonInImage|PersonHeard|Face\d?|RecognizedFace\d|Baby)Name"
+    r"|RegionPersonDisplayName|PersonInImage|PersonHeard|Person|People|Personality"
+)
+LISTS = ("IPTC:Keywords", "XMP-dc:Subject", "XMP-lr:HierarchicalSubject", "XMP-digiKam:TagsList")
+PEOPLE = "XMP-iptcExt:PersonInImage"
+REGION_INFO = "XMP-mwg-rs:RegionInfo"
+
+
+def _keys(table: str) -> set[str]:
+    """Keys of `Tags` from lines of a group and its names."""
+    lines = [line.split() for line in table.splitlines()]
+    return {f"{line[0]}:{name}" for line in lines if line for name in line[1:]}
+
+
+# --- what a file keeps when something has to be removed from it: nothing but these ---
+# how the picture was taken, and how to show and print it
+SETTINGS = _keys("""
+    IFD0 Make Model Software XResolution YResolution ResolutionUnit YCbCrPositioning
+    ExifIFD ExposureTime FNumber ExposureProgram ISO SensitivityType RecommendedExposureIndex
+    ExifIFD ExifVersion ComponentsConfiguration CompressedBitsPerPixel ShutterSpeedValue
+    ExifIFD ApertureValue BrightnessValue ExposureCompensation MaxApertureValue SubjectDistance
+    ExifIFD MeteringMode LightSource Flash FocalLength SubjectArea FlashpixVersion FlashEnergy
+    ExifIFD FocalPlaneXResolution FocalPlaneYResolution FocalPlaneResolutionUnit ExposureIndex
+    ExifIFD SensingMethod FileSource SceneType CustomRendered ExposureMode WhiteBalance Contrast
+    ExifIFD DigitalZoomRatio FocalLengthIn35mmFormat SceneCaptureType GainControl Saturation
+    ExifIFD Sharpness SubjectDistanceRange LensInfo LensMake LensModel Gamma
+    XMP-aux Lens
+    XMP-xmp Rating
+""")
+# true only of the file's own pixels, not of a picture made from them
+PIXELS = _keys("""
+    ExifIFD ColorSpace ExifImageWidth ExifImageHeight
+    InteropIFD InteropIndex InteropVersion
+""")
+DATES = _keys("""
+    IFD0 ModifyDate
+    ExifIFD DateTimeOriginal CreateDate SubSecTime SubSecTimeOriginal SubSecTimeDigitized
+    ExifIFD OffsetTime OffsetTimeOriginal OffsetTimeDigitized
+    GPS GPSDateStamp GPSTimeStamp
+    IPTC DateCreated TimeCreated DigitalCreationDate DigitalCreationTime
+    XMP-xmp CreateDate ModifyDate MetadataDate
+    XMP-exif DateTimeOriginal DateTimeDigitized
+    XMP-photoshop DateCreated
+    XMP-dc Date
+""")
+POSITION = _keys("""
+    GPS GPSVersionID GPSLatitude GPSLatitudeRef GPSLongitude GPSLongitudeRef GPSAltitude
+    GPS GPSAltitudeRef GPSImgDirection GPSImgDirectionRef GPSMapDatum
+    XMP-exif GPSLatitude GPSLongitude GPSAltitude GPSAltitudeRef
+""")
+PLACES = _keys("""
+    IPTC City Sub-location Province-State Country-PrimaryLocationName Country-PrimaryLocationCode
+    XMP-photoshop City State Country
+    XMP-iptcCore Location CountryCode
+""")
+CREDITS = _keys("""
+    IFD0 Artist Copyright XPAuthor
+    IPTC By-line CopyrightNotice Credit
+    XMP-dc Creator Rights
+""")
+CAPTIONS = {"XMP-dc:Description", "IFD0:ImageDescription", "IPTC:Caption-Abstract"}
+TEXTS = CAPTIONS | _keys("""
+    IFD0 XPTitle XPSubject XPComment
+    ExifIFD UserComment
+    IPTC ObjectName Headline
+    XMP-dc Title
+    XMP-photoshop Headline
+""")  # titles too: Windows writes one text as both
+# structures, copied whole when they hold nothing but these fields
+REGIONS = {
+    REGION_INFO: _keys("""
+        XMP-mwg-rs RegionName RegionType RegionAreaX RegionAreaY RegionAreaW RegionAreaH
+        XMP-mwg-rs RegionAreaUnit RegionAppliedToDimensionsW RegionAppliedToDimensionsH
+        XMP-mwg-rs RegionAppliedToDimensionsUnit
+    """),
+    "XMP-MP:RegionInfoMP": _keys("XMP-MP RegionPersonDisplayName RegionRectangle"),
+}
+LOCATIONS = {
+    f"XMP-iptcExt:{s}": _keys(f"""
+        XMP-iptcExt {s}City {s}CountryCode {s}CountryName {s}LocationName {s}ProvinceState
+        XMP-iptcExt {s}Sublocation {s}WorldRegion
+    """)
+    for s in ("LocationShown", "LocationCreated")
+}
+# exiftool adds these by itself
+ADDED = _keys("""
+    IPTC ApplicationRecordVersion EnvelopeRecordVersion
+    XMP-x XMPToolkit
+    Photoshop IPTCDigest
+    GPS GPSVersionID
+    ExifIFD ColorSpace
+""")
+# how a page of a TIFF is stored ("IFD" for any of them)
+STORAGE = _keys("""
+    IFD SubfileType OldSubfileType ImageWidth ImageHeight BitsPerSample Compression FillOrder
+    IFD PhotometricInterpretation StripOffsets StripByteCounts RowsPerStrip SamplesPerPixel
+    IFD MinSampleValue MaxSampleValue SMinSampleValue SMaxSampleValue SampleFormat ExtraSamples
+    IFD PlanarConfiguration Predictor TileWidth TileLength TileOffsets TileByteCounts T4Options
+    IFD T6Options ColorMap TransferFunction WhitePoint PrimaryChromaticities InkSet NumberofInks
+    IFD JPEGTables YCbCrCoefficients YCbCrSubSampling YCbCrPositioning ReferenceBlackWhite
+    IFD GrayResponseUnit GrayResponseCurve PageNumber Orientation XResolution YResolution
+    IFD ResolutionUnit
+""")
+STORAGE_GROUPS = {"PNG", "PNG-pHYs", "JFIF", "Adobe"}  # `_bare` lets nothing else through there
+# JPEG segments (frame, tables, restarts) and PNG chunks (also colours, resolution) of the picture
+JPEG_PICTURE = {*range(0xC0, 0xD0), 0xDB, 0xDC, 0xDD, 0xDE, 0xDF}
+PNG_PICTURE = b"IHDR PLTE IDAT IEND tRNS cHRM gAMA iCCP sBIT sRGB cICP pHYs bKGD".split()
+TAG_BLOCK = re.compile(rb"Exif\0\0|http://ns\.adobe\.com/|Photoshop 3\.0\0")
+
 COORDINATES = re.compile(r"^-?\d+(\.\d+)?, ?-?\d+(\.\d+)?$")  # a place named by the map picker
 
 
@@ -41,6 +170,82 @@ class Face:
 
     name: str
     box: tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class Tag:
+    """A tag read from a file: exiftool's family 0 and 2 groups and the values, exactly as text."""
+
+    block: str
+    topic: str
+    values: list[str]
+
+
+Tags = dict[str, Tag]  # by family 1 group and name: "ExifIFD:DateTimeOriginal"
+
+
+@dataclass(frozen=True)
+class Own:
+    """What a file says itself: its tags, those of the pictures inside it (by document too: "Doc1
+    GPS:GPSLatitude"), and the charset of its IPTC text."""
+
+    tags: Tags
+    inner: Tags
+    charset: str = "utf8"
+
+
+def compose(orientation: int, rotation: int) -> int:
+    """The EXIF orientation of a file that has `orientation`, turned clockwise by `rotation`."""
+    for _ in range(rotation // 90):
+        orientation = CLOCKWISE[orientation]
+    return orientation
+
+
+def stored_box(
+    box: tuple[float, float, float, float], tag: int
+) -> tuple[float, float, float, float]:
+    """A normalised box on the picture as shown, on the stored pixels of a file with orientation
+    `tag`."""
+    x, y, w, h = box
+    if tag >= 5:  # shown on its side
+        x, y, w, h = y, x, h, w
+    if tag in (2, 3, 7, 8):
+        x = 1 - x - w
+    if tag in (3, 4, 6, 7):
+        y = 1 - y - h
+    return x, y, w, h
+
+
+def keeps_date(photo: Photo) -> bool:
+    """Whether the date tags of the file a disc photo came as stay. Else they all go, and the
+    photo's own date, if it has one, is written."""
+    if (o := photo.original) is None:
+        return False
+    if o.taken_at is None:  # the user was never shown a date of the file: none was turned down
+        return photo.date_kind == "none"
+    if o.hint_open and not o.date_settled and (photo.date_kind == "none" or photo.date_from_album):
+        return True  # still offered: neither taken nor turned down
+    return photo.date_kind == "exact" and photo.date_from == o.taken_at[:10]
+
+
+def _same_place(photo: Photo) -> bool:
+    if (o := photo.original) is None:
+        return False
+    if o.lat is None or o.lon is None or photo.lat is None or photo.lon is None:
+        return False
+    near = 1e-5  # a metre: coordinates pass through the web app
+    return abs(o.lat - photo.lat) <= near and abs(o.lon - photo.lon) <= near
+
+
+def keeps_place(photo: Photo) -> bool:
+    """`keeps_date` for the file's GPS tags."""
+    if (o := photo.original) is None:
+        return False
+    unset = photo.lat is None and not photo.place_name
+    if o.lat is None:
+        return unset
+    open_ = o.hint_open and not o.place_settled
+    return _same_place(photo) or (open_ and (unset or photo.place_from_album))
 
 
 def _tag(s: str) -> str:
@@ -118,7 +323,7 @@ def build_tags(
     if names and not master:
         if size is None:
             raise ValueError("size is required to write face regions")
-        tags["XMP-mwg-rs:RegionInfo"] = {
+        tags[REGION_INFO] = {
             "AppliedToDimensions": {"W": size[0], "H": size[1], "Unit": "pixel"},
             "RegionList": [
                 {  # MWG areas are centred; our boxes are top-left based
@@ -150,26 +355,38 @@ def _literal(v: Any) -> Any:
     return v
 
 
-def _exiftool(*args: str) -> str:
+def _exiftool(*args: str, strict: bool = True, edit: bool = False) -> str:
+    """Its output. Not `strict`: the caller finds out what was refused. `edit`: it may take more
+    memory, unless there is little."""
+    memory = EDIT_MEMORY if edit and not lowmem.active() else None
+    charsets = ("-charset", "filename=utf8", "-charset", "exif=utf8")
     try:
-        r = subprocess.run(
-            ["exiftool", "-charset", "filename=utf8", "-charset", "exif=utf8", *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=120,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise MetadataError(f"exiftool: {type(e).__name__}") from e
+        code, out, err = exiftool.run(*charsets, *args, memory=memory)
+    except exiftool.ExiftoolError as e:
+        raise MetadataError(f"exiftool: {e}") from e
+    if not strict:
+        return out
     # exiftool exits 0 on warnings, e.g. a tag it refused to write; here that means lost data
-    problems = [
-        ln for ln in (r.stdout + r.stderr).splitlines() if ln.startswith(("Warning", "Error"))
-    ]
+    problems = [ln for ln in (out + err).splitlines() if ln.startswith(("Warning", "Error"))]
     problems = [p for p in problems if "[minor]" not in p]
-    if r.returncode or problems:
-        raise MetadataError("exiftool: " + "; ".join(problems or [f"exit {r.returncode}"])[:300])
-    return r.stdout
+    if code or problems:
+        raise MetadataError("exiftool: " + "; ".join(problems or [f"exit {code}"])[:300])
+    return out
+
+
+def _put(src: Path, dst: Path, tags: dict[str, Any], *args: str, strict: bool = True) -> None:
+    """Write `src` with `args` and then `tags` to `dst`."""
+    with tempfile.TemporaryDirectory() as tmp:
+        spec = Path(tmp) / "tags.json"
+        spec.write_text(json.dumps([{"SourceFile": "*", **_literal(tags)}]), encoding="utf-8")
+        try:
+            to = ("-o", str(dst), str(src))
+            _exiftool(*args, f"-json={spec}", *to, strict=strict, edit=True)
+        finally:
+            if REGION_INFO in tags:
+                # once it wrote this structure, a kept exiftool reads the fields of the next one
+                # under other names; no other tag we write does that (all were tried)
+                exiftool.rest()
 
 
 def write(
@@ -180,9 +397,12 @@ def write(
     *,
     version: str = "dev",
     master: bool = False,
+    carry: Path | None = None,
+    strip_faces: bool = False,
 ) -> None:
     """Copy `src` to `dst` (must not exist) with the photo's metadata; `src` is untouched.
-    `master`: see `build_tags`."""
+    `master`: see `build_tags`. `carry`: the file a disc photo came as; its tags go into `src`, a
+    picture made from it, the way `write_original` changes them (also for `strip_faces`)."""
     src, dst = src.resolve(), dst.resolve()
     if dst.exists():
         raise MetadataError("destination exists")
@@ -190,15 +410,442 @@ def write(
     if faces and not master:
         out = json.loads(_exiftool("-json", "-ImageWidth", "-ImageHeight", str(src)))[0]
         size = (int(out["ImageWidth"]), int(out["ImageHeight"]))
+    if carry is not None:
+        _write_carried(src, dst, photo, faces, version, size, carry.resolve(), strip_faces)
+        return
     tags = build_tags(photo, faces, version=version, size=size, master=master)
-    with tempfile.TemporaryDirectory() as tmp:
-        spec = Path(tmp) / "tags.json"
-        spec.write_text(json.dumps([{"SourceFile": "*", **_literal(tags)}]), encoding="utf-8")
-        try:
-            _exiftool("-charset", "iptc=utf8", f"-json={spec}", "-o", str(dst), str(src))
-            if not dst.is_file():  # e.g. "0 image files created" without an error line
-                raise MetadataError("exiftool: no output file")
-        except MetadataError:
-            with contextlib.suppress(OSError):
-                dst.unlink()  # never leave a half-tagged file to be exported
-            raise
+    try:
+        _put(src, dst, tags, "-charset", "iptc=utf8")
+        if not dst.is_file():  # e.g. "0 image files created" without an error line
+            raise MetadataError("exiftool: no output file")
+    except MetadataError:
+        with contextlib.suppress(OSError):
+            dst.unlink()  # never leave a half-tagged file to be exported
+        raise
+
+
+# --- the file a disc photo came as ---------------------------------------------------------
+
+# every value comes with a leading "=": JSON would turn the keywords 1.10 and True into 1.1 and true
+READ = ("-api", "Filter=s/^/=/", "-j")
+READ_ALL = (
+    "-charset", "exif=utf8", *READ, "-a", "-ee", "-G:0:1:2:3", "-s", "-all:all",
+    "--ICC_Profile:all", "--System:all", "--File:all", "--Composite:all", "--ExifTool:all",
+)  # fmt: skip
+
+
+def _list(v: Any) -> list[Any]:
+    return v if isinstance(v, list) else [v]
+
+
+def _unique(*parts: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys(v for part in parts for v in part))
+
+
+def _documents(out: str) -> list[dict[str, Any]]:
+    """The JSON answers of one exiftool run: one file for each of its commands."""
+    docs, rest, decoder = [], out.strip(), json.JSONDecoder()
+    try:
+        while rest:
+            [doc], end = decoder.raw_decode(rest)
+            docs.append(dict(doc))
+            rest = rest[end:].lstrip()
+    except (ValueError, TypeError, RecursionError) as e:
+        raise MetadataError("exiftool: unreadable answer") from e
+    return docs
+
+
+def _tags(doc: dict[str, Any]) -> tuple[Tags, Tags]:
+    """The tags of the file and those of the pictures inside it."""
+    found: Tags = {}
+    inner: Tags = {}
+    for key, value in doc.items():
+        if key.count(":") == 4:  # not SourceFile
+            block, group, topic, part, name = key.split(":")
+            tag = Tag(block, topic, [str(v).removeprefix("=") for v in _list(value)])
+            if part == "Main":
+                found[f"{group}:{name}"] = tag
+            else:
+                inner[f"{part} {group}:{name}"] = tag
+    return found, inner
+
+
+def _read(path: Path) -> Own:
+    """The tags of `path`. IPTC text is taken as UTF-8 when all of it is valid UTF-8 (many programs
+    write that without saying so), else as Latin 1, which exiftool assumes."""
+    groups = ("-a", "-G:0:1:2:3", "-s")
+    probe = ("-charset", "iptc=utf8", *READ, *groups, "-b", "-IPTC:all", str(path))
+    rest = ("-execute", "-charset", "iptc=latin", *READ_ALL, str(path))
+    docs = _documents(_exiftool(*probe, *rest, strict=False))
+    if len(docs) != 2:
+        raise MetadataError("exiftool: no answer")
+    tags, inner = _tags(docs[1])
+    # what is not UTF-8 comes as base64, without our "="
+    if any(str(v).startswith("base64:") for x in docs[0].values() for v in _list(x)):
+        return Own(tags, inner, "latin")
+    return Own(tags | _tags(docs[0])[0], inner)
+
+
+def _jpeg_picture(raw: mmap.mmap) -> Iterator[tuple[int, int]]:
+    """The byte ranges of a JPEG that a decoder needs, with its resolution and colour profile."""
+    yield 0, 2
+    at = 2
+    while raw[at : at + 2] != b"\xff\xda":
+        if raw[at : at + 2] == b"\xff\xff":  # a fill byte
+            at += 1
+            continue
+        size = int.from_bytes(raw[at + 2 : at + 4], "big")
+        end = at + 2 + size
+        if raw[at : at + 1] != b"\xff" or size < 2 or end > len(raw):
+            raise MetadataError("no JPEG segment")
+        kind, body = raw[at + 1], raw[at + 4 : at + 16]
+        if (
+            kind in JPEG_PICTURE
+            or (kind == 0xE2 and body == b"ICC_PROFILE\0")
+            or (kind == 0xE0 and body.startswith(b"JFIF\0") and size == 16)  # no thumbnail
+            or (kind == 0xEE and body.startswith(b"Adobe") and size == 14)  # how colours are stored
+        ):
+            yield at, end
+        at = end
+    end = raw.find(b"\xff\xd9", at) + 2
+    end = end if end > 1 else len(raw)  # its end may be missing
+    if TAG_BLOCK.search(raw, at, end):
+        raise MetadataError("tags between the scans")
+    yield at, end
+
+
+def _png_picture(raw: mmap.mmap) -> Iterator[tuple[int, int]]:
+    yield 0, 8
+    at, kind = 8, b""
+    while at < len(raw) and kind != b"IEND":
+        end, kind = at + 12 + int.from_bytes(raw[at : at + 4], "big"), raw[at + 4 : at + 8]
+        if kind in PNG_PICTURE:
+            yield at, end
+        at = end
+
+
+def _bare(src: Path, dst: Path) -> None:
+    """Copy only the picture of a JPEG or PNG, byte by byte."""
+    ranges = _jpeg_picture if src.suffix == ".jpg" else _png_picture
+    with (
+        src.open("rb") as f,
+        mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as raw,
+        dst.open("wb") as out,
+    ):
+        for start, end in ranges(raw):
+            out.write(raw[start:end])
+
+
+def _parts(value: str) -> set[str]:
+    """A name or keyword for comparing: all of it, and each part of a tree or a list."""
+    parts = (value, *re.split(r"[|/;]", value))
+    return {p.strip().casefold() for p in parts if p.strip(" -")}  # "---": a camera's empty name
+
+
+def _names_one(value: str, names: set[str]) -> bool:
+    """Whether `value` is, or lists, one of `names`. A letter of an old code page reads as "?"."""
+    looks = [re.escape(p).replace(r"\?", ".") for p in _parts(value)]
+    return any(re.fullmatch(look, name) for look in looks for name in names)
+
+
+def _own_names(own: Own) -> set[str]:
+    """The names of people that the file's own tags give."""
+    names: set[str] = set()
+    for key, tag in (own.tags | own.inner).items():
+        for v in tag.values:
+            if NAMES.fullmatch(key.split(":")[1]):
+                names |= _parts(v)
+            elif tag.block in ("XMP", "IPTC") or ":XP" in key:  # a tree of keywords: People/Ayşe
+                root, people = (*re.split(r"[|/]", v, maxsplit=1), "")[:2]
+                names |= _parts(people) if root.strip().casefold() == "people" else set()
+    return names
+
+
+def _merge_keywords(tags: dict[str, Any], own: Tags) -> None:
+    """The file's own keywords first, then ours, in all four lists (Immich reads only the first
+    list it finds)."""
+    iptc, subject, trees, paths = (own[k].values if k in own else [] for k in LISTS)
+    short = [_truncate(k, IPTC_KEYWORD_BYTES) for k in subject]
+    plain = _unique(subject, (k for k in iptc if k not in short))
+    levels = {p for t in trees for p in t.split("|")} | {p for t in paths for p in t.split("/")}
+    flat = [_tag(k) for k in plain if k not in levels]
+    lists = {
+        "IPTC:Keywords": (iptc, short),
+        "XMP-dc:Subject": (plain,),
+        "XMP-lr:HierarchicalSubject": (
+            trees, ("|".join(_tag(p) for p in t.split("/")) for t in paths), flat,
+        ),
+        "XMP-digiKam:TagsList": (
+            paths, ("/".join(_tag(p) for p in t.split("|")) for t in trees), flat,
+        ),
+    }  # fmt: skip
+    for key, parts in lists.items():
+        tags[key] = _unique(*parts, tags[key])
+
+
+def _ours(
+    photo: Photo, faces: Sequence[Face], own: Tags, *, version: str, size: tuple[int, int] | None
+) -> dict[str, Any]:
+    """What to write into a file with the tags `own`, by the export table of m36."""
+    original = photo.original
+    assert original is not None
+    shown = Photo(date_kind="none", description=photo.description)  # what `build_tags` writes
+    if not (date := keeps_date(photo)):
+        shown.date_kind, shown.date_text = photo.date_kind, photo.date_text
+        shown.date_from, shown.date_to = photo.date_from, photo.date_to
+    place = original if (kept := keeps_place(photo)) else photo
+    shown.lat, shown.lon = place.lat, place.lon
+    if not kept or _same_place(photo):
+        shown.place_name = photo.place_name
+    tags = build_tags(shown, faces, version=version, size=size)
+    if date and original.taken_at and not any(t.topic == "Time" for t in own.values()):
+        # unreadable now, or in a tag that goes
+        tags["EXIF:DateTimeOriginal"] = original.taken_at.replace("-", ":").replace("T", " ")
+    if kept and any(k.endswith(":GPSLatitude") for k in own):
+        tags = {k: v for k, v in tags.items() if not k.startswith("GPS:")}
+    if PEOPLE in tags and PEOPLE in own:
+        tags[PEOPLE] = _unique(own[PEOPLE].values, tags[PEOPLE])
+    _merge_keywords(tags, own)
+    return tags
+
+
+def _replaces_text(photo: Photo, own: Tags) -> bool:
+    text = photo.description
+    return bool(text) and any(own[k].values != [text] for k in CAPTIONS & own.keys())
+
+
+def _names_place(photo: Photo) -> bool:
+    """Whether our name of the place takes the place of the file's own."""
+    name = photo.place_name
+    return _same_place(photo) and bool(name) and not COORDINATES.match(name or "")
+
+
+def _removes(photo: Photo, faces: Sequence[Face], own: Own, strip: bool) -> bool:
+    """Whether a value of the file has to go."""
+    # a date or place that is not the file's own any more: an old one may be where exiftool does
+    # not look, so it does not matter whether the file shows one
+    if strip or not (keeps_date(photo) and keeps_place(photo)) or _replaces_text(photo, own.tags):
+        return True
+    found = (own.tags | own.inner).items()
+    if faces and any("Region" in k.split(":")[1] for k, _ in found):  # ours replace them
+        return True
+    return _names_place(photo) and any(  # ours replaces them
+        t.topic == "Location" and ":GPS" not in k and any(v.strip(" -0.") for v in t.values)
+        for k, t in found
+    )
+
+
+def _kept(
+    photo: Photo, faces: Sequence[Face], own: Own, *, strip: bool, same: bool
+) -> tuple[Tags, list[str]]:
+    """The tags of the file that stay when something has to go, without the values that name
+    someone if names go (`strip`), and the structures to copy. `same`: into the file itself."""
+    plain, texts = set(SETTINGS), {*LISTS, *CREDITS, "IFD0:XPKeywords"}
+    structs: dict[str, set[str]] = {}
+    if same:
+        plain |= PIXELS
+        structs |= REGIONS if not (strip or faces) else {}
+    if keeps_date(photo):
+        plain |= DATES
+    if keeps_place(photo):
+        plain |= POSITION
+        if not _names_place(photo):
+            plain |= PLACES
+            structs |= LOCATIONS
+    if not _replaces_text(photo, own.tags):
+        texts |= TEXTS
+    if not strip:
+        texts.add(PEOPLE)
+    names = _own_names(own) | {p for f in faces for p in _parts(f.name)} if strip else set()
+    kept = {k: t for k, t in own.tags.items() if k in plain}
+    for key in texts & own.tags.keys():
+        tag = own.tags[key]
+        windows = key == "IFD0:XPKeywords"  # one text, parted by semicolons
+        values = tag.values[0].split(";") if windows else tag.values
+        if left := [v for v in values if not _names_one(v, names)]:
+            kept[key] = Tag(tag.block, tag.topic, [";".join(left)] if windows else left)
+    copied = []
+    for struct, fields in structs.items():
+        group, name = struct.split(":")
+        stem = f"{group}:{name.removesuffix('MP').removesuffix('Info')}"
+        inside = {k for k in own.tags if k.startswith(stem)}
+        if inside and inside <= fields:
+            copied.append(struct)
+            kept |= {k: own.tags[k] for k in inside}
+    return kept, copied
+
+
+def _apply(
+    src: Path, dst: Path, args: Sequence[str], tags: dict[str, Any], charset: str, orientation: int
+) -> Own | None:
+    """Write `src` with `args` and `tags` to `dst` and read it back; None unless our mark and the
+    `orientation` are there."""
+    _put(src, dst, tags, "-q", "-charset", f"iptc={charset}", *args, strict=False)
+    if not dst.exists():
+        return None
+    docs = _documents(_exiftool("-u", *READ_ALL, str(dst), strict=False))
+    if not docs:
+        return None
+    after = Own(*_tags(docs[-1]))
+    mark, turned = after.tags.get("XMP-xmp:CreatorTool"), after.tags.get("IFD0:Orientation")
+    if mark is None or mark.values != [tags["XMP-xmp:CreatorTool"]]:
+        return None
+    found = turned.values[0] if turned else ""
+    is_right = (ORIENTATIONS.index(found) + 1 if found in ORIENTATIONS else 1) == orientation
+    return after if is_right else None
+
+
+def _edit(
+    src: Path, dst: Path, own: Own, tags: dict[str, Any], *, orientation: int, turn: bool
+) -> bool:
+    """Add `tags` to the file, which keeps all it has. `turn`: the orientation tag changes."""
+    args = []
+    if any(t.block == "IPTC" for t in own.tags.values()):
+        # a file's IPTC text has one charset: the rest of it moves to UTF-8 with our keywords
+        args += ["-tagsfromfile", "@", "-IPTC:all"]
+        args += [f"--{k}" for k in tags if k.startswith("IPTC:")]
+    if turn:
+        tags = tags | {"IFD0:Orientation": ORIENTATIONS[orientation - 1]}
+        # a TIFF's IFD1 is its second page, a JPEG's is the thumbnail
+        others = ("XMP-tiff:Orientation", *([] if src.suffix == ".tif" else ["IFD1:Orientation"]))
+        args += [f"-{k}=" for k in others if k in own.tags]
+    return _apply(src, dst, args, tags, own.charset, orientation) is not None
+
+
+def _page(key: str) -> str:
+    return re.sub(r"^IFD\d+:", "IFD:", key)
+
+
+def _rebuild(
+    src: Path,
+    dst: Path,
+    photo: Photo,
+    faces: Sequence[Face],
+    own: Own,
+    *,
+    version: str,
+    size: tuple[int, int] | None,
+    strip: bool,
+    orientation: int = 1,
+    carry: Path | None = None,
+) -> bool:
+    """Write the picture of `src` with new metadata: our tags and what is `_kept` of the file's
+    own (`own`). `carry`: that file, when `src` is a picture made from it."""
+    kept, copied = _kept(photo, faces, own, strip=strip, same=carry is None)
+    faces = [] if strip else faces
+    tags = _ours(photo, faces, kept, version=version, size=size)
+    # only a text that lost something is written: one in an old code page reads as "?"
+    tags = {k: t.values for k, t in kept.items() if t.values != own.tags[k].values} | tags
+    if carry is None:
+        tags["IFD0:Orientation"] = ORIENTATIONS[orientation - 1]
+    fields = {k for f in (REGIONS | LOCATIONS).values() for k in f}
+    copied += [k for k in kept if k not in tags and k not in fields]
+    args = ["-tagsfromfile", str(carry or src), *(f"-{k}" for k in copied)] if copied else []
+    bare = dst.with_name(f"bare{src.suffix}")
+    try:
+        if carry is None and src.suffix == ".tif":  # "-all=" leaves the tags of its pages
+            old = [k for k in own.tags if (page := _page(k)) != k and page not in STORAGE]
+            args = ["-all=", *(f"-{k}=" for k in old if k not in kept), "-tagsfromfile", str(src)]
+            args += ["-ICC_Profile", *(f"-{k}" for k in copied)]
+        elif carry is None:
+            _bare(src, bare)
+        target = bare if bare.exists() else src
+        after = _apply(target, dst, args, tags, own.charset, orientation)
+    finally:
+        bare.unlink(missing_ok=True)
+    if after is None or after.inner:
+        return False
+    ours = {
+        k.replace("EXIF:Image", "IFD0:Image").replace("EXIF:Date", "ExifIFD:Date") for k in tags
+    }
+    ours |= {*kept, *SETTINGS, *ADDED, *(REGIONS[REGION_INFO] if faces else ())}
+    ours |= PIXELS if carry else set()  # libvips notes the size of the new picture
+    left = [
+        k
+        for k in after.tags.keys() - ours
+        if k.split(":")[0] not in STORAGE_GROUPS and _page(k) not in STORAGE
+    ]
+    if left:
+        log.warning("photo %s: not removed: %s", photo.id, ", ".join(sorted(left)[:9]))
+    return not left
+
+
+def _write_carried(
+    src: Path,
+    dst: Path,
+    photo: Photo,
+    faces: Sequence[Face],
+    version: str,
+    size: tuple[int, int] | None,
+    carry: Path,
+    strip: bool,
+) -> None:
+    def write_(own: Own) -> bool:
+        return _rebuild(
+            src, dst, photo, faces, own, version=version, size=size, strip=strip, carry=carry
+        )
+
+    try:
+        if write_(_read(carry)):
+            return
+    except MetadataError as e:
+        log.warning("photo %s: %s", photo.id, e)
+    dst.unlink(missing_ok=True)
+    log.warning("photo %s: the tags of its file could not be carried over", photo.id)
+    try:
+        if write_(Own({}, {})):
+            return
+        raise MetadataError("exiftool: tags refused")
+    except MetadataError:
+        dst.unlink(missing_ok=True)  # never leave a half-tagged file to be exported
+        raise
+
+
+def write_original(
+    src: Path,
+    dst: Path,
+    photo: Photo,
+    faces: Sequence[Face] = (),
+    *,
+    version: str = "dev",
+    strip_faces: bool = False,
+) -> Path:
+    """Copy the file a disc photo came as to `dst` (must not exist) with the changes the user made
+    to its tags; the picture data stays as it is. `faces` are boxes on the picture as shown;
+    `strip_faces` leaves them out and removes the names that came with the file. Returns the file
+    written: a PNG of the picture instead of `dst` when the file takes no tags at all."""
+    src, dst = src.resolve(), dst.resolve()
+    if (original := photo.original) is None:
+        raise MetadataError("no original")
+    if dst.exists():
+        raise MetadataError("destination exists")
+    tag = compose(original.orientation, photo.rotation or 0)
+    stored = [Face(f.name, stored_box(f.box, tag)) for f in faces]
+    try:
+        own = _read(src)
+        size = (original.width, original.height)
+        if not _removes(photo, stored, own, strip_faces):
+            tags = _ours(photo, stored, own.tags, version=version, size=size)
+            if _edit(src, dst, own, tags, orientation=tag, turn=bool(photo.rotation)):
+                return dst
+            dst.unlink(missing_ok=True)  # a broken tag block is refused: build a new one
+        if _rebuild(
+            src, dst, photo, stored, own,
+            version=version, size=size, strip=strip_faces, orientation=tag,
+        ):  # fmt: skip
+            return dst
+        dst.unlink(missing_ok=True)
+    except MetadataError as e:
+        log.warning("photo %s: %s", photo.id, e)
+        dst.unlink(missing_ok=True)
+    log.warning("photo %s: its file takes no tags, a PNG is sent instead", photo.id)
+    out, plain = dst.with_suffix(".png"), dst.with_name("upright.png")
+    try:
+        img = imaging.open_master(src, access="random")
+        (img.rot(f"d{photo.rotation}") if photo.rotation else img).pngsave(str(plain), keep="none")
+        write(plain, out, photo, faces, version=version, carry=src, strip_faces=strip_faces)
+    except (JobError, pyvips.Error) as e:
+        raise MetadataError("no picture") from e
+    finally:
+        plain.unlink(missing_ok=True)
+    return out

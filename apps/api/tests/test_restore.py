@@ -11,7 +11,7 @@ import pytest
 import pyvips
 from fastapi.testclient import TestClient
 from immascan_api import cleanup, embeddings, imaging, restore, split
-from immascan_api.models import ExportHash, Job, Photo, Scan
+from immascan_api.models import ExportHash, Job, Photo, PhotoOriginal, Scan
 from numpy.typing import NDArray
 from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
@@ -399,6 +399,117 @@ def test_large_defects_go_to_migan() -> None:
     outside = cv2.dilate(mask, np.ones((3, 3))) == 0  # inpaint grows the mask by 1 px at 1:1
     assert np.array_equal(out[outside], torn[outside])
     assert np.abs(out[880:920, 880:920].astype(int) - img[880:920, 880:920]).mean() < 15
+
+
+def in_one_patch(rgb: NDArray[np.uint8], mask: NDArray[np.uint8]) -> NDArray[np.uint8]:
+    """`inpaint` as it was before it had tiles (v1.28)."""
+    h, w = rgb.shape[:2]
+    scale = w / mask.shape[1]
+    count, labels, stats, _ = cv2.connectedComponentsWithStats((mask > 127).astype(np.uint8))
+    grow = np.ones((2 * int(scale) + 1,) * 2, np.uint8)
+    for i in range(1, count):
+        x, y, bw, bh, _ = stats[i]
+        x0, y0, x1, y1 = (round(v * scale) for v in (x, y, x + bw, y + bh))
+        own = np.pad((labels[y : y + bh, x : x + bw] == i).astype(np.uint8), 1)
+        thick = 2 * cv2.distanceTransform(own, cv2.DIST_L2, 3).max() * scale > restore.LARGE
+        pad = max(16, 2 * max(x1 - x0, y1 - y0)) if thick else 16
+        px0, py0, px1, py1 = max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + pad), min(h, y1 + pad)
+        rows = np.minimum((np.arange(py0, py1) / scale).astype(int), mask.shape[0] - 1)
+        cols = np.minimum((np.arange(px0, px1) / scale).astype(int), mask.shape[1] - 1)
+        sub = (labels[np.ix_(rows, cols)] == i).astype(np.uint8)
+        hole = cv2.dilate(sub, grow).astype(bool)
+        patch = np.ascontiguousarray(rgb[py0:py1, px0:px1])
+        if thick:
+            rgb[py0:py1, px0:px1] = restore.migan(patch, hole)
+        else:
+            filled = cv2.inpaint(patch, hole.astype(np.uint8), 3, cv2.INPAINT_TELEA)
+            rgb[py0:py1, px0:px1] = np.where(hole[..., None], filled, patch)
+    return rgb
+
+
+def torn_scene(*marks: tuple[Any, ...]) -> tuple[NDArray[np.uint8], NDArray[np.uint8]]:
+    """The scene at 3600x2400 and a mask of half that size: circles (x, y, r), and lines
+    (x0, y0, x1, y1, width)."""
+    img = cv2.resize((scene(1200, 1800) * 255).astype(np.uint8), (3600, 2400))
+    mask = np.zeros((1200, 1800), np.uint8)
+    for m in marks:
+        if len(m) == 3:
+            cv2.circle(mask, m[:2], m[2], 255, -1)
+        else:
+            cv2.line(mask, m[:2], m[2:4], 255, m[4])
+    big = cv2.resize(mask, (3600, 2400), interpolation=cv2.INTER_NEAREST) > 0
+    return np.where(big[..., None], np.uint8(250), img).astype(np.uint8), mask
+
+
+@pytest.fixture
+def patches(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
+    """The sizes that MI-GAN gets. Without its weights, a stand-in whose result depends on the
+    whole patch."""
+    sizes: list[tuple[int, int]] = []
+    real = restore.migan if imaging.weights_file(restore.MIGAN) else None
+
+    def migan(rgb: NDArray[np.uint8], hole: NDArray[np.bool_]) -> NDArray[np.uint8]:
+        sizes.append(hole.shape)  # type: ignore[arg-type]
+        if real:
+            return real(rgb, hole)
+        return np.where(hole[..., None], rgb[~hole].mean(0).astype(np.uint8), rgb)
+
+    monkeypatch.setattr(restore, "migan", migan)
+    monkeypatch.setattr(restore, "_migan_ok", lambda: True)
+    return sizes
+
+
+def test_small_defects_are_filled_as_before(patches: list[tuple[int, int]]) -> None:
+    img, mask = torn_scene(
+        (900, 900, 33), (8, 600, 20), (1795, 1195, 30), (700, 300, 50), (300, 300, 2),
+        (300, 700, 420, 760, 2), (900, 200, 1380, 200, 2), (1200, 900, 1230, 960, 12),
+    )  # fmt: skip
+    old = in_one_patch(img.copy(), mask)
+    assert len(patches) == 5
+    assert np.array_equal(restore.inpaint(img.copy(), mask, "auto"), old)
+    assert patches[5:] == patches[:5]
+
+
+@pytest.mark.parametrize(
+    "mark",
+    [(100, 500, 1700, 560, 16), (900, 20, 930, 1180, 16), (100, 100, 1500, 1100, 16),
+     (900, 600, 120), (900, 600, 300), (100, 100, 1500, 1100, 2)],
+)  # fmt: skip
+def test_a_long_defect_is_filled_in_bounded_patches(
+    patches: list[tuple[int, int]], monkeypatch: pytest.MonkeyPatch, mark: tuple[int, ...]
+) -> None:
+    telea = cv2.inpaint
+
+    def watched(patch: Any, *a: Any) -> Any:
+        patches.append(patch.shape[:2])
+        return telea(patch, *a)
+
+    monkeypatch.setattr(cv2, "inpaint", watched)
+    img, mask = torn_scene(mark)
+    out = restore.inpaint(img.copy(), mask, "auto")
+    assert patches and max(max(p) for p in patches) <= 1024
+    hole = cv2.resize(mask, (3600, 2400), interpolation=cv2.INTER_NEAREST) > 0
+    near = cv2.dilate(hole.astype(np.uint8), np.ones((5, 5))) > 0
+    assert np.array_equal(out[~near], img[~near])
+    assert (out[hole] != 250).any(1).mean() > 0.999  # filled; a fill may be white here and there
+
+
+def test_the_parts_of_a_long_defect_leave_no_seams(monkeypatch: pytest.MonkeyPatch) -> None:
+    def migan(rgb: NDArray[np.uint8], hole: NDArray[np.bool_]) -> NDArray[np.uint8]:
+        """Grey, and as the real one: the edge of the hole is blended with what is there."""
+        inner = cv2.erode(np.pad(hole.astype(np.uint8), 9), np.ones((9, 9)))[9:-9, 9:-9]
+        part = cv2.blur(inner.astype(np.float32), (9, 9))[..., None]
+        out: NDArray[np.uint8] = (part * 100 + (1 - part) * rgb).astype(np.uint8)
+        return out
+
+    monkeypatch.setattr(restore, "migan", migan)
+    monkeypatch.setattr(restore, "_migan_ok", lambda: True)
+    for mark in ((100, 500, 1700, 500, 40), (900, 100, 900, 1100, 40), (900, 600, 300)):
+        img, mask = torn_scene(mark)
+        out = restore.inpaint(img, mask, "auto")
+        hole = cv2.resize(mask, (3600, 2400), interpolation=cv2.INTER_NEAREST)
+        inside = cv2.erode(hole, np.ones((25, 25))) > 0
+        assert (np.abs(out[inside].astype(int) - 100) <= 1).all()
 
 
 def test_dust_flow(app_client: TestClient, data_dir: Path) -> None:
@@ -1334,3 +1445,23 @@ def test_colour_preview_endpoint(app_client: TestClient, data_dir: Path) -> None
     (data_dir / photo.master_path).unlink()
     res_gone = app_client.post(url, json={})
     assert res_gone.status_code == 404 and res_gone.json()["detail"] == "photo_not_found"
+
+
+@pytest.mark.parametrize(
+    ("colour", "dust", "want"),
+    [
+        ({"enabled": False}, None, True),
+        ({"enabled": True, "strength": 0}, None, True),  # changes no pixel
+        ({"enabled": False}, {"enabled": True, "approved": False}, True),
+        (None, None, False),  # the render job still decides
+        ({"enabled": True}, None, False),
+        ({"enabled": False}, {"enabled": True, "approved": True}, False),
+    ],
+)
+def test_untouched(
+    colour: dict[str, object] | None, dust: dict[str, object] | None, want: bool
+) -> None:
+    photo = Photo(master_path="x", rotation=90, colour=colour, dust=dust)
+    assert restore.untouched(photo) is False  # a scan photo never is
+    photo.original = PhotoOriginal()
+    assert restore.untouched(photo) is want

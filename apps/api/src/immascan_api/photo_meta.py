@@ -7,9 +7,9 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.exceptions import HTTPException
 
-from immascan_api import dates
+from immascan_api import dates, geo
 from immascan_api.db import Db
-from immascan_api.models import Album, Photo, Place
+from immascan_api.models import Album, Photo, PhotoOriginal, Place
 
 DEFAULT_ALBUM = "default"  # the API's id for the built-in Default album (album_id IS NULL)
 
@@ -51,6 +51,12 @@ class PhotoMetaIn(MetaIn):
 
     date_from_album: Literal[True] | None = None
     place_from_album: Literal[True] | None = None
+    # the date and place a disc photo's file came with; other photos are left alone
+    original: Literal["apply", "dismiss"] | None = None
+    # Undo sends back what it got with the date (place) of before: an undone edit is no decision
+    date_settled: bool | None = None
+    place_settled: bool | None = None
+    hint_open: bool | None = None  # with both: the undo of `original`
 
     @model_validator(mode="after")
     def _check_inherit(self) -> PhotoMetaIn:
@@ -58,6 +64,16 @@ class PhotoMetaIn(MetaIn):
             raise ValueError("date_from_album cannot be combined with a date value")
         if self.place_from_album and self.place is not None:
             raise ValueError("place_from_album cannot be combined with a place value")
+        own = self.date is not None or "place" in self.model_fields_set
+        if self.original and (own or self.date_from_album or self.place_from_album):
+            raise ValueError("original cannot be combined with a date or place")
+        if self.date_settled is not None and not (self.date or self.date_from_album):
+            raise ValueError("date_settled goes with a date")
+        if self.place_settled is not None and "place" not in self.model_fields_set:
+            raise ValueError("place_settled goes with a place")
+        both = (self.date or self.date_from_album) and "place" in self.model_fields_set
+        if self.hint_open is not None and not both:
+            raise ValueError("hint_open goes with a date and a place")
         return self
 
 
@@ -73,6 +89,10 @@ class MetaOut(BaseModel):
     album_id: str  # DEFAULT_ALBUM for the built-in Default album
     date_from_album: bool  # the value came from the album's bulk date (or place)
     place_from_album: bool
+    # disc photos: the user has decided on the date (place) the file came with
+    date_settled: bool
+    place_settled: bool
+    hint_open: bool  # they are offered: not applied or dismissed yet
 
 
 def date_of(p: Photo | Album) -> DateIn:
@@ -96,6 +116,9 @@ def meta_out(p: Photo) -> MetaOut:
         album_id=p.album_id or DEFAULT_ALBUM,
         date_from_album=p.date_from_album,
         place_from_album=p.place_from_album,
+        date_settled=p.original is not None and p.original.date_settled,
+        place_settled=p.original is not None and p.original.place_settled,
+        hint_open=p.original is not None and p.original.hint_open,
     )
 
 
@@ -162,9 +185,53 @@ def _fill_place(p: Photo, album: Album | None) -> None:
         p.place_from_album = False
 
 
+def take_original(db: Db, p: Photo) -> None:
+    """Give a disc photo the date and place its file came with, as its own values: the day of the
+    camera's date, else the file's date on the disc; the GPS position, named without a network.
+    What the file does not say stays as it is, and so does a place the user has decided on
+    (`place_settled`: the hint does not offer it). Closes the hint."""
+    if (o := p.original) is None:
+        return
+    if day := (o.taken_at or o.file_date or "")[:10]:
+        set_date(p, DateIn.model_validate({"kind": "exact", "from": day, "to": day}))
+        p.date_from_album = False
+    if o.lat is not None and o.lon is not None and not o.place_settled:
+        with db.no_autoflush:  # the lookup must not hold the write lock
+            near = geo.nearest_local(db, o.lat, o.lon)
+        name = near.name[:200] if near else f"{o.lat:.5f}, {o.lon:.5f}"
+        set_place(p, PlaceIn(name=name, lat=o.lat, lon=o.lon))
+        p.place_from_album = False
+    settle(o, date=True, place=True)
+    o.hint_open = False
+
+
+def settle(o: PhotoOriginal, *, date: bool, place: bool) -> None:
+    """The user has decided on what the file says about these. From then on a photo without a date
+    (place) is one that shall have none, also while the hint is open for the other. What the file
+    does not say (yet: a better copy may) is not decided."""
+    o.date_settled = o.date_settled or (date and o.taken_at is not None)
+    o.place_settled = o.place_settled or (place and o.lat is not None)
+
+
 def apply_photo(db: Db, p: Photo, body: PhotoMetaIn) -> None:
     """Apply `body` to `p`, re-inheriting from `p`'s album for any `*_from_album: true` field."""
     apply(p, body)
+    if body.original == "apply":
+        take_original(db, p)
+    elif o := p.original:
+        dismiss, given = body.original is not None, body.model_fields_set
+        settle(
+            o,
+            date=dismiss or bool(body.date or body.date_from_album),
+            place=dismiss or "place" in given or bool(body.place_from_album),
+        )
+        if body.date_settled is not None:
+            o.date_settled = body.date_settled
+        if body.place_settled is not None:
+            o.place_settled = body.place_settled
+        if body.hint_open is not None:
+            o.hint_open = body.hint_open
+        o.hint_open = o.hint_open and not dismiss
     if body.date_from_album or body.place_from_album:
         album = db.get(Album, p.album_id) if p.album_id else None
         if body.date_from_album:

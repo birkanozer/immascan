@@ -5,9 +5,24 @@ import {useId, useState} from 'react';
 import {useDiscText} from '@/components/disc-text';
 import {Err} from '@/components/err';
 import {api} from '@/lib/api';
-import {type Disc, type DiscFile, type FileKind, filesPath, listNotice} from '@/lib/discs';
+import {conditions, type Disc, type DiscFile, type FileKind, fileState, filesPath, listNotice, photosBusy, useDiscPhotos} from '@/lib/discs';
 
 const KINDS: FileKind[] = ['photo', 'video', 'other'];
+
+function FileState({file}: {file: DiscFile}) {
+  const t = useTranslations('discs');
+  const {condition, notes} = fileState(file);
+  return (
+    <td>
+      {t(`file.${condition}`)}
+      {notes.map((n) => (
+        <span key={n} className="hint">
+          {t(`fileNote.${n}`)}
+        </span>
+      ))}
+    </td>
+  );
+}
 
 /** What is on the disc: counts, and the files with their condition and downloads. */
 export function DiscFiles({disc}: {disc: Disc}) {
@@ -16,9 +31,11 @@ export function DiscFiles({disc}: {disc: Disc}) {
   const text = useDiscText();
   const kindId = useId();
   const [kind, setKind] = useState<FileKind | ''>('');
+  const busy = photosBusy(useDiscPhotos(disc).data);
   const files = useInfiniteQuery({
-    // these change when a new file list is ready: that loads it again (`indexing` can come and go between two polls)
-    queryKey: ['disc-files', disc.id, kind, disc.state, disc.indexing, disc.counts],
+    // these change when a new file list is ready (`indexing` can come and go between two polls), and when an
+    // import or a check starts or ends, which leaves notes on the files: that loads it again
+    queryKey: ['disc-files', disc.id, kind, disc.state, disc.indexing, disc.counts, busy],
     queryFn: ({pageParam}) => api<{items: DiscFile[]; next_cursor: string | null}>(filesPath(disc.id, kind, pageParam)),
     initialPageParam: '',
     getNextPageParam: (last) => last.next_cursor ?? undefined,
@@ -27,6 +44,7 @@ export function DiscFiles({disc}: {disc: Disc}) {
   const items = files.data?.pages.flatMap((p) => p.items) ?? [];
   const notice = disc.indexing ? [] : listNotice(disc);
   const total = KINDS.reduce((n, k) => n + disc.counts[k], 0);
+  const {whole, partly, lost} = conditions(disc);
   return (
     <section aria-labelledby="files-h">
       <h2 id="files-h">{t('files')}</h2>
@@ -52,8 +70,9 @@ export function DiscFiles({disc}: {disc: Disc}) {
             ))}
           </ul>
           <ul className="chips">
-            <li className="chip">{t('wholeCount', {n: text.count(total - disc.counts.damaged)})}</li>
-            {disc.counts.damaged > 0 && <li className="chip">{t('partlyCount', {n: text.count(disc.counts.damaged)})}</li>}
+            <li className="chip">{t('wholeCount', {n: text.count(whole)})}</li>
+            {partly > 0 && <li className="chip">{t('partlyCount', {n: text.count(partly)})}</li>}
+            {lost > 0 && <li className="chip">{t('lostCount', {n: text.count(lost)})}</li>}
           </ul>
           <div className="row">
             <div className="field">
@@ -96,7 +115,7 @@ export function DiscFiles({disc}: {disc: Disc}) {
                       {f.path}
                     </a>
                   </td>
-                  <td>{t(`file.${f.damaged_bytes === 0 ? 'whole' : f.damaged_bytes < f.size ? 'partly' : 'lost'}`)}</td>
+                  <FileState file={f} />
                   <td className="nowrap">{text.size(f.size)}</td>
                   <td>{t(`kinds.${f.kind}`)}</td>
                 </tr>

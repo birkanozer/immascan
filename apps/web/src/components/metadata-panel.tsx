@@ -1,10 +1,11 @@
 'use client';
-import {useLocale, useTranslations} from 'next-intl';
+import {useFormatter, useLocale, useTranslations} from 'next-intl';
 import {useEffect, useId, useMemo, useRef, useState} from 'react';
 import {Err} from '@/components/err';
 import {parseDate, previewDate} from '@/lib/dates';
 import {errorCode} from '@/lib/errors';
-import {dismissPrinted, type MetaPatch, patchPhotosMeta, type PhotoMeta, type PhotoPlace} from '@/lib/meta';
+import {dismissPrinted, patchPhotosMeta, type PhotoMeta, type PhotoPlace} from '@/lib/meta';
+import {originalOffer, shownTime} from '@/lib/original';
 import {printedOffer} from '@/lib/printed';
 import {revertPatches, snapshot} from '@/lib/undo-meta';
 import {createWriteQueue, syncServerSeeds, type WriteQueue} from '@/lib/write-queue';
@@ -13,9 +14,10 @@ import {PlacePicker, type PlacePickerHandle} from './place-picker';
 
 type FieldName = 'date' | 'place' | 'description';
 type Draft = {ids: string[]; value: string};
+type Snap = ReturnType<typeof snapshot>;
 type UndoState = {
-  field: FieldName;
-  snap: Record<string, MetaPatch>;
+  fields: FieldName[]; // written together; the button stands at the first
+  snap: Snap;
   noticeVisible: boolean;
   token: number;
 };
@@ -58,6 +60,7 @@ export function MetadataPanel({
 }) {
   const t = useTranslations('meta');
   const locale = useLocale() as 'en' | 'tr';
+  const format = useFormatter();
   const batch = photos.length > 1;
   const first = batch ? undefined : photos[0];
   const photoIds = useMemo(() => photos.map((p) => p.id), [photos]);
@@ -155,13 +158,13 @@ export function MetadataPanel({
     setAnnouncement((prev) => ({text, seq: prev.seq + 1}));
   }
 
-  function scheduleUndo(field: FieldName, snap: Record<string, MetaPatch>, forSelection: string) {
+  function scheduleUndo(fields: FieldName[], snap: Snap, forSelection: string) {
     if (!mountedRef.current || selectionKeyRef.current !== forSelection) return;
     if (fadeTimerRef.current) clearTimeout(fadeTimerRef.current);
     const token = ++undoTokenRef.current;
     queuedUndoTokenRef.current = null;
-    setUndoState({field, snap, noticeVisible: true, token});
-    announce(t('savedAnnounce', {field: t(field)}));
+    setUndoState({fields, snap, noticeVisible: true, token});
+    announce(t('savedAnnounce', {field: format.list(fields.map((f) => t(f)))}));
     fadeTimerRef.current = setTimeout(() => {
       fadeTimerRef.current = null;
       if (!mountedRef.current) return;
@@ -173,13 +176,18 @@ export function MetadataPanel({
     setFieldErrors((prev) => (prev[field] ? {...prev, [field]: undefined} : prev));
   }
 
-  async function saveField(field: FieldName, targetIds: string[], patch: MetaPatch, forSelection: string): Promise<boolean> {
+  /** 'original' (Apply or Dismiss of what a disc photo's file says) can change the date and the place. */
+  async function saveField(what: FieldName | 'original', targetIds: string[], patch: Parameters<typeof patchPhotosMeta>[1], forSelection: string): Promise<boolean> {
+    const fields: FieldName[] = what === 'original' ? ['date', 'place'] : [what];
+    const [field] = fields; // an error shows here
     const idSet = new Set(targetIds);
-    const snap = snapshot(photosRef.current.filter((p) => idSet.has(p.id)), field);
+    const snap = snapshot(photosRef.current.filter((p) => idSet.has(p.id)), what);
     clearError(field);
     try {
       const saved = await patchPhotosMeta(targetIds, patch);
-      scheduleUndo(field, snap, forSelection);
+      scheduleUndo(fields, snap, forSelection);
+      const byId = new Map(saved.map((m) => [m.id, m]));
+      photosRef.current = photosRef.current.map((p) => ({...p, ...byId.get(p.id)})); // the next queued write may start before a render
       onSaved?.(saved);
       return true;
     } catch (err) {
@@ -285,12 +293,13 @@ export function MetadataPanel({
 
   function handleUndo() {
     if (!undoState || queuedUndoTokenRef.current === undoState.token) return;
-    const {field, snap, token} = undoState;
+    const {fields, snap, token} = undoState;
+    const [field] = fields;
     const forSelection = selectionKeyRef.current;
     const draftAtClick = field === 'date' ? dateDraftRef.current : field === 'description' ? descDraftRef.current : null;
     queuedUndoTokenRef.current = token;
     setUndoPending(true);
-    writeQueue.current.push([field], async () => {
+    writeQueue.current.push(fields, async () => {
       queuedUndoTokenRef.current = token;
       if (mountedRef.current && selectionKeyRef.current === forSelection) setUndoPending(true);
       clearError(field);
@@ -316,7 +325,7 @@ export function MetadataPanel({
           setDescDraft(null);
         }
         setUndoResetSeq((n) => n + 1);
-        if (batch) setBatchApplied((prev) => ({...prev, [field]: undefined}));
+        if (batch) setBatchApplied((prev) => ({...prev, ...Object.fromEntries(fields.map((f) => [f, undefined]))}));
         announce(t('undoneAnnounce'));
         onSaved?.(updated);
         return true;
@@ -371,8 +380,28 @@ export function MetadataPanel({
     }
   }
 
+  // of a selection only the photos that have something to offer: Undo would rewrite the date of the others
+  const offered = photos.filter((p) => originalOffer(p));
+  const fromFile = first ? originalOffer(first) : null;
+
+  /** Take over the date and place of the files the photos came as, or offer them no more. */
+  function decideOriginal(original: 'apply' | 'dismiss') {
+    const ids = offered.map((p) => p.id);
+    const forSelection = selectionKeyRef.current;
+    writeQueue.current.push(['date', 'place'], async () => {
+      const ok = await saveField('original', ids, {original}, forSelection);
+      if (ok && original === 'apply' && mountedRef.current && selectionKeyRef.current === forSelection) {
+        dateDraftRef.current = null;
+        setDateDraft(null);
+        // the photos have dates of their own now: the field cannot show them all
+        setBatchApplied((prev) => ({...prev, date: undefined, place: undefined}));
+      }
+      return ok;
+    });
+  }
+
   function renderUndo(field: FieldName) {
-    if (!undoState || undoState.field !== field) return null;
+    if (!undoState || undoState.fields[0] !== field) return null;
     return (
       <span className="meta-undo">
         {undoState.noticeVisible && <span className="meta-saved-label">{t('saved')} · </span>}
@@ -428,6 +457,32 @@ export function MetadataPanel({
           <p>
             <button type="button" className="btn btn-sm" onClick={() => void dismissPrintedHint()}>
               {t('printedDismiss')}
+            </button>
+          </p>
+        </div>
+      )}
+
+      {offered.length > 0 && (
+        <div className="meta-printed" role="group" aria-label={t('originalTitle')}>
+          {fromFile ? (
+            <>
+              {fromFile.at && (
+                <p>
+                  {[t(fromFile.source === 'camera' ? 'originalCamera' : 'originalFile', {date: shownTime(fromFile.at, locale)}), fromFile.camera].filter(Boolean).join(' · ')}
+                </p>
+              )}
+              {fromFile.place && <p>{t('originalPlace', {lat: fromFile.place.lat.toFixed(4), lon: fromFile.place.lon.toFixed(4)})}</p>}
+            </>
+          ) : (
+            <p>{t('originalBatch', {count: offered.length})}</p>
+          )}
+          {offered.some((p) => p.original?.doubtful) && <p>{t('originalDoubtful')}</p>}
+          <p>
+            <button type="button" className="btn btn-sm" disabled={undoPending} onClick={() => decideOriginal('apply')}>
+              {batch ? t('originalApplyMany', {count: offered.length}) : t('originalApply')}
+            </button>
+            <button type="button" className="btn btn-sm" disabled={undoPending} onClick={() => decideOriginal('dismiss')}>
+              {t('originalDismiss')}
             </button>
           </p>
         </div>

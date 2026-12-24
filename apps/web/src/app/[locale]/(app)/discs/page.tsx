@@ -4,6 +4,7 @@ import {useTranslations} from 'next-intl';
 import {Suspense} from 'react';
 import {DiscCard} from '@/components/disc-card';
 import {DiscDrives} from '@/components/disc-drive';
+import {DiscsPhotos} from '@/components/disc-photos';
 import {useDiscText} from '@/components/disc-text';
 import {DiscView} from '@/components/disc-view';
 import {Err} from '@/components/err';
@@ -47,6 +48,7 @@ function Discs() {
       {data && (
         <>
           <DiscDrives agents={data.agents} discs={data.discs} />
+          {read.length > 0 && <DiscsPhotos discs={read} />}
           <section aria-labelledby="history-h">
             <h2 id="history-h">{t('history')}</h2>
             {read.length ? (

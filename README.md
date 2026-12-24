@@ -45,7 +45,7 @@ A shoebox of prints is a weekend of cropping, rotating and typing dates into a p
 ## Features
 
 - **Scan or import.** Several prints in one scan: network scanners via eSCL (AirScan), USB scanners via SANE, Epson Scan 2 from Epson's own files. Or drop in JPEG, PNG and TIFF files from any other tool.
-- **Old CDs and DVDs.** Read home backup discs, scratched ones included, in a drive on the server or on another computer (Windows or Linux). A stopped or interrupted read goes on where it was, and the files that were recovered can be listed and downloaded.
+- **Old CDs and DVDs.** Read home backup discs, scratched ones included, in a drive on the server or on another computer (Windows or Linux). A stopped or interrupted read goes on where it was. Their photos come in with one click, each exact copy once, with the camera's date and place; photos without a file name are found on damaged discs too. All other files can be listed and downloaded.
 - **Automatic split.** Prints are found, straightened, cut from the full-resolution scan and turned upright (face vote plus an orientation model). Every box can be fixed by mouse or keyboard.
 - **Non-destructive restoration.** Optional colour restoration with every step adjustable, instant in-browser colour preview, dust and scratch repair from a mask you approve, zoom and a full-resolution loupe. The scan is never altered: settings are stored and the photo is re-rendered from the master crop.
 - **Fuzzy dates.** `1975`, `summer 1975`, `12.06.1975`, `1970s`, `c. 1960`, in English or Turkish. No precision is invented.
@@ -100,6 +100,7 @@ To build the images yourself, use the repository's `compose.yaml` (`image: immas
 | `COMPOSE_PROFILES` | unset | `worker` starts the optional [worker container](#worker-container). |
 | `IMMASCAN_DISPATCH` | `api` | `worker`: the app runs only scans and leaves every other job to the worker. |
 | `IMMASCAN_FACE_RUNNER` | `1` | `0` turns the [face recognition runner](#face-recognition-insightface) off. |
+| `IMMASCAN_DISC_READER` | `1` | `0` turns the [CD and DVD reader](#old-cds-and-dvds) of the server off. |
 | `IMMASCAN_ACCEPT_LICENCE` | empty | `true` accepts InsightFace's non-commercial licence without the UI (the runner records it and downloads). |
 
 ### Container environment (`compose.override.yaml`)
@@ -123,6 +124,7 @@ services:
       IMMASCAN_TRUSTED_PROXIES: "<proxy-ip>"
     mem_limit: 1536m                           # one container with every feature needs a little over 1 GB; 1g or less turns low-memory mode on
     ports: !override ["9000:8470"]             # another host port; keep the container side 8470
+  ripper: {user: "1000:1000"}                  # the same: the disc reader reads a key the app writes
 ```
 
 ### Ports and volumes
@@ -136,7 +138,7 @@ services:
 | `drivers` (named volume) | `drivers` writes, `immascan` reads at `/drivers` | Epson Scan 2 as prepared from your files. It holds Epson's files: do not copy or share it. |
 | `insightface` (named volume) | `model-insightface` writes, `immascan` and `worker` read at `/model-runner` | InsightFace weights once you accept their licence, the acceptance record and the runner's key (the app and the worker read only the key). |
 
-`./data` and `./export` must be writable by the container user (uid 10001, or the `user:` you set). With the worker on, give `worker` the same `user:` as `immascan`.
+`./data` and `./export` must be writable by the container user (uid 10001, or the `user:` you set). Give `ripper`, and `worker` if you use it, the same `user:` as `immascan`.
 
 ### Reverse proxy with TLS
 
@@ -366,6 +368,8 @@ Passwords and keys are stored encrypted and are never shown again. "Test connect
 
 Then choose the photos (ready ones are preselected) and the file format: JPEG (with its quality), or TIFF, which is lossless and made from the master with your edits applied (8-bit). Also choose whether to send the master as well and whether to leave out face regions and names, then press Export. Both files carry the date, place, description and keywords. The master copy also carries the names and its rotation, but no face regions, because it is not turned. Each photo has its own status, and failed ones can be retried.
 
+Photos from discs go out as their original files, so format, quality and master apply only to those you corrected. A photo that Immich already has keeps the file name of its first upload there, also when a retry sends it under a new one.
+
 #### Targets from the compose file
 
 A target can also be declared in `compose.override.yaml`, with its password or key as a [Docker secret](https://docs.docker.com/compose/how-tos/use-secrets/) file instead of the UI:
@@ -462,11 +466,29 @@ To go back to one container: run `docker compose rm -sf worker`, remove the two 
 
 The Disc page reads data CDs and DVDs, home video DVDs included, into a disc image on the server and lists their files.
 
-- **Turn it on.** For a drive on the server, switch on the `ripper` profile. For a drive in another computer, install the small disc reader program there (Windows or Linux) and pair it with a code. Both are described in [`deploy/README.md`](deploy/README.md).
+- **The drive.** A drive in the server, or a USB one connected to it, appears on the Disc page by itself. For a drive in another computer, install the small disc reader program there (Windows or Linux) and pair it with a code. Details, and what to do when the drive does not appear: [`deploy/README.md`](deploy/README.md).
 - **Damaged discs.** Unreadable parts are skipped first and tried again in smaller steps at the end, which can take hours on a bad disc. Stop whenever you like: what was read stays on the server. "Try the damaged parts again" works later too, also in another drive, which often reads what the first one could not.
-- **What you get.** The file list marks every file as whole or partly recovered. Download single files, everything as a ZIP, or the image itself. A notice appears when parts of the disc's directory could not be read, because files may then be missing from the list.
+- **Photos.** When the disc is read, its photos are compared with what is already in ImmaScan or was exported before, and only new ones are offered. [Importing them](#photos-from-a-disc) is described below.
+- **Files.** The file list marks every file as whole or partly recovered. Download single files, everything as a ZIP, or the image itself. A notice appears when parts of the disc's directory could not be read, because files may then be missing from the list.
 - **Disk space.** An image takes the size of the disc (up to 700 MB for a CD, 8.5 GB for a DVD) until you delete the disc on the Disc page. Images are kept in `data/discs/`, so a backup of `./data` includes them.
-- **Not yet.** Importing the photos and videos into ImmaScan, Video CD tracks, and the disc reader program for macOS. Copy-protected films and music CDs are not read.
+- **Not yet.** Importing videos, Video CD tracks, and the disc reader program for macOS. Copy-protected films and music CDs are not read.
+
+#### Photos from a disc
+
+- **Accept all** takes date, place and camera from the files and marks the photos Ready. Photos whose camera date looks wrong (a clock that was never set, a date in the future) wait in Review. The same button above the list of discs does it for every disc, each into an album with the disc's name.
+- **Review one by one** changes nothing by itself: Review shows what the camera noted, to apply or dismiss.
+- **The picture is not changed.** A disc photo has no split step, and it is exported as the file it was, in its own format, with your date, place, people and keywords added. Only when you correct its colours or dust is a new JPEG or TIFF made. BMP and GIF pictures are sent as PNG, because they cannot hold a date.
+- **Exact copies** are skipped, also when you exported or deleted the photo before. Deleted ones can be brought back with a checkbox. The same picture saved in another size or quality is another file: it comes in and is shown as a possible duplicate.
+- **Damaged photos** come in as far as they were recovered, marked "Partly recovered". When another try or another disc brings the whole file, it takes the damaged one's place, unless you exported the photo already; then it comes in as a new one.
+- **Deleting the disc** keeps the imported photos. The page says when you have exported or deleted every photo of a disc, so that the image can go.
+
+Limits:
+
+- **Formats.** JPEG, PNG, TIFF, BMP and GIF. Animated GIFs are not imported.
+- **Size.** Up to 128 megapixels; progressive JPEGs and interlaced PNGs up to 64, BMP and GIF up to 50. In low-memory mode up to 24, progressive JPEGs up to 8 (6 when the camera noted that it was turned) and GIF up to 16. Files with more than three colour values of 8 bits per pixel (CMYK, 16-bit) may have fewer. On a board with 512 MB, correcting a progressive JPEG close to that limit can use up the memory: the job fails and can be retried, or the app restarts and tries again.
+- **TIFF.** One that holds its picture as a single large progressive JPEG (rare) may have about 35 megapixels, 10 in low-memory mode. Only the first page is shown.
+- **Too large or not readable.** Such files stay on the disc's list with the reason and can be downloaded. What was too large in low-memory mode is tried again by the next import without it.
+- **Changed dates, places and names.** When you change or remove the date or place of a disc photo, replace its caption, or leave names out of the export, no old copy of them may stay hidden in the file. Its metadata is then written anew: camera settings, copyright and keywords stay; the camera maker's private notes, small preview pictures, a second picture in the file and tags ImmaScan does not know are left out. A TIFF whose old tags cannot be removed is sent as a PNG.
 
 ### Offline places and maps
 
@@ -514,7 +536,7 @@ These come from simulations on an amd64 PC (memory caps, estimated speed), not f
 
 **On a Zero 2 W:**
 
-- Use the 64-bit Raspberry Pi OS Lite. In a simulation with 320 MB for the container and no swap, 54 jobs (nine A4 pages at 300 dpi with 18 photos, logging in meanwhile) ran without running out of memory; the most in use was about 270 MB, and about 300 MB when colours and face boxes were changed in Review while photos rendered. In a harder test (constant changes in Review during eight page imports) one photo render ran out of memory; the app went on, and such a job can be started again on the Jobs page. The margin is thin, so keep other programs off the board. Swap or zram on the host gives more room; that is your system's setting, not ImmaScan's.
+- Use the 64-bit Raspberry Pi OS Lite. In a simulation with 320 MB for the container and no swap, 54 jobs (nine A4 pages at 300 dpi with 18 photos, logging in meanwhile) ran without running out of memory; the most in use was about 270 MB, and about 300 MB when colours and face boxes were changed in Review while photos rendered. In a harder test (constant changes in Review during eight page imports) one photo render ran out of memory; the app went on, and such a job can be started again on the Jobs page. A disc with 200 photos of 8 megapixels was imported and analysed with at most 290 MB in use; the one job that ran out of memory there, on one of the two largest photos, went through at the second try, which it makes on its own. The margin is thin, so keep other programs off the board. Swap or zram on the host gives more room; that is your system's setting, not ImmaScan's.
 - Scan at 300 dpi. One A4 page at 600 dpi fitted in the simulation, with less room to spare.
 - Be patient: splitting a page was estimated at 4 to 9 seconds, and low-memory mode itself, which trades speed for memory, was not timed.
 - Set `IMMASCAN_FACE_RUNNER=0` in `.env`, and do not use the `worker` container.
@@ -548,7 +570,7 @@ The `drivers` container runs with no network at all; you download Epson's files 
 **Face data.** Face recognition produces biometric data of identifiable people, often relatives who did not agree to it. For a private family archive on your own hardware, the household exemption applies (GDPR Art. 2(2)(c), KVKK Art. 28(1)(a)). If you run ImmaScan for others (a studio, an association), you are the controller and must get consent yourself. Erasure is built in:
 
 - Deleting a person removes their samples, crops and embeddings.
-- Settings has "Delete all face data".
+- Settings has "Delete all face data". A partly recovered disc photo that a better copy completes later is searched for faces again, like a newly imported one.
 - Cleanup after export removes unnamed faces with their photo.
 - The export option "Leave out face regions and person names" keeps names out of the files.
 
@@ -570,6 +592,7 @@ cat > compose.override.yaml <<'YAML'
 services:
   immascan:
     user: "1000:1000"   # your uid:gid, so ./data and ./export need no chown
+  ripper: {user: "1000:1000"}   # the same: the disc reader reads a key the app writes
 YAML
 echo IMMASCAN_TAG=latest > .env
 ./immascan-update.sh        # pulls the image and writes compose.yaml

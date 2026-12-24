@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use serde::Serialize;
 
+use crate::carve::{self, Claimed};
 use crate::info::{DiscInfo, Track, TrackKind};
 use crate::map::{SectorMap, State};
 use crate::{SECTOR, iso9660, udf};
@@ -29,7 +30,7 @@ pub(crate) const DIRECTORY_UNREADABLE: &str = "directory_unreadable";
 pub(crate) const FILE_UNREADABLE: &str = "file_unreadable";
 pub(crate) const OUTDATED_DATA: &str = "outdated_data";
 const DIRECTORY_LOOP: &str = "directory_loop";
-const LIMIT_REACHED: &str = "limit_reached";
+pub(crate) const LIMIT_REACHED: &str = "limit_reached";
 const LAST_SESSION_UNREADABLE: &str = "last_session_unreadable";
 pub(crate) const SESSION_UNREADABLE: &str = "session_unreadable";
 
@@ -46,6 +47,9 @@ pub struct Entry {
     pub extents: Vec<(Option<u64>, u64)>,
     /// `(offset in the file, length)` of what is lost, sorted and merged.
     pub bad: Vec<(u64, u64)>,
+    /// Found by its content; no directory names it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub carved: bool,
 }
 
 /// The last line of the manifest.
@@ -60,7 +64,8 @@ pub struct Summary {
 /// Lists the files of the newest session that has any, then those that only an earlier session has, under
 /// `session N/`: many discs were burned session by session without taking over what was there.
 /// Of a session's file systems the one with the most files wins; with equal numbers UDF, then Joliet, then
-/// plain ISO 9660 with Rock Ridge names.
+/// plain ISO 9660 with Rock Ridge names. When this list is known to be incomplete, the photos in what is left
+/// of the disc follow under `found/`; on a healthy disc those would be the ones somebody deleted.
 ///
 /// What is damaged is known from `map`. An error of the image file itself is an error, not damage; the entries
 /// before it are then worthless.
@@ -81,6 +86,7 @@ pub fn index(
     let mut listed = 0;
     // the files of newer sessions
     let mut known: HashSet<(u64, u64)> = HashSet::new();
+    let mut claimed = Claimed::new(disc.sectors);
     for (i, &start) in sessions.iter().enumerate().rev().take(MAX_SESSIONS) {
         let newest = i + 1 == sessions.len();
         let end = sessions.get(i + 1).copied().unwrap_or(disc.sectors);
@@ -159,6 +165,7 @@ pub fn index(
         };
         let mut new = Vec::new();
         walk(&*fs, &mut disc, &folder, &mut |entry| {
+            claimed.add(&entry);
             let key = identity(&entry, &folder);
             if known.contains(&key) {
                 return;
@@ -187,6 +194,13 @@ pub fn index(
     }
     if filesystem.is_none() {
         warnings.insert(SESSION_UNREADABLE);
+    }
+    if warnings.iter().any(|w| *w != LIMIT_REACHED) {
+        // every sector once
+        disc.budget = disc.sectors.saturating_add(4096);
+        disc.warnings.clear();
+        carve::carve(&mut disc, claimed, MAX_ENTRIES - listed, out);
+        warnings.append(&mut disc.warnings);
     }
     match disc.error {
         Some(e) => Err(e),
@@ -266,14 +280,7 @@ fn walk(fs: &dyn Fs, disc: &mut Disc, folder: &str, out: &mut dyn FnMut(Entry)) 
             disc.warnings.insert(LIMIT_REACHED);
         } else if !child.is_dir {
             files += 1;
-            let node = child.node;
-            out(Entry {
-                path: path.clone(),
-                size: node.size,
-                mtime: node.mtime,
-                extents: node.extents,
-                bad: node.bad,
-            });
+            out(child.node.into_entry(path.clone()));
         } else if open.len() == MAX_DEPTH {
             disc.warnings.insert(LIMIT_REACHED);
         } else if seen.insert(child.node.key) {
@@ -313,6 +320,8 @@ pub(crate) struct Disc<'a> {
     img: &'a mut dyn Image,
     /// Sorted and merged: read, in a data track and inside the image file.
     good: Vec<Range<u64>>,
+    /// The data tracks inside the image file, by their start.
+    pub tracks: Vec<Range<u64>>,
     pub sectors: u64,
     budget: u64,
     pub warnings: BTreeSet<&'static str>,
@@ -328,7 +337,7 @@ impl<'a> Disc<'a> {
             Ok(len) => (len, None),
             Err(e) => (0, Some(e)),
         };
-        let end = len / BLOCK;
+        let end = (len / BLOCK).min(map.sectors());
         // sectors outside the data tracks are stored as good zeros
         let mut tracks: Vec<Range<u64>> = info
             .tracks
@@ -341,7 +350,7 @@ impl<'a> Disc<'a> {
         }
         tracks.sort_unstable_by_key(|t| t.start);
         let mut good: Vec<Range<u64>> = Vec::new();
-        for track in tracks {
+        for track in &tracks {
             let mut at = track.start.max(good.last().map_or(0, |g| g.end));
             while let Some(run) = map.next(at, State::Good) {
                 if run.start >= track.end {
@@ -360,6 +369,7 @@ impl<'a> Disc<'a> {
         Self {
             img,
             good,
+            tracks,
             sectors: map.sectors(),
             budget: 0,
             warnings: BTreeSet::new(),
@@ -436,6 +446,17 @@ impl Node {
             extents: Vec::new(),
             bad: Vec::new(),
             len: 0,
+        }
+    }
+
+    pub fn into_entry(self, path: String) -> Entry {
+        Entry {
+            path,
+            size: self.size,
+            mtime: self.mtime,
+            extents: self.extents,
+            bad: self.bad,
+            carved: false,
         }
     }
 

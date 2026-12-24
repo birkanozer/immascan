@@ -1,11 +1,13 @@
+import shutil
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import onnxruntime
 import pytest
 import pyvips
 from fastapi.testclient import TestClient
-from immascan_api import cleanup, faces, jobs
+from immascan_api import cleanup, faces, imaging, jobs
 from immascan_api.models import FaceEmbedding, FaceSample, Job, Person, Photo, PhotoFace, Scan
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
@@ -94,6 +96,25 @@ def test_detect_finds_the_face_and_the_embedding_is_stable() -> None:
     assert float(vec @ manual) > 0.8  # a hand-drawn box lands on the same face
 
 
+def test_low_memory_mode_finds_the_same_faces(monkeypatch: pytest.MonkeyPatch) -> None:
+    """There YuNet runs in ONNX Runtime, and its answers are decoded here, not by OpenCV."""
+    face = pyvips.Image.new_from_file(str(FIXTURE))
+    group = pyvips.Image.black(1099, 850, bands=3).copy(interpretation="srgb")
+    for x, y, scale in ((10, 20, 0.7), (500, 60, 0.3), (505, 480, 0.25), (800, 90, 0.33)):
+        group = group.insert(face.resize(scale), x, y)
+    counts = []
+    for img in (face, group, group.rot90(), group.crop(0, 0, 33, 31), group.resize(0.3)):
+        bgr = np.ascontiguousarray(img.numpy()[..., ::-1])
+        monkeypatch.setenv("IMMASCAN_LOW_MEMORY", "0")
+        usual = imaging.yunet_rows(bgr)
+        monkeypatch.setenv("IMMASCAN_LOW_MEMORY", "1")
+        lean = imaging.yunet_rows(bgr)
+        assert lean.dtype == usual.dtype and lean.shape == usual.shape
+        np.testing.assert_allclose(lean, usual, atol=0.01)
+        counts.append(len(usual))
+    assert counts[0] == 1 and counts[1] >= 3 and counts[3] == 0
+
+
 @needs_sface
 def test_low_memory_mode_embeds_the_same_vector(monkeypatch: pytest.MonkeyPatch) -> None:
     """It runs SFace in ONNX Runtime; samples from both modes are compared with each other."""
@@ -105,6 +126,33 @@ def test_low_memory_mode_embeds_the_same_vector(monkeypatch: pytest.MonkeyPatch)
     lean = faces.embed(None, faces.SFACE_ID, crop)  # type: ignore[arg-type]
     faces._load_sface.cache_clear()
     np.testing.assert_allclose(lean, usual, atol=1e-5)
+
+
+@needs_sface
+def test_low_memory_mode_maps_the_split_weights(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The image build splits SFace; the vector is that of the whole file."""
+    monkeypatch.setenv("IMMASCAN_LOW_MEMORY", "1")
+    path = tmp_path / faces.SFACE_FILE
+    shutil.copy(faces.sface_path() or "", path)
+    crop = np.random.default_rng(1).integers(0, 256, (112, 112, 3), np.uint8)
+    faces._load_sface.cache_clear()
+    whole = faces._load_sface(path)(crop)
+    faces.split_sface(path)
+    assert path.with_suffix(".split.onnx").stat().st_size < 1 << 20  # the graph alone
+    opened: list[str] = []
+    create = onnxruntime.InferenceSession
+    monkeypatch.setattr(
+        onnxruntime,
+        "InferenceSession",
+        lambda p, *a, **kw: (opened.append(p), create(p, *a, **kw))[1],
+    )
+    faces._load_sface.cache_clear()
+    split = faces._load_sface(path)(crop)
+    faces._load_sface.cache_clear()
+    assert opened == [str(path.with_suffix(".split.onnx"))]
+    np.testing.assert_array_equal(split, whole)
 
 
 @needs_sface

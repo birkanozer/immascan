@@ -5,7 +5,9 @@ import {useState, useSyncExternalStore} from 'react';
 import {Err} from '@/components/err';
 import {api} from '@/lib/api';
 import {errorKey} from '@/lib/errors';
-import {ExportRow, inFlight, summary} from '@/lib/export';
+import {useAlbums} from '@/lib/albums';
+import {canRetry, inFlight, type SendSummary, summary} from '@/lib/export';
+import {useAlbumName} from './album-picker';
 import {useTargets} from './export-targets';
 
 type Candidate = {
@@ -15,9 +17,10 @@ type Candidate = {
   date_from: string | null;
   date_text: string | null;
   place_name: string | null;
+  digital: boolean; // from a disc
 };
-type Row = ExportRow & {attempts: number; error: string | null};
-type Started = {job_id: string; exports: Row[]};
+
+const SHOWN = 200; // photos listed before "Show all"
 
 const JOB_KEY = 'export-job';
 const subscribeJob = (cb: () => void) => {
@@ -29,7 +32,14 @@ export function ExportSend() {
   const t = useTranslations();
   const qc = useQueryClient();
   const targets = useTargets();
-  const candidates = useQuery({queryKey: ['candidates'], queryFn: () => api<Candidate[]>('/exports/candidates')});
+  const albums = useAlbums();
+  const albumName = useAlbumName();
+  const [album, setAlbum] = useState(''); // '': of all albums
+  const [all, setAll] = useState(false);
+  const candidates = useQuery({
+    queryKey: ['candidates', album],
+    queryFn: () => api<Candidate[]>(`/exports/candidates${album && `?album=${album}`}`),
+  });
   const [picked, setPicked] = useState<Set<string> | null>(null); // null: the ready ones
   const [targetId, setTargetId] = useState('');
   const [format, setFormat] = useState<'jpeg' | 'tiff'>('jpeg');
@@ -47,7 +57,7 @@ export function ExportSend() {
 
   const start = useMutation({
     mutationFn: () =>
-      api<Started>('/exports', 'POST', {
+      api<{job_id: string}>('/exports', 'POST', {
         photo_ids: [...selected],
         target_id: target,
         options: {
@@ -65,15 +75,15 @@ export function ExportSend() {
   const job = useQuery({
     queryKey: ['job', jobId],
     enabled: jobId !== null,
-    queryFn: () => api<{status: string}>(`/jobs/${jobId}`),
+    queryFn: () => api<{status: string; error: string | null}>(`/jobs/${jobId}`),
     refetchInterval: (q) => (q.state.data?.status === 'queued' || q.state.data?.status === 'running' ? 2000 : false),
   });
   const active = !job.isError && (!job.data || job.data.status === 'queued' || job.data.status === 'running');
   const progress = useQuery({
     queryKey: ['exports', jobId],
     enabled: jobId !== null,
-    queryFn: async () => (await api<{items: Row[]}>(`/exports?limit=2000&job_id=${jobId}`)).items,
-    refetchInterval: (q) => (active || inFlight(q.state.data ?? []) ? 2000 : false),
+    queryFn: () => api<SendSummary>(`/exports/summary?job_id=${jobId}`),
+    refetchInterval: (q) => (active || inFlight(q.state.data) ? 2000 : false),
   });
   const retry = useMutation({
     mutationFn: (id: string) => api(`/jobs/${id}/retry`, 'POST'),
@@ -82,15 +92,36 @@ export function ExportSend() {
       qc.invalidateQueries({queryKey: ['exports', jobId]});
     },
   });
-  const rows = progress.data ?? [];
-  const count = summary(rows);
+  const sent = progress.data;
+  const count = sent && summary(sent);
 
   return (
     <section>
       <h2>{t('export.photos')}</h2>
-      {list.length === 0 && <p>{t('export.noPhotos')}</p>}
+      {albums.data && albums.data.length > 1 && (
+        <label>
+          {t('albums.album')}
+          <select
+            value={album}
+            onChange={(e) => {
+              setAlbum(e.target.value);
+              setPicked(null); // only photos in the list are sent
+              setAll(false);
+            }}
+          >
+            <option value="">{t('export.allAlbums')}</option>
+            {albums.data.map((a) => (
+              <option key={a.id} value={a.id}>
+                {albumName(a)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <Err error={candidates.error} />
+      {candidates.data && list.length === 0 && <p>{t('export.noPhotos')}</p>}
       <ul>
-        {list.map((c) => (
+        {(all ? list : list.slice(0, SHOWN)).map((c) => (
           <li key={c.id}>
             <label>
               <span>
@@ -110,6 +141,12 @@ export function ExportSend() {
           </li>
         ))}
       </ul>
+      {!all && list.length > SHOWN && (
+        <button type="button" className="btn" onClick={() => setAll(true)}>
+          {t('export.showAll', {count: list.length})}
+        </button>
+      )}
+      <p aria-live="polite">{t('export.picked', {count: selected.size})}</p>
       <h3>{t('export.options')}</h3>
       <label>
         {t('export.target')}
@@ -149,34 +186,32 @@ export function ExportSend() {
           {t('export.stripFaces')}
         </span>
       </label>
+      {list.some((c) => c.digital && selected.has(c.id)) && <p className="hint">{t('export.originals')}</p>}
       <Err error={start.error} />
       <button type="button" className="btn primary" disabled={!target || selected.size === 0 || start.isPending} onClick={() => start.mutate()}>
         {t('export.send')}
       </button>
       <Err error={retry.error} />
-      {jobId && (
+      {jobId && sent && count && (
         <div>
           <h3>{t('export.progress')}</h3>
-          {rows.length === 0 && job.data?.status === 'done' ? (
-            <p role="status">{t('export.cleaned')}</p>
-          ) : (
-            <>
-              <p aria-live="polite">{t('export.summary', count)}</p>
-              <ul>
-                {rows.map((r) => {
-                  const c = list.find((x) => x.id === r.photo_id);
-                  return (
-                    <li key={r.id}>
-                      {c ? label(c) : r.photo_id}: {t(`export.status.${r.status}`)}
-                      {r.error && <span> ({t(errorKey(r.error))})</span>}{' '}
-                      <small>{t('export.attempts', {count: r.attempts})}</small>
-                    </li>
-                  );
-                })}
-              </ul>
-            </>
+          <progress aria-label={t('export.progress')} value={count.done + count.failed} max={count.total} />
+          <p aria-live="polite">{t('export.summary', count)}</p>
+          {sent.errors.length > 0 && (
+            <ul>
+              {sent.errors.map((r) => {
+                const c = list.find((x) => x.id === r.photo_id);
+                return (
+                  <li key={r.id}>
+                    {c ? label(c) : r.photo_id}: {t('export.status.failed')} ({t(errorKey(r.error))}) {r.error === 'old_file_left' && <code>{r.remote_ref}</code>} <small>{t('export.attempts', {count: r.attempts})}</small>
+                  </li>
+                );
+              })}
+            </ul>
           )}
-          {count.failed > 0 && !active && !inFlight(rows) && (
+          {count.failed > sent.errors.length && <p>{t('export.moreFailed', {count: count.failed - sent.errors.length})}</p>}
+          {job.data?.error !== 'export_failed' && <Err error={job.data?.error} />}
+          {canRetry(job.data) && (
             <button type="button" className="btn" disabled={retry.isPending} onClick={() => retry.mutate(jobId)}>
               {t('export.retry')}
             </button>

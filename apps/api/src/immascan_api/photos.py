@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
@@ -22,8 +23,8 @@ from immascan_api import (
 )
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
-from immascan_api.db import Db
-from immascan_api.models import Job, JobStatus, Photo
+from immascan_api.db import Db, now
+from immascan_api.models import Job, JobStatus, KnownFile, Photo, PhotoOriginal
 from immascan_api.photo_meta import BatchIn, DateIn, MetaOut, PhotoMetaIn
 
 router = APIRouter(prefix="/api/photos", tags=["photos"], dependencies=[Depends(require_session)])
@@ -36,9 +37,26 @@ class PrintedOut(BaseModel):
     date_line: str | None
 
 
+class OriginalOut(BaseModel):
+    """The file a disc photo came as, and what its tags said."""
+
+    name: str
+    disc_id: str | None  # null: the disc was deleted
+    format: str
+    taken_at: str | None
+    file_date: str | None
+    camera: str | None
+    lat: float | None
+    lon: float | None
+    doubtful: bool  # the camera's clock was probably wrong
+    hint: bool  # date and place are offered: not applied or dismissed yet
+    damaged: bool  # partly recovered
+    carved: bool  # found without a file name
+
+
 class PhotoOut(MetaOut):
     id: str
-    scan_id: str
+    scan_id: str | None  # null: a photo from a disc
     index: int
     rotation: int
     orientation_unsure: bool
@@ -48,12 +66,32 @@ class PhotoOut(MetaOut):
     updated_at: str
     colour: restore.ColourOut
     dust: restore.DustOut
-    rendered: bool  # a render matches the settings; until then `preview` is the master
+    # a render matches the settings (an untouched disc photo needs none); until then `preview` is
+    # the master
+    rendered: bool
     duplicate_of: str | None
     duplicate_level: str | None
     duplicate_reason: str | None  # hash, embedding or both
     printed: PrintedOut | None  # text on the print's border (m30): a hint, never applied here
     printed_pending: bool  # the border is still to be read: Review keeps polling
+    original: OriginalOut | None  # null: cut from a scan
+
+
+def _original(o: PhotoOriginal) -> OriginalOut:
+    return OriginalOut(
+        name=o.path.rpartition("/")[2],
+        disc_id=o.disc_id,
+        format=o.format,
+        taken_at=o.taken_at,
+        file_date=o.file_date,
+        camera=o.camera,
+        lat=o.lat,
+        lon=o.lon,
+        doubtful=o.doubtful,
+        hint=o.hint_open,
+        damaged=o.damaged_bytes > 0,
+        carved=o.carved,
+    )
 
 
 def out(p: Photo) -> PhotoOut:
@@ -70,12 +108,13 @@ def out(p: Photo) -> PhotoOut:
         # colour not decided yet (first render pending) shows as off
         colour=restore.ColourOut.model_validate(p.colour or {"enabled": False}),
         dust=restore.DustOut.model_validate(p.dust or {}),
-        rendered=p.render_path is not None,
+        rendered=p.render_path is not None or restore.untouched(p),
         duplicate_of=p.duplicate_of,
         duplicate_level=p.duplicate_level,
         duplicate_reason=p.duplicate_reason,
         printed=PrintedOut.model_validate(p.printed) if p.printed else None,
         printed_pending=p.printed_pending,
+        original=_original(p.original) if p.original else None,
         **dict(photo_meta.meta_out(p)),
     )
 
@@ -90,11 +129,14 @@ def list_photos(
     db: Db,
     status: Annotated[list[Status] | None, Query()] = None,
     album: str | None = None,
+    disc: str | None = None,
+    unsure: bool = False,
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
     cursor: str | None = None,
 ) -> PhotoPage:
     """Oldest first (scan order, UUIDv7 ids); `cursor` is the last id seen. `status` may repeat;
-    `album` is an album id or `default`."""
+    `album` is an album id or `default`; `disc` a disc's id; `unsure`: only those that may be
+    turned wrongly."""
     stmt = select(Photo).order_by(Photo.id).limit(limit + 1)
     if status:
         stmt = stmt.where(Photo.status.in_(status))
@@ -104,6 +146,12 @@ def list_photos(
             if album == photo_meta.DEFAULT_ALBUM
             else Photo.album_id == album
         )
+    if disc is not None:
+        stmt = stmt.where(
+            Photo.id.in_(select(PhotoOriginal.photo_id).where(PhotoOriginal.disc_id == disc))
+        )
+    if unsure:
+        stmt = stmt.where(Photo.orientation_unsure)
     if cursor:
         stmt = stmt.where(Photo.id > cursor)
     rows = list(db.scalars(stmt))
@@ -230,7 +278,7 @@ def _delete(db: Session, ids: list[str]) -> None:
         Job.kind.not_in(jobs.LOW),
         Job.payload["photo_id"].as_string().in_(ids),
     )
-    recut = any(split._busy(db, scan_id) for scan_id in {p.scan_id for p in rows})
+    recut = any(split._busy(db, scan_id) for scan_id in {p.scan_id for p in rows if p.scan_id})
     if any(p.status == "processing" for p in rows) or db.scalar(running) is not None or recut:
         raise HTTPException(409, "photo_processing")
     if len(cleanup.settled(db, ids)) != len(ids):
@@ -241,6 +289,13 @@ def _delete(db: Session, ids: list[str]) -> None:
     if db.scalar(running) is not None:
         db.rollback()
         raise HTTPException(409, "photo_processing")
+    # a file the user threw out does not come back from the next disc; an exported one stays that
+    if files := {p.original.sha256 for p in rows if p.original}:
+        db.execute(
+            insert(KnownFile)
+            .values([{"sha256": f, "why": "deleted", "at": now()} for f in files])
+            .on_conflict_do_nothing()
+        )
     # shortcut: a job queued in between can still find its photo gone (its handler returns
     # quietly); upgrade if more than one user
     cleanup.clear_photos(db, Settings.from_env().data, ids, any_status=True)
@@ -267,10 +322,30 @@ def get_image(
 ) -> Response:
     """JPEG, rotation applied. `original` is the master, `preview` the processed photo (the
     master until the render job is done), both screen-sized; `render` is the full-resolution
-    render file as stored, 409 `render_pending` until a render for the current settings exists."""
+    render file as stored, 409 `render_pending` until a render for the current settings exists.
+    The `render` of an untouched disc photo is its file, which browsers turn by its EXIF; when it
+    cannot be shown that way (a TIFF, a further turn), its preview."""
     photo = _get(db, photo_id)
     data = Settings.from_env().data
-    if variant == "render":
+    file, untouched = photo.original, restore.untouched(photo)
+    if untouched and file and not photo.rotation:
+        # not every browser turns a PNG
+        whole = file.format == "jpeg" or (file.format == "png" and file.orientation == 1)
+        if variant == "render" and whole:
+            return FileResponse(
+                data / photo.master_path,
+                media_type=f"image/{file.format}",
+                headers={
+                    "Cache-Control": "private, max-age=31536000",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+        return FileResponse(
+            data / "photos" / photo.id / "preview.jpg",
+            media_type="image/jpeg",
+            headers={"Cache-Control": "no-cache"},
+        )
+    if variant == "render" and not untouched:
         # the stored render (a rotated JPEG), never the pipeline run inside a request
         path = data / (photo.render_path or "")
         if not photo.render_path or not path.is_file():

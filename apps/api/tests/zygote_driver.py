@@ -1,9 +1,9 @@
 """Runs jobs through low-memory mode's zygote in a fresh process (test_lowmem starts it): the zygote
 must fork from a single-threaded process, which a pytest worker is not.
 
-`python zygote_driver.py DATA_DIR basic|soak|fork_fails|zygote_dies|stop` prints one JSON object:
-each job's kind, status and error, plus what the handlers wrote. Exits non-zero when the jobs do not
-finish in time."""
+`python zygote_driver.py DATA_DIR basic|again|soak|fork_fails|zygote_dies|stop|render` prints
+one JSON object: each job's kind, status and error, plus what the handlers wrote. Exits non-zero
+when the jobs do not finish in time."""
 
 import asyncio
 import errno
@@ -16,9 +16,10 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from immascan_api import jobs, main, zygote  # noqa: F401  main registers every handler
+import pyvips
+from immascan_api import decode, jobs, main, photos, restore, zygote  # noqa: F401  main: handlers
 from immascan_api.db import make_engine, migrate
-from immascan_api.models import Job
+from immascan_api.models import Job, Photo, PhotoOriginal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -62,6 +63,14 @@ def sleepy(payload: dict[str, Any]) -> None:
     note(payload, "slept")
 
 
+def again(payload: dict[str, Any]) -> None:
+    """Gives the worker back once, then finishes."""
+    first = not (DATA / "notes.txt").exists()
+    note(payload, "slice")
+    if first:
+        raise jobs.Again
+
+
 def slow(payload: dict[str, Any]) -> None:
     note(payload, "started")
     time.sleep(1.5)
@@ -73,7 +82,7 @@ def note(payload: dict[str, Any], text: str) -> None:
         f.write(f"{payload['n']} {payload['_job'][0]} {text}\n")
 
 
-HANDLERS = {f.__name__: f for f in (boom, lost, die, killed, cached, env, sleepy, slow)}
+HANDLERS = {f.__name__: f for f in (boom, lost, die, killed, cached, env, sleepy, slow, again)}
 
 
 def scenario(name: str) -> list[str]:
@@ -85,6 +94,8 @@ def scenario(name: str) -> list[str]:
         return []
     if name == "stop":
         return ["slow"]
+    if name == "again":
+        return ["again"]
     kinds = ["sleepy", "noop", "boom", "die", "cached", "env", "killed", "lost", "sleepy", "noop"]
     return [kinds[i % len(kinds)] for i in range(50)]
 
@@ -140,8 +151,77 @@ async def run(engine: Any, workers: int, total: int, kill: int | None = None) ->
         await asyncio.gather(task, return_exceptions=True)
 
 
+process = restore.process
+
+
+def too_much(data: Path, photo: Photo) -> pyvips.Image:
+    """`restore.process`; with dust, the OOM killer comes."""
+    note({"n": "-", "_job": "-"}, "render")
+    if photo.dust and photo.dust["enabled"]:
+        os.kill(os.getpid(), signal.SIGKILL)
+    return process(data, photo)
+
+
+def killed_render(engine: Any) -> dict[str, Any]:
+    """A disc photo gets a render, then settings whose render is killed: what is left of it at
+    each step."""
+    folder = DATA / "photos" / "disc"
+    folder.mkdir(parents=True)
+    master = folder / "original-0123456789ab.jpg"
+    grey = pyvips.Image.gaussnoise(300, 200, mean=128, sigma=20).cast("uchar")
+    grey.bandjoin([grey, grey]).copy(interpretation="srgb").jpegsave(str(master))
+    size = decode.make_preview(master, folder / "preview.jpg")
+    pyvips.Image.black(300, 200).pngsave(str(folder / "dustmask.png"))
+    on = restore.ColourOut(enabled=True).model_dump()
+    dust = restore.DustOut(enabled=True, approved=True, mask=True).model_dump()
+    steps: dict[str, Any] = {}
+
+    def look(step: str, s: Session) -> None:
+        s.expire_all()
+        photo = s.scalars(select(Photo)).one()
+        steps[step] = {
+            "jobs": [[j.status, j.error] for j in s.scalars(select(Job).order_by(Job.id))],
+            "render": bool(photo.render_path),
+            "shown": photos.get_image(photo.id, s).status_code,
+        }
+
+    with Session(engine, expire_on_commit=False) as s:
+        file = PhotoOriginal(
+            path="A.JPG", sha256="0", size=1, width=size[0], height=size[1], format="jpeg",
+            analysed=2,
+        )  # fmt: skip
+        photo = Photo(
+            id="disc", index=0, rect={}, status="ready", original=file, colour=on,
+            master_path=str(master.relative_to(DATA)),
+        )  # fmt: skip
+        s.add(photo)
+        s.flush()
+        restore.enqueue_render(s, photo)
+        s.commit()
+        asyncio.run(run(engine, 1, 1))
+        look("rendered", s)
+        photo.dust = dust
+        restore.enqueue_render(s, photo)
+        s.commit()
+        asyncio.run(run(engine, 1, 2))
+        restore.queue_missing_renders(engine)  # the next start
+        look("killed", s)
+        job = s.scalars(select(Job).where(Job.status == "failed")).one()
+        jobs.retry_job(job.id, s)
+        asyncio.run(run(engine, 1, 2))
+        look("again", s)
+        photo.dust = None
+        restore.enqueue_render(s, photo)  # dust off: the render from before, from its file
+        s.commit()
+        look("dust off", s)
+        asyncio.run(run(engine, 1, 3))
+        look("end", s)
+    return steps
+
+
 def drive(name: str) -> None:
     jobs.HANDLERS.update(HANDLERS)
+    restore.process = too_much
     if name == "fork_fails":
         fail_first_job_fork()
     zygote.boot()  # the real start: refuses when a thread runs
@@ -151,6 +231,11 @@ def drive(name: str) -> None:
     DATA.mkdir(parents=True, exist_ok=True)
     engine = make_engine(DATA / "immascan.db")
     migrate(engine)
+    if name == "render":
+        steps = killed_render(engine)
+        notes = (DATA / "notes.txt").read_text().splitlines()
+        print(json.dumps({"steps": steps, "renders": len(notes), "alive": zygote.running() is z}))
+        return z.stop()
     kinds = scenario(name)
     add(engine, kinds)
     if name == "stop":

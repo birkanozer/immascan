@@ -12,6 +12,7 @@ from immascan_api import geo
 from immascan_api.db import _alembic, make_engine, migrate
 from immascan_api.models import (
     Base,
+    Disc,
     Export,
     ExportTarget,
     FaceEmbedding,
@@ -19,12 +20,13 @@ from immascan_api.models import (
     Person,
     Photo,
     PhotoFace,
+    PhotoOriginal,
     Place,
     Scan,
     Scanner,
     ScannerPath,
 )
-from sqlalchemy import Engine, inspect, text
+from sqlalchemy import Engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -32,7 +34,7 @@ TABLES = {
     "settings", "jobs", "scanners", "scanner_paths", "scans", "photos", "places", "people",
     "face_samples", "face_embeddings", "photo_faces", "export_targets", "exports", "export_hashes",
     "geo_packs", "geo_names", "tile_regions", "models", "albums", "orientation_log", "ocr_log",
-    "agents", "discs", "disc_files",
+    "agents", "discs", "disc_files", "photo_originals", "known_files",
 }  # fmt: skip
 
 
@@ -127,6 +129,36 @@ def test_deleting_a_sample_removes_its_embeddings(engine: Engine) -> None:
         s.flush()
         s.execute(text("DELETE FROM face_samples"))
         assert s.execute(text("SELECT count(*) FROM face_embeddings")).scalar() == 0
+
+
+def test_an_original_goes_with_its_photo_and_outlives_its_disc(engine: Engine) -> None:
+    with Session(engine) as s, s.begin():
+        disc = Disc(identity="i", media="cd", info={}, sector_bytes=2048, sectors=1)
+        s.add(disc)
+        s.flush()
+        for n in range(2):
+            s.add(
+                Photo(
+                    index=n,
+                    rect={},
+                    master_path="m",
+                    original=PhotoOriginal(
+                        disc_id=disc.id, path="A/1.JPG", sha256="0" * 64, size=1, format="jpeg",
+                        width=2, height=1, orientation=6, bad=[],
+                    ),
+                )
+            )  # fmt: skip
+    with Session(engine) as s, s.begin():
+        s.execute(text("DELETE FROM discs"))
+    with Session(engine) as s, s.begin():
+        first, second = s.scalars(select(Photo).order_by(Photo.index))
+        assert first.scan_id is None and first.original is not None
+        assert (first.original.disc_id, first.original.path) == (None, "A/1.JPG")
+        s.delete(first)  # as cleanup does, with the original loaded
+        s.flush()
+        assert s.scalars(select(PhotoOriginal.photo_id)).all() == [second.id]
+        s.execute(text("DELETE FROM photos"))
+        assert s.execute(text("SELECT count(*) FROM photo_originals")).scalar() == 0
 
 
 def test_dangling_reference_is_rejected(engine: Engine) -> None:
@@ -432,8 +464,12 @@ def test_0010_merges_by_serial_keeps_top_ranked_presets_and_downgrades(
             {"payload": json.dumps({"scanner_id": "s_escl", "scan_id": "scan1", "dpi": 300})},
         )
 
-    monkeypatch.setattr(immascan_api.db, "__file__", str(real))
-    migrate(engine)  # upgrade to 0010
+    # up to 0017: 0018 offers no downgrade
+    shutil.copytree(
+        real.parent / "migrations", tmp_path / "to17" / "migrations", ignore=from_revision("0018")
+    )
+    monkeypatch.setattr(immascan_api.db, "__file__", str(tmp_path / "to17" / "db.py"))
+    migrate(engine)
 
     with engine.connect() as c:
         scanners = c.execute(text("SELECT id, name, presets FROM scanners ORDER BY id")).all()
@@ -601,4 +637,78 @@ def test_0010_deduplicates_legacy_rows_sharing_sane_device_or_url(
             )["scanner_id"]
             == "s_url1"
         )
+    engine.dispose()
+
+
+def test_0018_keeps_rows_and_constraints_and_has_no_downgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The batch rebuild of photos (scan_id becomes nullable) loses no row and no constraint."""
+    real = Path(immascan_api.db.__file__)
+    shutil.copytree(
+        real.parent / "migrations", tmp_path / "migrations", ignore=from_revision("0018")
+    )
+    engine = make_engine(tmp_path / "old.db")
+    monkeypatch.setattr(immascan_api.db, "__file__", str(tmp_path / "db.py"))
+    migrate(engine)  # up to 0017
+
+    def shape() -> dict[str, object]:
+        insp = inspect(engine)
+        return {
+            "columns": {
+                c["name"]: {**c, "type": str(c["type"])} for c in insp.get_columns("photos")
+            },
+            "pk": insp.get_pk_constraint("photos"),
+            "checks": sorted(insp.get_check_constraints("photos"), key=lambda c: str(c["name"])),
+            "fks": sorted(insp.get_foreign_keys("photos"), key=lambda f: f["constrained_columns"]),
+            "indexes": sorted(insp.get_indexes("photos"), key=lambda i: str(i["name"])),
+        }
+
+    before = shape()
+    assert len(before["checks"]) == 3 and len(before["fks"]) == 3  # type: ignore[arg-type]
+    with engine.begin() as c:
+        for sql in (
+            "INSERT INTO scans (id, source, path, width, height, status, created_at)"
+            " VALUES ('s', 'import', 'a', 1, 1, 'split', 'n')",
+            'INSERT INTO photos (id, scan_id, "index", rect, master_path, rotation,'
+            " orientation_unsure, deskew_deg, date_kind, status, created_at, updated_at)"
+            " VALUES ('p', 's', 0, '{}', 'm', 90, 0, 0, 'year', 'review', 'n', 'n')",
+            "INSERT INTO face_samples (id, stage, crop_path, source_photo_id, created_at)"
+            " VALUES ('f', 'unknown', 'c', 'p', 'n')",
+            "INSERT INTO photo_faces (id, photo_id, box, sample_id, confirmed)"
+            " VALUES ('b', 'p', '{}', 'f', 1)",
+            "INSERT INTO export_targets (id, kind, name, config) VALUES ('t', 'folder', 't', '{}')",
+            "INSERT INTO exports (id, photo_id, target_id, status, attempts)"
+            " VALUES ('e', 'p', 't', 'done', 1)",
+            *(
+                "INSERT INTO discs (id, identity, media, info, sector_bytes, sectors, counts,"
+                f" created_at) VALUES ('{d}', '{d}', 'cd', '{{}}', 2048, 9, '{counts}', 'n')"
+                for d, counts in (("d", '{"photo": 3, "damaged": 2}'), ("new", "null"))
+            ),
+            *(
+                "INSERT INTO disc_files (id, disc_id, path, size, kind, extents, bad,"
+                " damaged_bytes)"
+                f" VALUES ('{size}{bad}', 'd', 'x', {size}, 'other', '[]', '[]', {bad})"
+                for size, bad in ((9, 9), (9, 1), (0, 0))
+            ),
+        ):
+            c.execute(text(sql))
+    monkeypatch.setattr(immascan_api.db, "__file__", str(real))
+    migrate(engine)
+
+    before["columns"]["scan_id"]["nullable"] = True  # type: ignore[index]
+    assert shape() == before
+    with Session(engine) as s:
+        photo = s.scalars(select(Photo)).one()
+        assert (photo.id, photo.scan_id, photo.rotation, photo.original) == ("p", "s", 90, None)
+        assert s.scalars(select(PhotoFace.photo_id)).all() == ["p"]
+        assert s.scalars(select(FaceSample.source_photo_id)).all() == ["p"]
+        assert s.scalars(select(Export.photo_id)).all() == ["p"]
+        counts = {d.id: d.counts for d in s.scalars(select(Disc))}
+        assert counts == {"d": {"photo": 3, "damaged": 2, "lost": 1}, "new": None}
+    cfg = _alembic()
+    with engine.connect() as conn:
+        cfg.attributes["connection"] = conn
+        with pytest.raises(NotImplementedError):
+            command.downgrade(cfg, "0017")
     engine.dispose()

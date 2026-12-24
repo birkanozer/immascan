@@ -113,6 +113,22 @@ def _get(db: Session, disc_id: str) -> Disc:
     return disc
 
 
+def open_jobs(db: Session, disc_id: str) -> set[str]:
+    """The kinds of the disc's jobs that wait or run."""
+    stmt = select(Job.kind).where(
+        Job.kind.in_(("disc_index", "disc_hash", "disc_import")),
+        Job.payload["disc_id"].as_string() == disc_id,
+        Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
+    )
+    return set(db.scalars(stmt))
+
+
+def _not_importing(db: Session, disc_id: str) -> None:
+    """Inside the disc's lock, as an import starts there."""
+    if "disc_import" in open_jobs(db, disc_id):
+        raise HTTPException(409, "disc_importing")
+
+
 def _sending(db: Session, disc_id: str, agent_id: str) -> Disc:
     """The disc, if sectors of it are taken from this agent: it reads it, or was stopped just now
     and has not posted `finish` yet."""
@@ -394,7 +410,8 @@ class Counts(BaseModel):
     photo: int = 0
     video: int = 0
     other: int = 0
-    damaged: int = 0
+    damaged: int = 0  # with the lost ones
+    lost: int = 0  # nothing of the file could be read
 
 
 class DiscOut(BaseModel):
@@ -523,6 +540,7 @@ def _read(disc_id: str, body: ReadIn, request: Request, db: Session, mode: str) 
         disc = _get(db, disc_id)
         if disc.want:
             raise HTTPException(409, "disc_busy")
+        _not_importing(db, disc_id)
         if disc.info["encrypted"]:
             raise HTTPException(409, "disc_encrypted")
         live: Live | None = request.app.state.agents.get(body.agent_id)
@@ -567,6 +585,7 @@ def delete(disc_id: str, db: Db) -> None:
         disc = _get(db, disc_id)
         if disc.want:
             raise HTTPException(409, "disc_busy")
+        _not_importing(db, disc_id)
         _late.pop(disc_id, None)
         disc_store.delete(_data(), disc_id)
         db.delete(disc)

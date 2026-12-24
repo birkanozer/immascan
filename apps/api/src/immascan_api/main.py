@@ -16,9 +16,11 @@ from starlette.staticfiles import StaticFiles
 from immascan_api import (
     agents,
     albums,
+    analyse,  # noqa: F401  registers its job
     auth,
     cleanup,
     disc_files,
+    disc_photos,
     discs,
     drivers,
     exports,
@@ -97,6 +99,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # skips running renders; the dispatcher re-queues this role's crash leftovers when it starts
     restore.queue_missing_renders(engine)
     restore.queue_retile(engine)  # masters cut before v0.8.0 (strip TIFFs), once
+    disc_files.queue_missing_hashes(engine)
+    if settings.dispatch == "api":  # else a worker container may be importing
+        disc_photos.sweep_all(engine)
     orientation.queue_first_benchmark(engine)  # which orientation model, once
     # dispatch=worker: a worker container runs the rest (`python -m immascan_api.worker`)
     only = Job.kind.in_(jobs.PINNED) if settings.dispatch == "worker" else None
@@ -155,6 +160,7 @@ def create_app() -> FastAPI:
     app.include_router(agents.agent_router)
     app.include_router(agents.router)
     app.include_router(discs.agent_router)
+    app.include_router(disc_photos.router)  # before discs: /discs/photos is no disc id
     app.include_router(discs.router)
     app.include_router(disc_files.router)
 

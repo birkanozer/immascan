@@ -5,12 +5,15 @@ zeros where a sector was never recovered.
 The index comes from a damaged disc somebody else may have burned, so it is checked line by line,
 and names are only made into paths for the zip (`entry_name`), never on this machine."""
 
+import hashlib
 import io
 import json
+import os
 import re
 import struct
 import subprocess
 import threading
+import time
 import zipfile
 from collections.abc import Buffer, Iterator
 from datetime import UTC, datetime
@@ -21,8 +24,8 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict
-from sqlalchemy import delete, insert, select
+from pydantic import BaseModel, ConfigDict, field_validator
+from sqlalchemy import Engine, String, cast, delete, exists, func, insert, select, update
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
@@ -30,7 +33,7 @@ from immascan_api import disc_store, jobs
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, new_id, now
-from immascan_api.jobs import JobError, JobLost
+from immascan_api.jobs import JobCancelled, JobError, JobLost
 from immascan_api.models import Disc, DiscFile, Job, JobStatus
 
 KINDS = {
@@ -42,9 +45,18 @@ BLOCK = 1 << 20
 INDEX_SECONDS = 1800
 MAX_FILES, MAX_LINE, MAX_OUTPUT = 1_000_000, 8 << 20, 256 << 20
 INSERT_ROWS = 1000
+HASH_ROWS = 200  # hashed per commit
+MAX_HASH = 2 << 30  # a file is read for its hash in one go; a larger one gets none
+HASH_BUDGET = 4  # times the image: what is hashed of one disc, whose entries may overlap
+INDEX_WAIT = 2.0  # seconds the hash job sleeps before it looks again for the index
 # names Windows keeps for devices, whatever the extension
 DEVICE = re.compile(r"con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³]", re.IGNORECASE)
 MAX_WARNINGS, WARNING = 32, re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+# a photo of which something was recovered; one that waits for its hash
+HASHABLE = (DiscFile.kind == "photo", DiscFile.size > DiscFile.damaged_bytes)
+TOO_LARGE_LOWMEM = "too_large_lowmem"  # an import error: perhaps not without low-memory mode
+UNHASHED = (DiscFile.sha256.is_(None), DiscFile.import_error.is_(None))
 
 type Spans = list[list[Any]]  # [offset, length]
 
@@ -133,15 +145,21 @@ def row(doc: dict[str, Any], image_bytes: int) -> dict[str, Any]:
         bad = [[a, min(n, size - a)] for a, n in bad if a < size]
         if lengths(extents) > size:
             raise ValueError("more bytes than the disc has")
+    if type(carved := doc.get("carved", False)) is not bool:
+        raise ValueError("not a flag")
     name = path.encode("utf-8", "replace").decode()  # JSON can smuggle half a surrogate pair
+    kind = KIND.get(name.rpartition(".")[2].lower(), "other")
+    if re.split(r"[\\/]", name)[-1].startswith("._"):  # a Mac side file: no picture inside
+        kind = "other"
     return {
         "path": name,
         "size": size,
         "mtime": when(doc.get("mtime")),
-        "kind": KIND.get(name.rpartition(".")[2].lower(), "other"),
+        "kind": kind,
         "extents": extents,
         "bad": bad,
         "damaged_bytes": lengths(bad),
+        "carved": carved,
     }
 
 
@@ -185,6 +203,35 @@ def overtaken(db: Session, payload: dict[str, Any]) -> bool:
     return db.scalar(later.limit(1)) is not None
 
 
+def fingerprint(*what: Any) -> bytes:
+    """32 bytes that are equal for equal values: rows are compared without holding their lists."""
+    return hashlib.sha256(json.dumps(what).encode()).digest()
+
+
+def queue_hash(db: Session, disc_id: str) -> None:
+    """A `disc_hash` job for the disc unless one waits: it reads the rows only when it runs."""
+    waiting = select(Job.id).where(
+        Job.kind == "disc_hash",
+        Job.payload["disc_id"].as_string() == disc_id,
+        Job.status == JobStatus.QUEUED,
+    )
+    if db.scalar(waiting.limit(1)) is None:
+        db.add(Job(kind="disc_hash", payload={"disc_id": disc_id}))
+
+
+def queue_missing_hashes(engine: Engine) -> None:
+    """At start: a hash job for each disc with photos that wait for one and no job that will see
+    to it. Discs read before m36 have none, and a cancelled or failed job left its rest."""
+    coming = select(Job.payload["disc_id"].as_string()).where(
+        Job.kind.in_(("disc_index", "disc_hash")),  # an index queues the hash job itself
+        Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
+    )
+    rest = exists().where(DiscFile.disc_id == Disc.id, *HASHABLE, *UNHASHED)
+    with Session(engine) as db, db.begin():
+        for disc_id in db.scalars(select(Disc.id).where(rest, Disc.id.not_in(coming))).all():
+            queue_hash(db, disc_id)
+
+
 def index_job(payload: dict[str, Any]) -> None:
     """Job handler: replaces the disc's file list."""
     settings, disc_id = Settings.from_env(), payload["disc_id"]
@@ -198,10 +245,11 @@ def index_job(payload: dict[str, Any]) -> None:
         run_indexer(folder, manifest)
         image_bytes = disc_store.image(settings.data, disc_id).stat().st_size
         warnings: list[str] = []
-        counts = {"photo": 0, "video": 0, "other": 0, "damaged": 0}
+        counts = {"photo": 0, "video": 0, "other": 0, "damaged": 0, "lost": 0}
         for r in rows(manifest, image_bytes, warnings):  # all of it is valid before the first write
             counts[r["kind"]] += 1
             counts["damaged"] += r["damaged_bytes"] > 0
+            counts["lost"] += 0 < r["size"] <= r["damaged_bytes"]
         with Session(engine) as db, db.begin():
             if not jobs.complete(db, payload):  # done with this commit, so `overtaken` sees it
                 raise JobLost("job_lost")
@@ -209,12 +257,31 @@ def index_job(payload: dict[str, Any]) -> None:
                 return
             # shortcut: the write lock is held for all rows (about a second per 50,000 files),
             # insert in steps under a generation number if discs ever hold far more
+            stmt = select(
+                DiscFile.path,
+                DiscFile.extents,
+                DiscFile.bad,
+                DiscFile.sha256,
+                DiscFile.import_error,
+            ).where(
+                DiscFile.disc_id == disc_id,
+                DiscFile.sha256.is_not(None) | DiscFile.import_error.is_not(None),
+            )
+            # shortcut: this and the hash job's `digests` take about 300 bytes a row, 300 MB at
+            # MAX_FILES; keep them in a table if a Pi ever meets such a disc
+            kept = {
+                fingerprint(f.path, f.extents, f.bad): (f.sha256, f.import_error)
+                for f in db.execute(stmt.execution_options(yield_per=INSERT_ROWS))
+            }
             db.execute(delete(DiscFile).where(DiscFile.disc_id == disc_id))
             if (disc := db.get(Disc, disc_id)) is None:
                 return
             batch: list[dict[str, Any]] = []
             for r in rows(manifest, image_bytes, []):
-                batch.append(r | {"id": new_id(), "disc_id": disc_id})
+                key = fingerprint(r["path"], r["extents"], r["bad"])
+                sha256, error = kept.get(key, (None, None))
+                own = {"id": new_id(), "disc_id": disc_id}
+                batch.append(r | own | {"sha256": sha256, "import_error": error})
                 if len(batch) == INSERT_ROWS:
                     db.execute(insert(DiscFile), batch)
                     batch = []
@@ -223,6 +290,7 @@ def index_job(payload: dict[str, Any]) -> None:
             disc.counts, disc.warnings, disc.indexed_at = counts, warnings, now()
             if disc.last_error == "index_failed":
                 disc.last_error = None
+            queue_hash(db, disc_id)
     except FileNotFoundError, JobError:
         if folder.exists():  # else the disc was deleted meanwhile
             raise
@@ -239,6 +307,129 @@ def index_failed(db: Session, payload: dict[str, Any]) -> None:
 
 jobs.HANDLERS["disc_index"] = index_job
 jobs.ON_FAIL["disc_index"] = index_failed
+
+
+# --- the hash job ---
+
+
+def digest_of(
+    image: IO[bytes],
+    extents: Spans,
+    bad: Spans,
+    size: int,
+    path: Path,
+    payload: dict[str, Any],
+    fraction: float,
+    end: float | None,
+) -> str | None:
+    """The sha256 of a file, or None when `end` passed before the file did. Raises when the disc
+    was deleted or the job is not this run's any more."""
+    digest, done = hashlib.sha256(), 0
+    for block in content(image, extents, bad, size):
+        digest.update(block)
+        done += len(block)
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        if not jobs.report(payload, fraction):
+            raise JobCancelled("cancelled")
+        if end is not None and done < size and time.monotonic() >= end:
+            return None
+    return digest.hexdigest()
+
+
+def hash_job(payload: dict[str, Any]) -> None:
+    """Job handler: the sha256 of every photo file of the disc that has none and of which
+    something was recovered, a slice at a time. Equal rows are read once. A file over `MAX_HASH`,
+    or one that would take the disc over its budget, gets `too_large` instead."""
+    settings, disc_id = Settings.from_env(), payload["disc_id"]
+    # an index replaces the rows; an older hash job of the disc would spend the same budget
+    ahead = Job.kind == "disc_index"
+    if job := payload.get("_job"):
+        ahead |= (Job.kind == "disc_hash") & (Job.id < job[0])
+    wait_for = select(Job.id).where(
+        ahead,
+        Job.payload["disc_id"].as_string() == disc_id,
+        Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
+    )
+    photos, waiting = (DiscFile.disc_id == disc_id, *HASHABLE), UNHASHED
+    # the JSON as its stored text: equal lists are equal strings, to compare rows by
+    bytes_of = (
+        cast(DiscFile.extents, String).label("extents"),
+        cast(DiscFile.bad, String).label("bad"),
+        DiscFile.size,
+    )
+    todo = (
+        select(DiscFile.id, *bytes_of)
+        .where(*photos, *waiting)
+        .order_by(DiscFile.id)
+        .limit(HASH_ROWS)
+    )
+    engine = make_engine(settings.data / "immascan.db")
+    try:
+        with Session(engine) as db:
+            busy = db.scalar(wait_for.limit(1)) is not None
+        if busy:
+            time.sleep(INDEX_WAIT)
+            raise jobs.Again
+        path = disc_store.image(settings.data, disc_id)
+        with path.open("rb") as image:
+            budget = HASH_BUDGET * os.fstat(image.fileno()).st_size
+            # what the rows already say was hashed: no slice, restart or re-index reads it again
+            # or forgets that it counts against the budget
+            hashed = select(*bytes_of, DiscFile.sha256).where(
+                DiscFile.disc_id == disc_id, DiscFile.sha256.is_not(None)
+            )
+            with Session(engine) as db:
+                digests = {
+                    (fingerprint(f.extents, f.bad), f.size): f.sha256
+                    for f in db.execute(hashed.execution_options(yield_per=HASH_ROWS))
+                }
+                total = db.scalar(select(func.count()).where(*photos)) or 0
+                left = db.scalar(select(func.count()).where(*photos, *waiting)) or 0
+            spent = sum(size for _, size in digests)
+            end = time.monotonic() + jobs.SLICE_SECONDS  # after the loading: a slice gets on
+            first, after = True, ""  # `first`: no file read in this slice yet
+            while True:
+                with Session(engine) as db:
+                    batch = db.execute(todo.where(DiscFile.id > after)).all()
+                if not batch:
+                    return
+                found: list[tuple[str, dict[str, str]]] = []
+                for f in batch:
+                    key = (fingerprint(f.extents, f.bad), f.size)
+                    if sha256 := digests.get(key):
+                        values = {"sha256": sha256}
+                    elif f.size > MAX_HASH or spent + f.size > budget:
+                        values = {"import_error": "too_large"}
+                    elif sha256 := digest_of(
+                        image,
+                        json.loads(f.extents),
+                        json.loads(f.bad),
+                        f.size,
+                        path,
+                        payload,
+                        1 - left / max(total, 1),
+                        None if first else end,
+                    ):
+                        values = {"sha256": sha256}
+                        digests[key], spent, first = sha256, spent + f.size, False
+                    else:
+                        break  # the slice is over: this file starts the next one, and ends it
+                    found.append((f.id, values))
+                    left -= 1
+                    if time.monotonic() >= end:
+                        break
+                after = batch[-1].id
+                with Session(engine) as db, db.begin():
+                    # one by one: a row that a delete or a later index removed is no error
+                    for file_id, values in found:
+                        db.execute(update(DiscFile).where(DiscFile.id == file_id).values(**values))
+                if time.monotonic() >= end:
+                    raise jobs.Again
+    except FileNotFoundError:  # the disc was deleted
+        return
+    finally:
+        engine.dispose()
 
 
 # --- downloads ---
@@ -359,6 +550,13 @@ class DiscFileOut(BaseModel):
     mtime: str | None
     kind: str
     damaged_bytes: int
+    carved: bool
+    import_error: str | None  # `trying` while it is imported; see models.DiscFile
+
+    @field_validator("import_error")
+    @classmethod
+    def _one_code(cls, code: str | None) -> str | None:
+        return "too_large" if code == TOO_LARGE_LOWMEM else code
 
 
 class DiscFilePage(BaseModel):

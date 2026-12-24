@@ -18,7 +18,8 @@ from starlette.exceptions import HTTPException
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, new_id
-from immascan_api.imaging import HEAD, MAGIC, open_image
+from immascan_api.decode import HEAD, MAGIC, PIXEL_LIMIT
+from immascan_api.imaging import open_image
 from immascan_api.jobs import HANDLERS, JobError, JobLost, JobOut
 from immascan_api.models import Job
 from immascan_api.photo_meta import album_ref
@@ -26,7 +27,6 @@ from immascan_api.scans import ingest
 
 router = APIRouter(prefix="/api/imports", tags=["imports"], dependencies=[Depends(require_session)])
 IMAGE_MAGIC = tuple(m for m, _ in MAGIC)
-PIXEL_LIMIT = 200_000_000  # imports only: a scan the user asked for is kept at any size
 
 
 @dataclass

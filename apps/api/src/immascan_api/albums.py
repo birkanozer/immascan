@@ -33,6 +33,7 @@ class AlbumPresets(BaseModel):
     colour_preset: restore.DefaultPreset | None = None  # None follows the global setting
     keep_tone: restore.KeepTone | None = None  # None follows the global setting
     auto_split: bool | None = None
+    disc_colour: bool | None = None  # correct the colours of disc photos; None: off
 
 
 class AlbumIn(photo_meta.MetaIn):

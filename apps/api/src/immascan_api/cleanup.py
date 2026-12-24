@@ -54,7 +54,7 @@ def clear_photos(db: Session, data: Path, photo_ids: list[str], any_status: bool
     files = [p.master_path for p in photos] + [p.render_path or "" for p in photos]
     # a raw scan stays while any removed non-exported photo has no master crop on disk (never
     # destroy a raw scan before its master crops exist; an exported photo is already delivered)
-    scan_ids = {p.scan_id for p in photos}
+    scan_ids = {p.scan_id for p in photos if p.scan_id}  # a disc photo has none
     for p in photos:
         if p.status != "exported" and not (p.master_path and (data / p.master_path).is_file()):
             scan_ids.discard(p.scan_id)
@@ -169,7 +169,8 @@ def state(db: Session) -> CleanupOut:
     ids = settled(db, list(db.scalars(select(Photo.id).where(Photo.status == "exported"))))
     gone = set(ids)
     scans = 0
-    for scan_id in set(db.scalars(select(Photo.scan_id).where(Photo.id.in_(ids)))):
+    cut = select(Photo.scan_id).where(Photo.id.in_(ids), Photo.scan_id.is_not(None))
+    for scan_id in set(db.scalars(cut)):
         if gone.issuperset(db.scalars(select(Photo.id).where(Photo.scan_id == scan_id))):
             scans += 1
     return CleanupOut(

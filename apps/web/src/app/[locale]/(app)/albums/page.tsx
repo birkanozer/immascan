@@ -5,6 +5,7 @@ import {useId, useState} from 'react';
 import {useAlbumName} from '@/components/album-picker';
 import {Err} from '@/components/err';
 import {ColourSelect, DefaultPresetSelect, KeepToneSelect} from '@/components/colour-select';
+import {Help} from '@/components/help';
 import {PlaceField} from '@/components/place-field';
 import {Link} from '@/i18n/navigation';
 import {type Album, type AlbumPresets, useAlbums} from '@/lib/albums';
@@ -29,6 +30,25 @@ function TriSelect({label, value, onChange}: {label: string; value: boolean | nu
         <option value="false">{t('off')}</option>
       </select>
     </label>
+  );
+}
+
+/** Off unless the album turns it on: a disc photo is a finished file, sent as it is. */
+function DiscColour({value, onChange}: {value: boolean | null; onChange: (v: boolean) => void}) {
+  const t = useTranslations('albums');
+  const id = useId();
+  const help = `${id}-help`;
+  return (
+    <div className="field">
+      <div className="label-row">
+        <label htmlFor={id}>{t('discColour')}</label>
+        <Help id={help} text={t('discColourHelp')} />
+      </div>
+      <select id={id} value={String(value ?? false)} aria-describedby={help} onChange={(e) => onChange(e.target.value === 'true')}>
+        <option value="false">{t('offDefault')}</option>
+        <option value="true">{t('on')}</option>
+      </select>
+    </div>
   );
 }
 
@@ -118,6 +138,7 @@ function AlbumCard({album, scanners}: {album: Album; scanners: Scanner[]}) {
           <DefaultPresetSelect label={t('albums.colourPreset')} follow={t('albums.follow')} value={presets.colour_preset} onChange={(p) => set({colour_preset: p})} />
           <KeepToneSelect follow={t('albums.follow')} value={presets.keep_tone} onChange={(v) => set({keep_tone: v})} />
           <TriSelect label={t('albums.autoSplit')} value={presets.auto_split} onChange={(v) => set({auto_split: v})} />
+          <DiscColour value={presets.disc_colour} onChange={(v) => set({disc_colour: v})} />
         </div>
         <h3>{t('albums.bulk')}</h3>
         <p>

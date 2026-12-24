@@ -1,5 +1,6 @@
 import {api, batchIds} from './api';
 import type {PhotoDate} from './dates';
+import type {Original} from './original';
 import type {Printed} from './printed';
 
 export type PhotoPlace = {name: string; lat: number; lon: number; place_id: string | null};
@@ -15,6 +16,9 @@ export type PhotoMeta = {
   place_from_album: boolean;
   printed?: Printed | null; // text on the print's border, a hint (m30)
   printed_pending?: boolean; // the border is still to be read
+  original?: Original | null; // the file on a disc it came as
+  date_settled?: boolean; // the user has decided on the date (place) that file has
+  place_settled?: boolean;
 };
 export type MetaField = 'date' | 'place' | 'description';
 /** Fields left out are unchanged; `place: null` clears the place; `*_from_album: true` clears the
@@ -32,8 +36,9 @@ export async function dismissPrinted(id: string): Promise<PhotoMeta> {
   return api<PhotoMeta>(`/photos/${id}`, 'PATCH', {printed_dismissed: true});
 }
 
-/** Apply `patch` to one photo (`PATCH /photos/{id}`) or several (`PATCH /photos`). */
-export async function patchPhotosMeta(ids: string[], patch: MetaPatch): Promise<PhotoMeta[]> {
+/** Apply `patch` to one photo (`PATCH /photos/{id}`) or several (`PATCH /photos`). `original`: take over the date and
+ *  place of the file a disc photo came as, or offer them no more. */
+export async function patchPhotosMeta(ids: string[], patch: MetaPatch | {original: 'apply' | 'dismiss'}): Promise<PhotoMeta[]> {
   return ids.length === 1
     ? [await api<PhotoMeta>(`/photos/${ids[0]}`, 'PATCH', patch)]
     : api<PhotoMeta[]>('/photos', 'PATCH', {...batchIds(ids), ...patch});

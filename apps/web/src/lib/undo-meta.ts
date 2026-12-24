@@ -1,28 +1,36 @@
 import type {MetaField, MetaPatch, PhotoMeta, PhotoPlace} from './meta';
 
+/** What the server knows of a disc photo beside its values: whether the user had decided on the
+ *  date (place) the file came with, and whether these are still offered. An edit that is undone is
+ *  no decision, so this goes back with the old value. */
+type Answers = {date_settled?: boolean; place_settled?: boolean; hint_open?: boolean};
+type UndoPatch = MetaPatch & Answers;
+
 /** Capture each photo's current value of `field` before a single or batch write, so Undo can
  *  restore every photo to its own previous value (or re-inherit from its album when it had
- *  no own value before). */
-export function snapshot(photos: PhotoMeta[], field: MetaField): Record<string, MetaPatch> {
-  const out: Record<string, MetaPatch> = {};
+ *  no own value before). 'original': before Apply or Dismiss of what a disc photo's file says. */
+export function snapshot(photos: (PhotoMeta & Answers)[], field: MetaField | 'original'): Record<string, UndoPatch> {
+  const out: Record<string, UndoPatch> = {};
   for (const p of photos) {
-    if (field === 'place') {
-      out[p.id] = p.place_from_album
-        ? {place: null, place_from_album: true}
-        : {place: p.place ? {...p.place} : null};
-    } else if (field === 'date') {
-      out[p.id] = p.date_from_album
-        ? {date: null, date_from_album: true}
-        : {date: {...p.date}};
-    } else {
-      out[p.id] = {description: p.description ?? ''};
+    const patch: UndoPatch = (out[p.id] = {});
+    if (field === 'place' || field === 'original') {
+      patch.place = p.place && !p.place_from_album ? {...p.place} : null;
+      if (p.place_from_album) patch.place_from_album = true;
+      if (p.place_settled !== undefined) patch.place_settled = p.place_settled;
     }
+    if (field === 'date' || field === 'original') {
+      patch.date = p.date_from_album ? null : {...p.date};
+      if (p.date_from_album) patch.date_from_album = true;
+      if (p.date_settled !== undefined) patch.date_settled = p.date_settled;
+    }
+    if (field === 'original' && p.hint_open !== undefined) patch.hint_open = p.hint_open;
+    if (field === 'description') patch.description = p.description ?? '';
   }
   return out;
 }
 
 /** Expand a snapshot into per-photo patches to revert an edit (single or batch). */
-export function revertPatches(snap: Record<string, MetaPatch>): {id: string; patch: MetaPatch}[] {
+export function revertPatches(snap: Record<string, UndoPatch>): {id: string; patch: UndoPatch}[] {
   return Object.entries(snap).map(([id, patch]) => ({id, patch}));
 }
 

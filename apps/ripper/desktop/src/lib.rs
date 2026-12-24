@@ -66,7 +66,8 @@ pub trait App: Send + Sync + 'static {
     fn page(&self, lang: Lang) -> Option<String>;
 }
 
-/// Address and code from the command that ImmaScan shows, `immascan-ripper pair ADDRESS CODE`.
+/// Address and code from the command that ImmaScan shows, `immascan-ripper pair ADDRESS CODE`. The window cannot use
+/// `--ca-cert`, but who names a CA expects TLS, as on the command line: such a command never gives a plain http address.
 pub fn parse_pairing(command: &str) -> Option<(String, String)> {
     let mut words = command.split_whitespace();
     // a path in front of the program or `.exe` behind it is fine
@@ -75,13 +76,24 @@ pub fn parse_pairing(command: &str) -> Option<(String, String)> {
         return None;
     }
     let mut rest = Vec::new();
+    let mut tls = false;
     while let Some(word) = words.next() {
         match word {
-            "--ca-cert" => drop(words.next()), // only the command line can use it
+            "--ca-cert" => {
+                tls = true;
+                words.next();
+            }
             _ => rest.push(word.to_owned()),
         }
     }
-    <[String; 2]>::try_from(rest).ok().map(Into::into)
+    let [mut address, code] = <[String; 2]>::try_from(rest).ok()?;
+    if tls && !address.starts_with("https://") {
+        if address.contains("://") {
+            return None;
+        }
+        address.insert_str(0, "https://");
+    }
+    Some((address, code))
 }
 
 #[cfg(test)]
@@ -94,10 +106,16 @@ mod tests {
         for command in [
             "immascan-ripper pair http://server:8470 ABCD2345",
             "  ./immascan-ripper.exe  pair http://server:8470 ABCD2345\r\n",
-            "immascan-ripper pair http://server:8470 ABCD2345 --ca-cert root.crt",
-            "immascan-ripper pair --ca-cert root.crt http://server:8470 ABCD2345",
         ] {
             assert_eq!(parse_pairing(command), both, "{command}");
+        }
+        // a named CA means TLS
+        let tls = Some(("https://server:8470".into(), "ABCD2345".into()));
+        for command in [
+            "immascan-ripper pair https://server:8470 ABCD2345 --ca-cert root.crt",
+            "immascan-ripper pair --ca-cert root.crt server:8470 ABCD2345",
+        ] {
+            assert_eq!(parse_pairing(command), tls, "{command}");
         }
         for other in [
             "",
@@ -106,6 +124,7 @@ mod tests {
             "immascan-ripper run",
             "immascan-ripper pair http://server:8470",
             "immascan-ripper pair a b c",
+            "immascan-ripper pair http://server:8470 ABCD2345 --ca-cert root.crt",
             "pair http://server:8470 ABCD2345",
         ] {
             assert_eq!(parse_pairing(other), None, "{other}");

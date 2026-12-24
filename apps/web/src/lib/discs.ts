@@ -1,5 +1,8 @@
-import {useQuery} from '@tanstack/react-query';
+import {keepPreviousData, useQuery} from '@tanstack/react-query';
+import type {Album} from './albums';
 import {api} from './api';
+import type {JobRow} from './jobs';
+import {jobActive} from './scan';
 
 export type Drive = {
   id: string;
@@ -35,13 +38,47 @@ export type Disc = {
   progress: {agent_id: string; drive: string; pass: number | null; lba: number | null; bytes_per_s: number | null} | null;
   image_bytes: number;
   skipped_tracks: number;
-  counts: Record<FileKind | 'damaged', number>;
+  /** `damaged` includes the `lost` ones, of which nothing could be read */
+  counts: Record<FileKind | 'damaged' | 'lost', number>;
   indexing: boolean;
   /** codes of the file index: why files may be missing from the list */
   warnings: string[];
 };
 export type Discs = {agents: Agent[]; discs: Disc[]; free_bytes: number; images_bytes: number};
-export type DiscFile = {id: string; path: string; size: number; mtime: string | null; kind: FileKind; damaged_bytes: number};
+export type DiscFile = {id: string; path: string; size: number; mtime: string | null; kind: FileKind; damaged_bytes: number; carved: boolean; import_error: string | null};
+/** The last import of a disc, or the one under way. */
+export type DiscImport = {
+  job_id: string;
+  status: 'running' | 'done' | 'stopped' | 'failed';
+  accept: boolean;
+  album_id: string;
+  total: number;
+  added: number;
+  copies: number;
+  completed: number;
+  /** of the added ones: accepted, but sent to Review */
+  held: number;
+  sideways: number;
+  failed: number;
+  error: string | null;
+};
+/** Distinct photos; one whose import crashed is in `new` and in `import.failed`. */
+export type DiscPhotos = {
+  checking: boolean;
+  checked: number;
+  total: number;
+  new: number;
+  new_bytes: number;
+  known: number;
+  deleted: number;
+  lost: number;
+  failed: number;
+  new_partly: number;
+  new_carved: number;
+  finished: boolean;
+  import: DiscImport | null;
+};
+export type DiscPhotoList = {discs: {id: string; new: number; finished: boolean; image_bytes: number}[]; new: number};
 
 export const RELEASES = 'https://github.com/birkanozer/immascan/releases';
 export const HTTPS_HELP = 'https://github.com/birkanozer/immascan/blob/main/deploy/README.md#http-and-https';
@@ -129,4 +166,91 @@ export function filesPath(id: string, kind: string, cursor: string): string {
   if (kind) q.set('kind', kind);
   if (cursor) q.set('cursor', cursor);
   return `/discs/${id}/files${q.size ? `?${q}` : ''}`;
+}
+
+export const photosBusy = (s: DiscPhotos | undefined): boolean => !!s && (s.checking || s.import?.status === 'running');
+
+/** What of a disc is in ImmaScan. Asked again when the file list may have changed, and every 2 s while something runs. */
+export const useDiscPhotos = (disc: Disc) =>
+  useQuery({
+    queryKey: ['disc-photos', disc.id, disc.state, disc.indexing, disc.counts],
+    queryFn: () => api<DiscPhotos>(`/discs/${disc.id}/photos`),
+    refetchInterval: (q) => (photosBusy(q.state.data) ? 2000 : false),
+    placeholderData: keepPreviousData,
+  });
+
+/** Which parts of the disc page's "Photos" show; several can at once. */
+export function photosState(s: DiscPhotos, withDeleted = false) {
+  const run = s.import;
+  const importing = run?.status === 'running';
+  const idle = !photosBusy(s);
+  const unchecked = s.checked < s.total ? s.total - s.checked : 0;
+  const offer = idle && s.new + s.deleted + unchecked > 0;
+  const dealt = run ? run.added + run.copies + run.completed + run.failed : 0;
+  // after another read an import starts by itself, only to complete damaged photos: it may well find none
+  const result = idle && run && (run.status !== 'done' || dealt + run.sideways > 0) ? run : null;
+  return {
+    checking: s.checking,
+    importing,
+    done: importing ? dealt : 0,
+    /** photos no running job will check: the import does it first */
+    unchecked,
+    offer,
+    ready: offer && s.new + unchecked + (withDeleted ? s.deleted : 0) > 0,
+    whole: s.new - s.new_partly - s.new_carved,
+    result,
+    // the last import's count has the crashed ones, the disc's has those of earlier imports and of the check
+    failed: Math.max(s.failed, result?.failed ?? 0),
+    nothing: idle && !offer && !s.finished && s.known > 0 && (!result || (run?.status === 'done' && dealt === 0)),
+    finished: s.finished,
+  };
+}
+
+/** The new album of a disc, named as `POST /discs/photos` does (not translated: both must find the same album). */
+export const discAlbum = (d: Disc): string =>
+  [...(d.label ?? '').trim()].slice(0, 80).join('').trim() || `Disc ${(d.last_read_at ?? '').slice(0, 10)}`.trim();
+
+/** The album to offer first: the one that has the name already, else '' for a new one. */
+export const albumPreset = (albums: Album[] | undefined, name: string): string => albums?.find((a) => a.name === name)?.id ?? '';
+
+const IMPORT_NOTES = ['trying', 'copy', 'crashed', 'unreadable', 'too_large', 'animated'] as const;
+/** How many files are whole, partly there or lost, as `fileState` tells it of each. */
+export function conditions({counts: c}: Disc) {
+  return {whole: c.photo + c.video + c.other - c.damaged, partly: c.damaged - c.lost, lost: c.lost};
+}
+
+/** How much of a file is there, and what else to say about it: how it was found, why it was not imported. */
+export function fileState(f: DiscFile) {
+  const condition = f.damaged_bytes === 0 ? 'whole' : f.damaged_bytes < f.size ? 'partly' : 'lost';
+  const notes: ('carved' | 'lost' | (typeof IMPORT_NOTES)[number])[] = [];
+  if (f.carved) notes.push('carved');
+  if (condition === 'lost' && f.kind === 'photo') notes.push('lost');
+  if (f.import_error) notes.push(IMPORT_NOTES.find((n) => n === f.import_error) ?? 'unreadable');
+  return {condition, notes} as const;
+}
+
+/** The discs that a job works on or waits for: any (file list, check, import) or one of `kind`. */
+export const discsWithJob = (jobs: JobRow[], kind?: string): Set<unknown> =>
+  new Set(jobs.filter((j) => (kind ? j.kind === kind : j.kind.startsWith('disc_')) && jobActive(j.status)).map((j) => j.payload?.disc_id));
+
+/** What to offer above the list of discs. */
+export function listState(list: DiscPhotoList, importing: Set<unknown>) {
+  const pending = list.discs.filter((d) => d.new > 0);
+  const finished = list.discs.filter((d) => d.finished);
+  return {
+    pending: pending.length,
+    startable: pending.some((d) => !importing.has(d.id)),
+    finished: finished.map((d) => d.id),
+    bytes: finished.reduce((n, d) => n + d.image_bytes, 0),
+  };
+}
+
+/** What to say about the discs an "Accept all" left out. */
+export function skippedDiscs(skipped: {id: string; code: string}[] = [], stillBusy: Set<unknown>) {
+  const busy = skipped.filter((x) => (x.code === 'disc_busy' || x.code === 'disc_importing') && stillBusy.has(x.id));
+  const failed = skipped.filter((x) => !['nothing_to_import', 'disc_busy', 'disc_importing'].includes(x.code));
+  return {
+    busy: busy.map((x) => x.id),
+    failed: [...new Set(failed.map((x) => x.code))].map((code) => ({code, ids: failed.filter((x) => x.code === code).map((x) => x.id)})),
+  };
 }

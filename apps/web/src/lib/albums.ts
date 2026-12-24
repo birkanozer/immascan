@@ -12,12 +12,13 @@ export type AlbumPresets = {
   colour_preset: DefaultPreset | null;
   keep_tone: KeepTone | null;
   auto_split: boolean | null;
+  disc_colour: boolean | null; // correct the colours of photos from a disc; null: off
 };
 /** `builtin` is the Default album: no presets, no bulk values, named by the UI (`name` is null). */
 export type Album = {id: string; name: string | null; builtin: boolean; presets: AlbumPresets; date: PhotoDate; place: PhotoPlace | null; photos: number};
 
 export const DEFAULT_ALBUM = 'default';
-export const NO_PRESETS: AlbumPresets = {scanner_id: null, dpi: null, mode: null, auto_colour: null, colour_preset: null, keep_tone: null, auto_split: null};
+export const NO_PRESETS: AlbumPresets = {scanner_id: null, dpi: null, mode: null, auto_colour: null, colour_preset: null, keep_tone: null, auto_split: null, disc_colour: null};
 
 /** The Default album before (or without) the album list: the Scan page never waits for it. */
 export const DEFAULT: Album = {id: DEFAULT_ALBUM, name: null, builtin: true, presets: NO_PRESETS, date: {kind: 'none', from: null, to: null, text: null}, place: null, photos: 0};

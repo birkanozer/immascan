@@ -104,6 +104,36 @@ describe('snapshot and revertPatches', () => {
   });
 });
 
+describe('Undo of a disc photo', () => {
+  test('sends back whether the user had decided on what the file says, for the field only', () => {
+    const photos = [
+      {...makePhoto('p1'), date_settled: true, place_settled: false},
+      {...makePhoto('p2', {place: placeA, place_from_album: true}), date_settled: false, place_settled: true},
+    ];
+    expect(revertPatches(snapshot(photos, 'place'))).toEqual([
+      {id: 'p1', patch: {place: null, place_settled: false}},
+      {id: 'p2', patch: {place: null, place_from_album: true, place_settled: true}},
+    ]);
+    expect(revertPatches(snapshot(photos, 'date')).map((r) => r.patch.date_settled)).toEqual([true, false]);
+    expect(revertPatches(snapshot(photos, 'description'))[0].patch).toEqual({description: ''});
+  });
+
+  test("the undo of the hint's Apply or Dismiss brings back date, place and the hint", () => {
+    const photos = [
+      {...makePhoto('p1'), date_settled: false, place_settled: true, hint_open: true},
+      {...makePhoto('p2', {place: placeA, date_from_album: true}), date_settled: false, place_settled: false, hint_open: false},
+    ];
+    const none = {kind: 'none' as const, from: null, to: null, text: null};
+    expect(revertPatches(snapshot(photos, 'original'))).toEqual([
+      {id: 'p1', patch: {date: none, place: null, date_settled: false, place_settled: true, hint_open: true}},
+      {
+        id: 'p2',
+        patch: {date: null, date_from_album: true, place: placeA, date_settled: false, place_settled: false, hint_open: false},
+      },
+    ]);
+  });
+});
+
 describe('parseCoordPair and runStarSave', () => {
   test('parses valid, empty, and invalid coordinate pairs', () => {
     expect(parseCoordPair('', '')).toEqual({kind: 'empty'});

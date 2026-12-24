@@ -1,5 +1,5 @@
 # The disc reader (m35): one static binary, no shell, no packages. Runs next to the app with the
-# server's own CD/DVD drive (compose profile `ripper`).
+# server's own CD/DVD drive (service `ripper`, on by default).
 # Build from the repo root: docker buildx bake ripper
 # Files for a Linux computer (.deb, .tar.gz):
 #   docker buildx build -f docker/Dockerfile.ripper --target packages --platform linux/amd64,linux/arm64 -o out .

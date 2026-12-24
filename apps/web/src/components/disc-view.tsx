@@ -4,11 +4,12 @@ import {useConfirm} from '@/components/confirm';
 import {DiscChip, useReader} from '@/components/disc-card';
 import {useDiscAction} from '@/components/disc-drive';
 import {DiscFiles} from '@/components/disc-files';
+import {DiscPhotosSection} from '@/components/disc-photos';
 import {useDiscText} from '@/components/disc-text';
 import {Err} from '@/components/err';
 import {useRouter} from '@/i18n/navigation';
 import {api} from '@/lib/api';
-import {type Agent, type Disc, discStatus, driveAction, goodShare, holder, readShare, stripLabel, unread} from '@/lib/discs';
+import {type Agent, type Disc, discStatus, driveAction, goodShare, holder, photosState, readShare, stripLabel, unread, useDiscPhotos} from '@/lib/discs';
 import {useApi} from '@/lib/geo';
 
 /** The whole disc as one bar, 200 cells from its first to its last sector. */
@@ -48,6 +49,13 @@ export function DiscView({disc, agents}: {disc: Disc; agents: Agent[]}) {
     await api(`/discs/${disc.id}`, 'DELETE');
     router.replace('/discs'); // before the list refetches: this page would say "no longer here"
   }, 'discs');
+  const photos = useDiscPhotos(disc).data;
+  const inPhotos = photos && photosState(photos);
+  const question = [
+    t('confirmDelete', {name: text.name(disc)}),
+    photos && photos.new > 0 && t('photos.confirmNew', {count: photos.new}),
+    inPhotos && inPhotos.failed > 0 && t('photos.confirmFailed', {count: inPhotos.failed}),
+  ];
   const status = discStatus(disc);
   const active = disc.state === 'reading' || disc.state === 'waiting';
   const here = holder(agents, disc.id);
@@ -128,6 +136,7 @@ export function DiscView({disc, agents}: {disc: Disc; agents: Agent[]}) {
           <p className="hint">{t(here ? (next === 'retry' ? 'retryHelp' : 'stoppedHelp') : unread(disc) ? 'insertHelp' : 'insertRetryHelp')}</p>
         )}
       </section>
+      {listed && disc.counts.photo > 0 && <DiscPhotosSection disc={disc} />}
       {listed && <DiscFiles disc={disc} />}
       {disc.state !== 'new' && (
         <section aria-labelledby="image-h">
@@ -142,8 +151,8 @@ export function DiscView({disc, agents}: {disc: Disc; agents: Agent[]}) {
             <button
               type="button"
               className="btn danger"
-              disabled={active || remove.isPending}
-              onClick={() => confirm.ask(t('confirmDelete', {name: text.name(disc)}), () => remove.mutate(undefined))}
+              disabled={active || inPhotos?.importing || remove.isPending}
+              onClick={() => confirm.ask(question.filter(Boolean).join(' '), () => remove.mutate(undefined))}
             >
               {t('delete')}
             </button>

@@ -19,7 +19,7 @@ from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from immascan_api import imaging, jobs, lowmem, runners
+from immascan_api import imaging, jobs, lowmem, restore, runners
 from immascan_api.auth import require_session, room, with_room
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine
@@ -48,6 +48,9 @@ DETECT_LONG_SIDE = 1600  # detect on a thumbnail, cut the 112 px crops from full
 # ... in low-memory mode (YuNet takes ~150 MB at 1600, half at this): the smallest box kept
 # (MIN_BOX) is still 22 px, and YuNet finds faces from ~10 px
 DETECT_LEAN_SIDE = 1120
+ORIGINAL_LONG_SIDE = 4096  # the crops of a disc photo are cut from its file at this size or more
+# ... in low-memory mode: a 24 MP JPEG is then decoded at half size, not whole (124 MB)
+ORIGINAL_LEAN_SIDE = 3000
 SAME_FACE_IOU = 0.3  # a detection overlapping a stored box this much is that box
 MANUAL_LONG_SIDE = 640  # px YuNet looks at inside a drawn box
 MIN_BOX = 0.02  # normalised: smaller than 2 % of the photo is not a face worth a sample
@@ -126,13 +129,14 @@ def _load_sface(path: Path) -> Callable[[np.ndarray[Any, Any]], Any]:
             raise EmbedError("model_unavailable")  # a tampered file is as good as a missing one
     if not lowmem.active():
         return cv2.FaceRecognizerSF.create(str(path), "").feature
-    # Low-memory mode (m34): OpenCV takes ~120 MB to load SFace, on top of the ~70 its YuNet keeps
-    # after a detection. ONNX Runtime gives the same vector with ~70 (test_faces compares them).
+    # Low-memory mode (m34): OpenCV takes ~120 MB to load SFace. ONNX Runtime gives the same vector
+    # with 60, or with 7 from the split weights of the image (test_faces compares them).
     import onnxruntime as ort
 
-    imaging._yunet.cache_clear()
     opts = lowmem.ort_options(1)
     opts.log_severity_level = 3  # the file lists its weights as inputs: a warning for each
+    split = path.with_suffix(".split.onnx")
+    path = split if split.is_file() else path
     session = ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
     name = session.get_inputs()[0].name
 
@@ -143,6 +147,21 @@ def _load_sface(path: Path) -> Callable[[np.ndarray[Any, Any]], Any]:
     return feature
 
 
+def split_sface(path: Path) -> None:
+    """At the image build: write the model once more, with its weights in a file of their own next
+    to it. ONNX Runtime maps such a file, where it copies the weights out of the model twice."""
+    import onnxruntime as ort
+
+    opts = lowmem.ort_options(1)
+    opts.log_severity_level = 3
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC  # for any CPU
+    opts.optimized_model_filepath = str(path.with_suffix(".split.onnx"))
+    key = "session.optimized_model_external_initializers_"
+    opts.add_session_config_entry(key + "file_name", path.with_suffix(".split.bin").name)
+    opts.add_session_config_entry(key + "min_size_in_bytes", "1024")
+    ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
+
+
 def _sface() -> Callable[[np.ndarray[Any, Any]], Any]:
     if (path := sface_path()) is None:
         raise EmbedError("model_unavailable")
@@ -150,8 +169,24 @@ def _sface() -> Callable[[np.ndarray[Any, Any]], Any]:
 
 
 def oriented(data: Path, photo: Photo) -> pyvips.Image:
-    """The photo as shown (rotation applied), 8-bit sRGB with three bands."""
+    """The photo as shown (rotation applied), 8-bit sRGB with three bands. The file of an
+    untouched disc photo is not decoded finer than ORIGINAL_LONG_SIDE needs."""
+    if restore.untouched(photo):
+        side = ORIGINAL_LEAN_SIDE if lowmem.active() else ORIGINAL_LONG_SIDE
+        img = imaging.open_master(data / photo.master_path, access="random", long_side=side)
+        return img.rot(f"d{photo.rotation}") if photo.rotation else img
     return imaging.render(data, photo)  # render.jpg or restore.process: always 3-band uchar
+
+
+def _in_request(data: Path, photo: Photo) -> pyvips.Image:
+    """`oriented` for a box the user draws. A request never decodes an original (a progressive one
+    is held whole at any size): a disc photo without a render is cut from its preview.
+    shortcut: a face under ~7 % of the photo's long side is enlarged for its vector; re-cut it in a
+    job if small hand-drawn faces are matched badly."""
+    if photo.original and not photo.render_path:
+        img = pyvips.Image.new_from_file(str(data / "photos" / photo.id / "preview.jpg"))
+        return img.rot(f"d{photo.rotation}") if photo.rotation else img
+    return oriented(data, photo)
 
 
 def _bgr(img: pyvips.Image) -> np.ndarray[Any, Any]:
@@ -415,15 +450,29 @@ def embed(db: Session, model_id: str, crop: np.ndarray[Any, Any]) -> np.ndarray[
     return vec / norm
 
 
-def store_embedding(db: Session, sample_id: str, crop: np.ndarray[Any, Any]) -> None:
-    """Embed with the active model; a model that is down leaves the sample without a vector
-    (the re-embed job fills it in later) instead of losing the box."""
+Vector = tuple[str, np.ndarray[Any, Any]]  # the model, what it made of a crop
+
+
+def vector(db: Session, crop: np.ndarray[Any, Any]) -> Vector | None:
+    """`crop` embedded with the active model. A model that is down gives None: the sample is kept
+    without a vector (the re-embed job fills it in later) instead of losing the box. Call it
+    before the first write: it may ask another computer, and nobody may wait for that with the
+    write lock held. So it commits what following a changed runner wrote."""
     model_id = active_model(db)
     try:
-        vec = embed(db, model_id, crop)
+        vec = model_id, embed(db, model_id, crop)
     except EmbedError:
+        vec = None
+    db.commit()
+    return vec
+
+
+def store_vector(db: Session, sample_id: str, vec: Vector | None) -> None:
+    if vec is None:
         return
-    db.merge(FaceEmbedding(sample_id=sample_id, model_id=model_id, vector=vec.tobytes()))
+    db.merge(FaceEmbedding(sample_id=sample_id, model_id=vec[0], vector=vec[1].tobytes()))
+    if vec[0] != active_model(db):  # switched meanwhile: its re-embed job may be over already
+        queue_reembed(db)
 
 
 def rank(
@@ -589,13 +638,14 @@ def add_face(
     photo: Photo,
     box: dict[str, float],
     crop: np.ndarray[Any, Any],
+    vec: Vector | None,
     confirmed: bool,
 ) -> PhotoFace:
     sample = FaceSample(crop_path="", source_photo_id=photo.id)
     db.add(sample)
     db.flush()
     sample.crop_path = f"faces/{sample.id}.png"
-    store_embedding(db, sample.id, crop)
+    store_vector(db, sample.id, vec)
     face = PhotoFace(photo_id=photo.id, box=box, sample_id=sample.id, confirmed=confirmed)
     db.add(face)
     db.flush()
@@ -607,14 +657,12 @@ def add_face(
     return face
 
 
-def _reclaim(db: Session, photo: Photo, crop: np.ndarray[Any, Any]) -> FaceSample | None:
+def _reclaim(db: Session, photo: Photo, found: Vector | None) -> FaceSample | None:
     """A named sample of this photo that lost its box (the photo was cut again) and clearly looks
-    like `crop`: it takes the new box, so the name survives the re-crop."""
-    model_id = active_model(db)
-    try:
-        vec = embed(db, model_id, crop)
-    except EmbedError:
+    like the face `found`: it takes the new box, so the name survives the re-crop."""
+    if found is None:
         return None
+    model_id, vec = found
     boxed = select(PhotoFace.sample_id)
     orphans = db.execute(
         select(FaceSample, FaceEmbedding.vector)
@@ -639,21 +687,53 @@ def _reclaim(db: Session, photo: Photo, crop: np.ndarray[Any, Any]) -> FaceSampl
 def detect_photo(db: Session, data: Path, photo: Photo, rows: Rows = imaging.yunet_rows) -> int:
     """Add the faces not yet on the photo (idempotent: a crashed job is simply run again).
     Returns how many were added."""
+    photo_id, seen = photo.id, (photo.master_path, photo.rect, photo.rotation)
+    found = with_vectors(db, photo, detect(oriented(data, photo), rows))
+    if not found:
+        return 0
+    # take the write lock, then look again: the boxes are those of the photo as it lay before
+    held = db.execute(update(Photo).where(Photo.id == photo_id).values(id=photo_id))
+    if held.rowcount:  # type: ignore[attr-defined]
+        db.refresh(photo)
+    if not held.rowcount or (  # type: ignore[attr-defined]
+        (photo.master_path, photo.rect, photo.rotation) != seen
+    ):  # deleted, or turned or cut again, which queued a new search
+        db.rollback()
+        return 0
+    added = add_found(db, data, photo, found)
+    db.commit()
+    return added
+
+
+Found = tuple[dict[str, float], np.ndarray[Any, Any], Vector | None]  # box, crop
+
+
+def _new[T: tuple[Any, ...]](db: Session, photo: Photo, found: list[T]) -> list[T]:
+    """Those of `found` (a box first) that the photo does not have yet."""
     stored = [f.box for f in db.scalars(select(PhotoFace).where(PhotoFace.photo_id == photo.id))]
     stored += photo.rejected_boxes or []  # a box the user deleted stays deleted
+    return [f for f in found if all(box_iou(f[0], s) < SAME_FACE_IOU for s in stored)]
+
+
+def with_vectors(
+    db: Session, photo: Photo, found: list[tuple[dict[str, float], np.ndarray[Any, Any]]]
+) -> list[Found]:
+    """What `detect` found and the photo does not have yet, ready for `add_found`. See `vector`."""
+    return [(box, crop, vector(db, crop)) for box, crop in _new(db, photo, found)]
+
+
+def add_found(db: Session, data: Path, photo: Photo, found: list[Found]) -> int:
+    """Add the faces that the photo does not have yet. Does not commit."""
     added = 0
     unnamed: list[PhotoFace] = []
-    for box, crop in detect(oriented(data, photo), rows):
-        if any(box_iou(box, s) >= SAME_FACE_IOU for s in stored):
-            continue
-        if known := _reclaim(db, photo, crop):
+    for box, crop, vec in _new(db, photo, found):
+        if known := _reclaim(db, photo, vec):
             db.add(PhotoFace(photo_id=photo.id, box=box, sample_id=known.id, confirmed=True))
             db.flush()
         else:
-            unnamed.append(add_face(db, data, photo, box, crop, confirmed=False))
+            unnamed.append(add_face(db, data, photo, box, crop, vec, confirmed=False))
         added += 1
     auto_tag(db, photo.id, unnamed)
-    db.commit()
     return added
 
 
@@ -811,7 +891,9 @@ def add_manual_face(photo_id: str, body: NewFace, db: Db) -> FaceOut:
     photo = _photo(db, photo_id)
     data = Settings.from_env().data
     box = body.box.model_dump()
-    face = add_face(db, data, photo, box, manual_crop(oriented(data, photo), box), confirmed=True)
+    crop = manual_crop(_in_request(data, photo), box)
+    vec = vector(db, crop)
+    face = add_face(db, data, _photo(db, photo_id), box, crop, vec, confirmed=True)
     db.commit()
     return _out(face, db.get_one(FaceSample, face.sample_id))
 
@@ -839,12 +921,14 @@ def patch_face(face_id: str, body: FacePatch, db: Db) -> FaceOut:
         data = Settings.from_env().data
         with room(db):
             face, sample = get_face(db, face_id)  # it may have gone while this waited
-            photo = _photo(db, face.photo_id)
-            face.box = box = body.box.model_dump()
-            crop = manual_crop(oriented(data, photo), box)
+            box = body.box.model_dump()
+            crop = manual_crop(_in_request(data, _photo(db, face.photo_id)), box)
+            vec = vector(db, crop)
+            face, sample = get_face(db, face_id)  # or since then
+            face.box = box
             cv2.imwrite(str(data / sample.crop_path), crop)
             db.query(FaceEmbedding).filter_by(sample_id=sample.id).delete()
-            store_embedding(db, sample.id, crop)
+            store_vector(db, sample.id, vec)
         face.confirmed = True
     if "person_id" in body.model_fields_set and body.person_id is None and face.auto_person_id:
         face.rejected = [*(face.rejected or []), face.auto_person_id]  # "Not this person"

@@ -23,6 +23,8 @@ export default function Page() {
   );
 }
 
+const STEP = 200; // photos shown at once: each has its own controls, and thousands freeze the page
+
 /** Finished photos (ready and exported) as saved: the current render only. */
 function Gallery() {
   const t = useTranslations('gallery');
@@ -32,6 +34,7 @@ function Gallery() {
   const name = useAlbumName();
   const albums = useAlbums();
   const [album, setAlbum] = useState(useSearchParams().get('album') ?? '');
+  const [shown, setShown] = useState(STEP);
   const [open, setOpen] = useState<Finished | null>(null);
   const [error, setError] = useState<string | null>(null);
   const photos = useQuery({
@@ -60,7 +63,13 @@ function Gallery() {
       <p>{t('intro')}</p>
       <label className="inline">
         {t('album')}
-        <select value={album} onChange={(e) => setAlbum(e.target.value)}>
+        <select
+          value={album}
+          onChange={(e) => {
+            setAlbum(e.target.value);
+            setShown(STEP);
+          }}
+        >
           <option value="">{t('all')}</option>
           {albums.data?.map((a) => (
             <option key={a.id} value={a.id}>
@@ -76,7 +85,7 @@ function Gallery() {
         <p>{t('empty')}</p>
       ) : (
         <ul className="gallery">
-          {items.map((p, n) => (
+          {items.slice(0, shown).map((p, n) => (
             <li key={p.id}>
               <button type="button" className="thumb" onClick={() => setOpen(p)} aria-label={t('open', {n: n + 1})}>
                 {/* eslint-disable-next-line @next/next/no-img-element -- static export, API-served image */}
@@ -93,6 +102,11 @@ function Gallery() {
             </li>
           ))}
         </ul>
+      )}
+      {items.length > shown && (
+        <button type="button" className="btn" onClick={() => setShown(shown + STEP)}>
+          {te('jobs.more')}
+        </button>
       )}
       <Dialog
         visible={open !== null}

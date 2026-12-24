@@ -106,6 +106,9 @@ COPY apps/api/src/immascan_api/weights/SOURCES.md /app/weights/SOURCES.md
 # the host updater (deploy/immascan-update.sh) extracts this, so the compose file always matches the image
 COPY deploy/compose.yaml /app/deploy/compose.yaml
 COPY --chmod=755 docker/entrypoint.sh /app/entrypoint.sh
+# low-memory mode reads the face embedder from this copy: 7 MB instead of 60
+RUN ORT_DISABLE_TELEMETRY=1 /app/.venv/bin/python -c "from pathlib import Path; from immascan_api import faces; faces.split_sface(Path('/app/weights') / faces.SFACE_FILE)" \
+    && ls /app/weights/*.split.onnx /app/weights/*.split.bin
 # late, so a new version does not bust the apt and dependency layers
 ARG IMMASCAN_VERSION=dev
 LABEL org.opencontainers.image.version=$IMMASCAN_VERSION
@@ -123,8 +126,9 @@ ENV IMMASCAN_VERSION=$IMMASCAN_VERSION \
 USER 10001
 VOLUME /data
 EXPOSE 8470
+# no urllib: with it this takes 14 MB instead of 8, which a board with 512 MB may not have
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ[\"IMMASCAN_PORT\"]}/api/health', timeout=4)"]
+    CMD ["python", "-ISc", "import os, socket, sys; s = socket.create_connection(('127.0.0.1', int(os.environ['IMMASCAN_PORT'])), 4); s.sendall(b'GET /api/health HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\n\\r\\n'); sys.exit(b' 200 ' not in s.recv(64))"]
 # low-memory mode sets its allocator and libvips variables, then runs the command
 ENTRYPOINT ["/app/entrypoint.sh"]
 # exec form would not expand the env; no trusted proxies by default, so X-Forwarded-* is ignored

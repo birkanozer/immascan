@@ -7,7 +7,7 @@ import {defineConfig} from '@playwright/test';
 // One throw-away data dir per run, shared with the workers through the environment.
 const work = (process.env.E2E_DIR ??= mkdtempSync(join(tmpdir(), 'immascan-e2e-')));
 mkdirSync(join(work, 'export'), {recursive: true}); // the mounted /export: the app no longer creates its root
-const port = 8479;
+const port = Number(process.env.E2E_PORT ?? 8479); // another one for a run next to another worktree's
 // the exiftool copy scripts/dev_exiftool.sh extracts, for hosts without one (the API and the read-back use it)
 const exiftool = join(homedir(), '.cache', 'immascan', 'exiftool');
 if (existsSync(join(exiftool, 'exiftool'))) Object.assign(process.env, {PATH: `${exiftool}:${process.env.PATH}`, PERL5LIB: exiftool});
@@ -33,7 +33,7 @@ export default defineConfig({
   ],
   use: {actionTimeout: 15_000, baseURL: `http://127.0.0.1:${port}`, channel: 'chrome', locale: 'en-US'},
   webServer: {
-    command: `uv run python e2e/make_page.py ${work}/in ${process.env.E2E_FACES ?? ''} && uv run uvicorn immascan_api.main:app --port ${port}`,
+    command: `uv run python e2e/make_page.py ${work}/in ${process.env.E2E_FACES ?? ''} && uv run python e2e/make_discs.py ${work}/in && uv run uvicorn immascan_api.main:app --port ${port}`,
     cwd: '.',
     url: `http://127.0.0.1:${port}/api/health`,
     timeout: 60_000,

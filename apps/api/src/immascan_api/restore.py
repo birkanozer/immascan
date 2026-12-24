@@ -6,9 +6,11 @@ import json
 import logging
 import os
 import shutil
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import cache, lru_cache
 from pathlib import Path
@@ -21,7 +23,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Engine, or_, select, update
+from sqlalchemy import Engine, and_, inspect, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, object_session
 from starlette.exceptions import HTTPException
@@ -30,7 +32,16 @@ from immascan_api import embeddings, imaging, jobs, lowmem
 from immascan_api.auth import require_session, with_room
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, new_id
-from immascan_api.models import Album, ExportHash, Job, JobStatus, Photo, Scan, Setting
+from immascan_api.models import (
+    Album,
+    ExportHash,
+    Job,
+    JobStatus,
+    Photo,
+    PhotoOriginal,
+    Scan,
+    Setting,
+)
 
 log = logging.getLogger(__name__)
 GAMMA = (0.6, 1.6)  # per-channel midtone correction limits
@@ -168,6 +179,20 @@ def to_unit(img: pyvips.Image) -> pyvips.Image:
     deep = img.format == "ushort"
     img = img.colourspace("rgb16" if deep else "srgb")
     return img.extract_band(0, n=3).cast("float") / (65535 if deep else 255)
+
+
+IN_MEMORY = 8 << 20  # bytes: smaller pictures spare the SD card (VIPS_DISC_THRESHOLD in `lowmem`)
+
+
+def _pixels(img: pyvips.Image) -> NDArray[np.uint8]:
+    """A writable copy of an 8-bit photo. In low-memory mode a large one lies in an unlinked file in
+    TMPDIR, whose pages the kernel can drop, as libvips' own do: 24 megapixels are 72 MB."""
+    if not lowmem.active() or img.width * img.height * img.bands < IN_MEMORY:
+        return np.asarray(img.numpy())
+    with tempfile.TemporaryFile() as f:
+        img.write_to_target(pyvips.Target.new_to_descriptor(f.fileno()), ".raw")
+        shape = (img.height, img.width, img.bands)[: 2 if img.bands == 1 else 3]
+        return np.asarray(np.memmap(f, np.uint8, "r+", shape=shape))
 
 
 Box = tuple[int, int, int, int]  # top, bottom, left, right margins in px
@@ -436,9 +461,9 @@ def apply_colour(
         light = (x < LIFT_TOE).ifthenelse(x * LIFT_TOE ** (g - 1), x**g) * 100
     sat: Any = p["sat"]
     if clahe:  # on L only (per RGB channel it shifts colours); uint8 L of one photo, not a page
-        l8 = (light * 2.55).cast("uchar").numpy()
-        tiles = cv2.createCLAHE(clipLimit=clip, tileGridSize=(8, 8)).apply(l8)
-        light = pyvips.Image.new_from_array(tiles).cast("float") / 2.55
+        l8 = _pixels((light * 2.55).cast("uchar"))
+        cv2.createCLAHE(clipLimit=clip, tileGridSize=(8, 8)).apply(l8, l8)
+        light = pyvips.Image.new_from_array(l8).cast("float") / 2.55
     lab = light.bandjoin([lab[1] * sat + p["ab"][0], lab[2] * sat + p["ab"][1]])
     lab = lab.copy(interpretation="lab")
     if p["keep"]:
@@ -485,9 +510,13 @@ def detect_dust(rgb: NDArray[np.uint8]) -> NDArray[np.uint8]:
     k = max(15, round(max(lum.shape) / 120)) | 1  # 2-3x the largest speck
     hit = _outliers(np.asarray(lum, np.uint8), k)
     clean = cv2.medianBlur(lum, k).astype(np.float32)
-    grad = np.hypot(cv2.Sobel(clean, cv2.CV_32F, 1, 0), cv2.Sobel(clean, cv2.CV_32F, 0, 1)) / 8
-    edge = cv2.dilate((grad > EDGE).astype(np.uint8), np.ones((3, 3), np.uint8))
-    del clean, grad
+    # in place, here and in `_outliers`: each of these takes 11 MB
+    grad, down = cv2.Sobel(clean, cv2.CV_32F, 1, 0), cv2.Sobel(clean, cv2.CV_32F, 0, 1)
+    del clean
+    np.hypot(grad, down, out=grad)
+    del down
+    edge = cv2.dilate((grad / 8 > EDGE).astype(np.uint8), np.ones((3, 3), np.uint8))
+    del grad
     count, labels, stats, _ = cv2.connectedComponentsWithStats(hit, connectivity=8)
     on = labels > 0  # few pixels: only theirs are measured
     own = np.asarray(labels[on], np.intp)
@@ -515,14 +544,23 @@ def _outliers(lum: NDArray[np.uint8], k: int) -> NDArray[np.uint8]:
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
     dark = cv2.morphologyEx(lum, cv2.MORPH_BLACKHAT, kernel)
     light = cv2.morphologyEx(lum, cv2.MORPH_TOPHAT, kernel)
-    peak = np.maximum(dark, light).astype(np.float32)
-    capped = np.minimum(peak, 2 * MIN_CONTRAST)  # so a speck barely raises its own bar
+    peak = np.maximum(dark, light)
+    del dark, light
+    capped = np.asarray(peak, np.float32)
+    np.minimum(capped, 2 * MIN_CONTRAST, out=capped)  # so a speck barely raises its own bar
     # a speck is an outlier among its neighbours' top-hat values; grain, foliage and fabric
     # give many similar ones (high local deviation), so the bar rises with the texture
     win = (61, 61)
-    mean = cv2.blur(capped, win)
-    sd = np.sqrt(np.maximum(cv2.blur(capped * capped, win) - mean * mean, 0))
-    hit = (peak > np.maximum(MIN_CONTRAST, mean + 6 * sd)).astype(np.uint8)
+    mean = np.asarray(cv2.blur(capped, win), np.float32)
+    np.square(capped, out=capped)
+    bar = np.asarray(cv2.blur(capped, win), np.float32)
+    del capped
+    bar -= mean * mean
+    np.sqrt(np.maximum(bar, 0, out=bar), out=bar)  # the deviation
+    bar *= 6
+    bar += mean
+    hit = (peak > np.maximum(bar, MIN_CONTRAST, out=bar)).astype(np.uint8)
+    del bar, mean
     hit &= (cv2.blur(hit.astype(np.float32), win) < 0.02).astype(np.uint8)  # isolated only
     return np.asarray(hit, np.uint8)
 
@@ -551,6 +589,7 @@ def _migan() -> Any:
     if path is None or not _pinned(path):  # inpaint checks first; a swap in between is refused
         raise RuntimeError("mi-gan weights do not match their pinned sha256")
     opts = lowmem.ort_options(2)  # Pi: leave cores to the rest
+    opts.enable_mem_pattern = False  # a second patch of the same size would take 400 MB more
     return ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
 
 
@@ -571,9 +610,42 @@ def migan(rgb: NDArray[np.uint8], hole: NDArray[np.bool_]) -> NDArray[np.uint8]:
     return np.where(hole[..., None], out, rgb)
 
 
+TILE = 1024  # px: the largest patch. MI-GAN works at 512 inside, but takes 2-8 GB for a huge one
+
+
+OVER = 32  # px past its own part that a patch fills too: MI-GAN blends the edge of a hole with
+# what is there, which must be the filled picture and not the scratch
+
+
+def _cells(
+    box: tuple[int, int, int, int], pad: int, grown: int, w: int, h: int
+) -> tuple[list[tuple[int, int, int, int]], int]:
+    """How a defect in `box` is filled: the parts it is cut into, and how much of the photo around
+    each is shown with it. In one piece with `pad` around it, with less when that is too much. One
+    longer than half a TILE is walked along: each part sees the end of those filled before it."""
+    x0, y0, x1, y1 = box
+
+    def whole(pad: int) -> tuple[int, int, int, int]:
+        return max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + pad), min(h, y1 + pad)
+
+    a, b, c, d = whole(pad)
+    if max(c - a, d - b) <= TILE:
+        return [(a, b, c, d)], 0
+    if (side := max(x1 - x0, y1 - y0)) <= TILE // 2:
+        return [whole((TILE - side) // 2)], 0
+    a, b, c, d = whole(grown)
+    step = TILE // 2
+    parts = [
+        (x, y, min(c, x + step), min(d, y + step))
+        for y in range(b, d, step)
+        for x in range(a, c, step)
+    ]
+    return parts, TILE // 4
+
+
 def inpaint(rgb: NDArray[np.uint8], mask: NDArray[np.uint8], method: str) -> NDArray[np.uint8]:
-    """Fill the mask's defects in the full-res photo, in place, each on a patch around it
-    (never the whole photo): Telea for specks and hairs, MI-GAN for thicker defects (auto).
+    """Fill the mask's defects in the full-res photo, in place, each on patches around it (never
+    larger than TILE): Telea for specks and hairs, MI-GAN for thicker defects (auto).
     Pixels outside the (upscaled, dilated) mask are never changed."""
     h, w = rgb.shape[:2]
     scale = w / mask.shape[1]
@@ -592,18 +664,25 @@ def inpaint(rgb: NDArray[np.uint8], mask: NDArray[np.uint8], method: str) -> NDA
         # thickness, not the bounding box: a long diagonal hair is still thin
         thick = 2 * cv2.distanceTransform(own, cv2.DIST_L2, 3).max() * scale > LARGE
         pad = max(16, 2 * max(x1 - x0, y1 - y0)) if thick else 16
-        px0, py0, px1, py1 = max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + pad), min(h, y1 + pad)
-        rows = np.minimum((np.arange(py0, py1) / scale).astype(int), mask.shape[0] - 1)
-        cols = np.minimum((np.arange(px0, px1) / scale).astype(int), mask.shape[1] - 1)
-        sub = (labels[np.ix_(rows, cols)] == i).astype(np.uint8)  # nearest-neighbour upscale
-        hole = cv2.dilate(sub, grow).astype(bool)
-        patch = rgb[py0:py1, px0:px1]
-        if thick and learned:
-            rgb[py0:py1, px0:px1] = migan(np.ascontiguousarray(patch), hole)
-        else:
-            filled = cv2.inpaint(
-                np.ascontiguousarray(patch), hole.astype(np.uint8), 3, cv2.INPAINT_TELEA
-            )
+        cells, margin = _cells((x0, y0, x1, y1), pad, int(scale), w, h)
+        for cx0, cy0, cx1, cy1 in cells:
+            px0, py0 = max(0, cx0 - margin), max(0, cy0 - margin)
+            px1, py1 = min(w, cx1 + margin), min(h, cy1 + margin)
+            rows = np.minimum((np.arange(py0, py1) / scale).astype(int), mask.shape[0] - 1)
+            cols = np.minimum((np.arange(px0, px1) / scale).astype(int), mask.shape[1] - 1)
+            sub = (labels[np.ix_(rows, cols)] == i).astype(np.uint8)  # nearest-neighbour upscale
+            hole = cv2.dilate(sub, grow).astype(bool)
+            hole[: cy0 - py0] = False  # filled by the cells before
+            hole[: cy1 - py0, : cx0 - px0] = False
+            if not hole[cy0 - py0 : cy1 - py0, cx0 - px0 : cx1 - px0].any():
+                continue
+            patch = np.ascontiguousarray(rgb[py0:py1, px0:px1])
+            if thick and learned:
+                filled: NDArray[Any] = migan(patch, hole)
+            else:
+                filled = cv2.inpaint(patch, hole.astype(np.uint8), 3, cv2.INPAINT_TELEA)
+            hole[cy1 + OVER - py0 :] = False
+            hole[:, cx1 + OVER - px0 :] = False
             rgb[py0:py1, px0:px1] = np.where(hole[..., None], filled, patch)
     return rgb
 
@@ -640,6 +719,113 @@ def distance(a: str, b: str) -> int:
     return (int(a, 16) ^ int(b, 16)).bit_count()
 
 
+class Others:
+    """What a photo is compared with, read once: the hashes and `model`'s vectors of every photo
+    and of every exported picture (`export_hashes`)."""
+
+    # shortcut: `photo_analyse` keeps one for a slice, so with IMMASCAN_WORKERS > 1 it misses a scan
+    # rendered meanwhile; look the last seconds up again if that ever shows
+
+    def __init__(self, s: Session, model: str | None = embeddings.MODEL_ID) -> None:
+        hashed: list[Any] = []
+        vectors: list[Any] = []
+        for t in (Photo, ExportHash):
+            query = select(t.id, t.phash, t.dhash).where(t.phash.is_not(None))
+            hashed += [(i, p, d, t is ExportHash) for i, p, d in s.execute(query) if p and d]
+            if model:
+                rows = s.execute(select(t.id, t.embedding).where(t.embedding_model == model))
+                vectors += [
+                    (i, np.frombuffer(v, np.float32), t is ExportHash) for i, v in rows if v
+                ]
+        self.model = model
+        self.ids = np.array([h[0] for h in hashed], np.str_)
+        pairs = [(int(h[1], 16), int(h[2], 16)) for h in hashed]
+        self.hashes = np.array(pairs, np.uint64).reshape(-1, 2)
+        self.exported = np.array([h[3] for h in hashed], np.bool_)
+        self.vector_ids = np.array([v[0] for v in vectors], np.str_)
+        self.vectors = np.stack([v[1] for v in vectors]) if vectors else None
+        self.vector_exported = np.array([v[2] for v in vectors], np.bool_)
+
+    def drop(self, photo_id: str) -> None:
+        keep = self.ids != photo_id
+        self.ids, self.hashes = self.ids[keep], self.hashes[keep]
+        self.exported = self.exported[keep]
+        keep = self.vector_ids != photo_id
+        if self.vectors is not None and not keep.all():
+            self.vectors, self.vector_ids = self.vectors[keep], self.vector_ids[keep]
+            self.vector_exported = self.vector_exported[keep]
+
+    def add(self, photo: Photo) -> None:
+        """The photo has new hashes and a new vector: the next ones are compared with those."""
+        assert photo.phash and photo.dhash
+        self.drop(photo.id)
+        self.ids = np.append(self.ids, photo.id)
+        pair = np.array([[int(photo.phash, 16), int(photo.dhash, 16)]], np.uint64)
+        self.hashes, self.exported = np.vstack([self.hashes, pair]), np.append(self.exported, False)
+        if photo.embedding is not None and photo.embedding_model == self.model:
+            vector = np.frombuffer(photo.embedding, np.float32)[None]
+            self.vectors = vector if self.vectors is None else np.vstack([self.vectors, vector])
+            self.vector_ids = np.append(self.vector_ids, photo.id)
+            self.vector_exported = np.append(self.vector_exported, False)
+
+    def closest(
+        self,
+        photo: Photo,
+        turns: NDArray[np.float32] | None = None,
+        hash_turns: list[tuple[str, str]] | None = None,
+    ) -> tuple[str | None, str | None, str | None]:
+        """`find_duplicate` against these."""
+        assert photo.phash and photo.dhash
+        exported = photo.status == "exported"
+        by_hash = self._by_hash(photo.id, hash_turns or [(photo.phash, photo.dhash)], exported)
+        if turns is None and photo.embedding is not None:
+            turns = np.frombuffer(photo.embedding, np.float32)[None]
+        by_vec = self._by_vector(photo.id, turns, exported)
+        rank = {None: 0, "possible": 1, "duplicate": 2}
+        stronger = by_vec if rank[by_vec[1]] > rank[by_hash[1]] else by_hash
+        if by_hash[0] is not None and by_hash[0] == by_vec[0]:
+            return *stronger, "both"
+        if stronger[1] is None:
+            return None, None, None
+        return *stronger, "embedding" if stronger is by_vec else "hash"
+
+    def _by_hash(
+        self, photo_id: str, hash_turns: list[tuple[str, str]], exported: bool
+    ) -> tuple[str | None, str | None]:
+        keep = self.ids != photo_id
+        if exported:
+            keep &= ~self.exported
+        ids = self.ids[keep]
+        if not len(ids):
+            return None, None
+        turns = np.array([(int(p, 16), int(d, 16)) for p, d in hash_turns], np.uint64)
+        apart = np.bitwise_count(self.hashes[keep] ^ turns[:, None]).astype(int)
+        score = apart[..., 0] * 100 + apart[..., 1]  # the pHash first, then the dHash, then the id
+        best = int(score.min())
+        p, d = divmod(best, 100)
+        if p > POSSIBLE:
+            return None, None
+        found = str(min(ids[(score == best).any(0)]))
+        return found, "duplicate" if p <= DUPLICATE and d <= DHASH_AGREES else "possible"
+
+    def _by_vector(
+        self, photo_id: str, turns: NDArray[np.float32] | None, exported: bool
+    ) -> tuple[str | None, str | None]:
+        """(id, level) by cosine: the best of the photo's quarter turns against each stored
+        (upright) vector, so a wrongly turned rescan still matches."""
+        keep = self.vector_ids != photo_id
+        if exported:
+            keep &= ~self.vector_exported
+        if turns is None or self.vectors is None or not keep.any():
+            return None, None
+        cos = (self.vectors[keep] @ turns.T).max(axis=1)
+        k = int(cos.argmax())
+        if cos[k] < embeddings.POSSIBLE:
+            return None, None
+        level = "duplicate" if cos[k] >= embeddings.DUPLICATE else "possible"
+        return str(self.vector_ids[keep][k]), level
+
+
 def find_duplicate(
     s: Session,
     photo: Photo,
@@ -652,65 +838,8 @@ def find_duplicate(
     vector, `turns` = the photo's quarter turns from embeddings.embed, or its stored vector) or
     "both" when they point at the same picture. The stronger level wins, the hash on a tie. Warn
     only. An exported photo is not checked against export hashes (its own is there)."""
-    assert photo.phash and photo.dhash
-    hash_turns = hash_turns or [(photo.phash, photo.dhash)]
-    exported = photo.status == "exported"
-    others = list(
-        s.execute(
-            select(Photo.id, Photo.phash, Photo.dhash).where(
-                Photo.id != photo.id, Photo.phash.is_not(None)
-            )
-        )
-    )
-    if not exported:
-        others += s.execute(select(ExportHash.id, ExportHash.phash, ExportHash.dhash))
-    best = min(
-        (
-            (distance(tp, p), distance(td, d), i)
-            for i, p, d in others
-            if p and d
-            for tp, td in hash_turns
-        ),
-        default=None,
-    )
-    by_hash: tuple[str | None, str | None] = (None, None)
-    if best is not None and best[0] <= POSSIBLE:
-        p, d, i = best
-        by_hash = i, "duplicate" if p <= DUPLICATE and d <= DHASH_AGREES else "possible"
-    by_vec = _closest_vector(s, photo, turns, exported)
-    rank = {None: 0, "possible": 1, "duplicate": 2}
-    stronger = by_vec if rank[by_vec[1]] > rank[by_hash[1]] else by_hash
-    if by_hash[0] is not None and by_hash[0] == by_vec[0]:
-        return *stronger, "both"
-    if stronger[1] is None:
-        return None, None, None
-    return *stronger, "embedding" if stronger is by_vec else "hash"
-
-
-def _closest_vector(
-    s: Session, photo: Photo, turns: NDArray[np.float32] | None, exported: bool
-) -> tuple[str | None, str | None]:
-    """(id, level) by cosine of the image vectors of the same model: the best of the photo's
-    quarter turns against each stored (upright) vector, so a wrongly turned rescan still matches."""
-    model: str | None = embeddings.MODEL_ID
-    if turns is None:
-        if photo.embedding is None:
-            return None, None
-        turns, model = np.frombuffer(photo.embedding, np.float32)[None], photo.embedding_model
-    tables: list[Any] = [Photo] + ([] if exported else [ExportHash])
-    ids, vecs = [], []
-    for t in tables:
-        query = select(t.id, t.embedding).where(t.embedding_model == model)
-        for i, v in s.execute(query.where(t.id != photo.id) if t is Photo else query):
-            ids.append(i)
-            vecs.append(np.frombuffer(v, np.float32))
-    if not ids:
-        return None, None
-    cos = (np.stack(vecs) @ turns.T).max(axis=1)
-    k = int(cos.argmax())
-    if cos[k] < embeddings.POSSIBLE:
-        return None, None
-    return ids[k], "duplicate" if cos[k] >= embeddings.DUPLICATE else "possible"
+    model = photo.embedding_model if turns is None else embeddings.MODEL_ID
+    return Others(s, model).closest(photo, turns, hash_turns)
 
 
 _STATS_LOCKS: dict[Path, threading.Lock] = {}  # one per master path (a few bytes each)
@@ -733,11 +862,20 @@ def _measured(path: Path, size: int, mtime_ns: int) -> NDArray[np.float32]:
         return _stats_copy(path, size, mtime_ns)
 
 
+def _measured_on(data: Path, photo: Photo) -> Path:
+    """The file the colour is measured on and tried out on: the master; for a disc photo its
+    preview (upright, sRGB), as that happens in requests and a progressive original is held whole
+    while it is decoded, at any size."""
+    if photo.original:
+        return data / "photos" / photo.id / "preview.jpg"
+    return data / photo.master_path
+
+
 def stats_copy(data: Path, photo: Photo) -> NDArray[np.float32]:
     """The measuring copy of the master: a block-average shrink on a sequential read of its
     own (the cheapest in memory), kept per master file while it is unchanged (every Advanced
     slider move recomputes the parameters from it)."""
-    path = data / photo.master_path
+    path = _measured_on(data, photo)
     st = path.stat()
     return _measured(path, st.st_size, st.st_mtime_ns)
 
@@ -754,7 +892,7 @@ def stats(data: Path, photo: Photo, colour: ColourIn | None = None) -> dict[str,
     per master file and look: the fit takes ~0.6 s on x86 (more on a Pi) and the table, the
     preview, Advanced and the render all ask for the same look in turn (m25). Read only."""
     c = colour or ColourIn()
-    path = data / photo.master_path
+    path = _measured_on(data, photo)
     st = path.stat()
     look = json.dumps([c.advanced.model_dump(), c.preset, c.keep_tone])
     return _params(path, st.st_size, st.st_mtime_ns, look)
@@ -809,8 +947,9 @@ def colour_preview(data: Path, photo: Photo, colour: ColourIn) -> pyvips.Image:
     """Preview-size copy of the master with `colour` (including CLAHE and strength) and the
     photo's rotation applied, 8-bit sRGB. Dust is not applied. The preview-size master is kept
     per master file: decoding the whole master for every look cost ~0.3 s (m25)."""
-    st = (data / photo.master_path).stat()
-    small = _preview_master(data / photo.master_path, st.st_size, st.st_mtime_ns)
+    path = _measured_on(data, photo)
+    st = path.stat()
+    small = _preview_master(path, st.st_size, st.st_mtime_ns)
     params = stats(data, photo, colour) if colour.enabled and colour.strength else {}
     img = global_colour(to_unit(small), colour, params)
     return img.rot(f"d{photo.rotation}") if photo.rotation else img
@@ -834,6 +973,12 @@ def auto_colour(rgb: NDArray[np.float32], tone: KeepTone = "preset") -> dict[str
         keep_tone=(True if pick.keep_tone else None) if keep is None else keep,
         pick=pick,
     ).model_dump()
+
+
+def pick_colour(db: Session | None, data: Path, photo: Photo) -> dict[str, Any]:
+    """The colour settings of a photo that has none stored yet."""
+    tone = default_tone(db, photo.album_id) if db else "preset"
+    return auto_colour(stats_copy(data, photo), tone)
 
 
 def auto_colour_on(db: Session, scan: Scan) -> bool:
@@ -895,23 +1040,34 @@ def default_dust(db: Session) -> dict[str, Any] | None:
     return DustOut(enabled=True, approved=True).model_dump() if row and row.value else None
 
 
+def untouched(photo: Photo) -> bool:
+    """A disc photo (m36) as it came: no colour step and no dust mask applies, so it is shown and
+    exported from its original and has no render. A turn by the user does not count."""
+    if photo.original is None or not photo.colour:
+        return False
+    colour = ColourOut.model_validate(photo.colour)
+    dust = DustOut.model_validate(photo.dust or {})
+    return not (colour.enabled and colour.strength) and not (dust.enabled and dust.approved)
+
+
 def process(data: Path, photo: Photo) -> pyvips.Image:
     """The master with the photo's settings applied: full resolution, 8-bit sRGB, rotated."""
-    master = imaging.open_image(data / photo.master_path, access="random")
+    master = imaging.open_master(data / photo.master_path, access="random")
     x = to_unit(master)
     if photo.colour:
         colour = ColourOut.model_validate(photo.colour)
     else:  # not decided yet (first render pending): the same rule the render job applies
-        tone = default_tone(db, photo.album_id) if (db := object_session(photo)) else "preset"
-        colour = ColourOut.model_validate(auto_colour(stats_copy(data, photo), tone))
+        colour = ColourOut.model_validate(pick_colour(object_session(photo), data, photo))
     params = stats(data, photo, colour) if colour.enabled and colour.strength else {}
+    if lowmem.active():
+        _stats_copy.cache_clear()  # up to 48 MB: a progressive JPEG is held whole from here on
     img = global_colour(x, colour, params)
     dust = DustOut.model_validate(photo.dust or {})
     if dust.enabled and dust.approved and (path := mask_path(data, photo)).is_file():
         mask = pyvips.Image.new_from_file(str(path)).extract_band(0).numpy()
         # one writable uint8 copy of the photo (~100 MB at 35 Mpx: a photo, not a page), filled
         # in place and handed back without a second copy
-        rgb = inpaint(img.numpy(), mask, dust.method)
+        rgb = inpaint(_pixels(img), mask, dust.method)
         img = pyvips.Image.new_from_memory(rgb.data, img.width, img.height, 3, "uchar")
         img = img.copy(interpretation="srgb")
     if photo.rotation:
@@ -965,13 +1121,14 @@ def versions_dir(data: Path, photo_id: str) -> Path:
 def enqueue_render(s: Session, photo: Photo) -> None:
     """The settings changed: point the photo at the render version of the new settings when one
     is cached (shown at once), else drop the render (render() then builds the image on request);
-    either way queue a render job unless one is waiting. On a hit the job only refreshes the
-    hashes, vector and duplicate (a rotation changes them), without rendering again."""
+    either way queue a render job unless one is waiting. On a hit, and for an untouched disc photo
+    (it has no render), the job only refreshes the hashes, vector and duplicate (a rotation
+    changes them), without rendering."""
     data = Settings.from_env().data
     rel = None
     try:
         path = versions_dir(data, photo.id) / f"{version_key(data, photo)}.jpg"
-        if path.is_file():
+        if path.is_file() and not untouched(photo):
             os.utime(path)  # the newest: the per-photo cap keeps it
             rel = str(path.relative_to(data))
     except OSError:  # no master yet, or a version pruned just now: render it
@@ -1035,6 +1192,11 @@ def prune_versions(data: Path, days: int, now: datetime | None = None) -> None:
                 Photo.status.in_(("ready", "exported")), Photo.updated_at < cutoff
             )
             for photo_id in list(s.scalars(done)):
+                if not (
+                    versions_dir(data, photo_id).is_dir()
+                    or (data / "photos" / photo_id / "render.jpg").is_file()
+                ):
+                    continue  # nothing to delete (disc photos): no write per photo and day
                 try:
                     prune(s, data, photo_id, 0)
                 except OSError, SQLAlchemyError:
@@ -1050,7 +1212,10 @@ def queue_missing_renders(engine: Engine) -> None:
     give (a release changed a look, m25: Strong colour cast, Dark, kept tones; or the master was
     re-tiled), or without a vector of the current embedding model (rendered before it, or by
     another one) while it is available, get one queued. Not those with a render waiting or
-    running, nor those whose last render failed (the Jobs view retries it), nor exported ones."""
+    running, nor those whose last render failed (the Jobs view retries it), nor exported ones.
+    Disc photos (thousands at once) never get a job each: one `photo_analyse` sees to them."""
+    from immascan_api import analyse  # analyse builds on this module
+
     with Session(engine) as s, s.begin():
         last: dict[str, str] = {}  # photo id -> status of its newest render job
         for pid, status in s.execute(
@@ -1063,7 +1228,22 @@ def queue_missing_renders(engine: Engine) -> None:
         if embeddings.available():
             stale.append(Photo.embedding_model.is_distinct_from(embeddings.MODEL_ID))
         live = Photo.status.in_(("review", "ready"))
-        todo = set(s.scalars(select(Photo.id).where(or_(*stale), live)))
+        disc = select(PhotoOriginal.photo_id)
+        todo = set(s.scalars(select(Photo.id).where(or_(*stale), live, Photo.id.not_in(disc))))
+        # disc photos without a render: only those that `untouched` says need one, and not those
+        # with no colour yet (their analysis is still to come)
+        colour, dust = Photo.colour, Photo.dust
+        corrected = and_(
+            colour["enabled"].as_boolean().is_(True),
+            colour["strength"].as_integer().is_distinct_from(0),
+        )
+        cleaned = and_(
+            dust["enabled"].as_boolean().is_(True), dust["approved"].as_boolean().is_(True)
+        )
+        lost = select(Photo.id).where(live, Photo.render_path.is_(None), Photo.id.in_(disc))
+        todo |= set(s.scalars(lost.where(or_(corrected, cleaned))))
+        if embeddings.available():
+            todo |= set(s.scalars(select(Photo.id).where(stale[1], live, Photo.id.in_(disc))))
         data = Settings.from_env().data
         for photo in s.scalars(select(Photo).where(live, Photo.render_path.is_not(None))):
             try:
@@ -1073,10 +1253,12 @@ def queue_missing_renders(engine: Engine) -> None:
                 pass
             except ValueError as e:  # a stored setting that fails to validate: start anyway
                 log.warning("render key of photo %s: %s", photo.id, type(e).__name__)
-        for pid in sorted(todo):
-            # running: a worker container may hold it while the API restarts
-            if last.get(pid) not in (JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.FAILED):
-                s.add(Job(kind="photo_render", payload={"photo_id": pid}))
+        # running: a worker container may hold it while the API restarts
+        held = (JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.FAILED)
+        todo = {pid for pid in todo if last.get(pid) not in held}
+        for pid in sorted(todo.difference(s.scalars(disc))):
+            s.add(Job(kind="photo_render", payload={"photo_id": pid}))
+        analyse.again(s, todo)
 
 
 def queue_retile(engine: Engine) -> None:
@@ -1103,7 +1285,7 @@ def retile_master(s: Session, data: Path, photo_id: str) -> bool:
     moves to the new master's key (its size and mtime are in it): the pixels are the same, so
     nothing is rendered again. True if rewritten."""
     photo = s.get(Photo, photo_id)
-    if photo is None or not photo.master_path:
+    if photo is None or not photo.master_path or photo.original:  # an original is never rewritten
         return False
     path = data / photo.master_path
     try:
@@ -1175,6 +1357,87 @@ def masters_retile(payload: dict[str, Any]) -> None:
 jobs.HANDLERS["masters_retile"] = masters_retile
 
 
+@dataclass
+class Look:
+    """What `make_look` made of a photo's settings, for `keep_look`."""
+
+    inputs: tuple[Any, ...]  # what it was made from
+    colour: dict[str, Any] | None
+    turns: NDArray[np.float32] | None  # the vectors at its quarter turns
+    hash_turns: list[tuple[str, str]]
+    made: Path | None  # the file with the picture (None: an untouched disc photo has none) ...
+    final: Path | None  # ... and its place; the same path when it was there already
+
+
+def preview_small(data: Path, photo: Photo) -> pyvips.Image:
+    """An untouched disc photo as shown, at the size for hashes and vector. From its preview: its
+    own file, also a tagged copy of it, may only be opened by `imaging.open_master`."""
+    img = pyvips.Image.thumbnail(str(data / "photos" / photo.id / "preview.jpg"), HASH_SIDE)
+    return img.rot(f"d{photo.rotation}") if photo.rotation else img
+
+
+def make_look(data: Path, photo: Photo) -> Look:
+    """Write the render version of the photo's settings (or find it) and take its hashes and
+    vector; of an untouched disc photo, take them from its preview. Changes no row."""
+    seen = _inputs(data, photo)
+    made = final = None
+    if untouched(photo):
+        img = preview_small(data, photo)
+    else:
+        folder = versions_dir(data, photo.id)
+        folder.mkdir(parents=True, exist_ok=True)
+        made = final = folder / f"{version_key(data, photo)}.jpg"
+        if not final.is_file():  # else cached: only the hashes and the vector are redone
+            made = folder / f"{final.stem}.{new_id()}.part"  # a name of this run's own
+            process(data, photo).jpegsave(str(made), Q=RENDER_Q)
+        if lowmem.active():
+            _stats_copy.cache_clear()  # up to 48 MB, before the vector's model comes in
+        img = pyvips.Image.thumbnail(str(made), HASH_SIDE)
+    small = np.ascontiguousarray(img.numpy()[..., :3])
+    return Look(seen, photo.colour, embeddings.embed(small), turned_hashes(small), made, final)
+
+
+def keep_look(
+    s: Session, data: Path, photo: Photo, look: Look, others: Others | None = None
+) -> bool:
+    """Put `look` on the photo, under the write lock; the caller commits. False (rolled back, its
+    file gone) when the photo was changed or deleted meanwhile."""
+    # take the write lock first, then look again: a PATCH that drops the render cannot
+    # land between the check and the commit (it waits for this one)
+    [pid] = inspect(photo).identity or ()  # `photo.id` asks for the row, which may be gone
+    held = s.execute(update(Photo).where(Photo.id == pid).values(id=pid))
+    if not held.rowcount:  # type: ignore[attr-defined]
+        # cleaned up (or re-split away) meanwhile: what this run wrote goes too
+        s.rollback()
+        shutil.rmtree(data / "photos" / pid, ignore_errors=True)
+        return False
+    s.refresh(photo)
+    if photo.colour is None:  # `photo_analyse` leaves its pick to this commit
+        photo.colour = look.colour
+    if _inputs(data, photo) != look.inputs:  # changed meanwhile: the job queued then redoes it
+        s.rollback()
+        if look.made and look.made != look.final:
+            look.made.unlink(missing_ok=True)  # a re-cut may have removed the folder
+        return False
+    if look.made is None or look.final is None:
+        photo.render_path = None
+    else:
+        if look.made != look.final:
+            os.replace(look.made, look.final)
+        else:
+            os.utime(look.final)
+        photo.render_path = str(look.final.relative_to(data))
+    photo.phash, photo.dhash = look.hash_turns[0]
+    photo.embedding = None if look.turns is None else look.turns[0].tobytes()
+    photo.embedding_model = None if look.turns is None else embeddings.MODEL_ID
+    photo.duplicate_of, photo.duplicate_level, photo.duplicate_reason = (
+        others.closest(photo, look.turns, look.hash_turns)
+        if others
+        else find_duplicate(s, photo, look.turns, look.hash_turns)
+    )
+    return True
+
+
 def photo_render(payload: dict[str, Any]) -> None:
     """Job: write the render version of the current settings (or reuse it) and its hashes."""
     data = Settings.from_env().data
@@ -1193,45 +1456,8 @@ def photo_render(payload: dict[str, Any]) -> None:
                 )
                 s.commit()
                 s.refresh(photo)
-            seen = _inputs(data, photo)
-            folder = versions_dir(data, photo.id)
-            folder.mkdir(parents=True, exist_ok=True)
-            final = folder / f"{version_key(data, photo)}.jpg"
-            tmp = None
-            if not final.is_file():  # else cached: only the hashes and the vector are redone
-                tmp = folder / f"{final.stem}.{new_id()}.part"  # a name of this run's own
-                process(data, photo).jpegsave(str(tmp), Q=RENDER_Q)
-            if lowmem.active():
-                _stats_copy.cache_clear()  # up to 48 MB, before the vector's model comes in
-            small = pyvips.Image.thumbnail(str(tmp or final), HASH_SIDE).numpy()
-            turns = embeddings.embed(np.ascontiguousarray(small[..., :3]))
-            # take the write lock first, then look again: a PATCH that drops the render cannot
-            # land between the check and the commit (it waits for this one)
-            pid = photo.id
-            held = s.execute(update(Photo).where(Photo.id == pid).values(id=pid))
-            if not held.rowcount:  # type: ignore[attr-defined]
-                # cleaned up (or re-split away) meanwhile: what this run wrote goes too
-                s.rollback()
-                shutil.rmtree(data / "photos" / pid, ignore_errors=True)
+            if not keep_look(s, data, photo, make_look(data, photo)):
                 return
-            s.refresh(photo)
-            if _inputs(data, photo) != seen:  # changed meanwhile: the job queued then redoes it
-                s.rollback()
-                if tmp:
-                    tmp.unlink(missing_ok=True)  # a re-cut may have removed the folder
-                return
-            if tmp:
-                os.replace(tmp, final)
-            else:
-                os.utime(final)
-            photo.render_path = str(final.relative_to(data))
-            hash_turns = turned_hashes(np.ascontiguousarray(small[..., :3]))
-            photo.phash, photo.dhash = hash_turns[0]
-            photo.embedding = None if turns is None else turns[0].tobytes()
-            photo.embedding_model = None if turns is None else embeddings.MODEL_ID
-            photo.duplicate_of, photo.duplicate_level, photo.duplicate_reason = find_duplicate(
-                s, photo, turns, hash_turns
-            )
             s.commit()
             try:  # the render is saved: a failed clean-up must not fail the job
                 prune(s, data, photo.id, VERSIONS_PER_PHOTO)
@@ -1254,7 +1480,9 @@ def enqueue_dust(s: Session, photo: Photo) -> None:
 
 
 def photo_dust(payload: dict[str, Any]) -> None:
-    """Job: detect dust on the master at mask size and save dustmask.png (master orientation)."""
+    """Job: detect dust on the master at mask size and save dustmask.png (upright, before the
+    photo's rotation, as `process` applies it). In low-memory mode a disc photo's preview stands
+    for its master: a progressive JPEG takes 72 MB to decode at any size."""
     data = Settings.from_env().data
     engine = make_engine(data / "immascan.db")
     try:
@@ -1262,8 +1490,11 @@ def photo_dust(payload: dict[str, Any]) -> None:
             if (photo := s.get(Photo, payload["photo_id"])) is None:
                 return
             rect = photo.rect
-            master = imaging.open_image(data / photo.master_path)
             side = MASK_LEAN_SIDE if lowmem.active() else MASK_LONG_SIDE
+            source = data / photo.master_path
+            if lowmem.active():
+                source = _measured_on(data, photo)
+            master = imaging.open_master(source, long_side=side)
             scale = min(1.0, side / max(master.width, master.height))
             small = (to_unit(master.resize(scale)) * 255 + 0.5).cast("uchar")
             mask = detect_dust(np.ascontiguousarray(small.numpy()))

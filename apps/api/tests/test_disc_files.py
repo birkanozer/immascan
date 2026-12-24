@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -7,15 +8,16 @@ import threading
 import time
 import tracemalloc
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from immascan_api import disc_files, disc_store
+from immascan_api import disc_files, disc_store, jobs
 from immascan_api.disc_store import SECTOR
-from immascan_api.jobs import JobError
+from immascan_api.jobs import JobCancelled, JobError
 from immascan_api.models import Disc, DiscFile, Job
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -23,6 +25,7 @@ from sqlalchemy.orm import Session
 pytestmark = pytest.mark.usefixtures("ripper")
 SECTORS = 100
 BYTES = os.urandom(SECTORS * SECTOR)
+QUEUE_HASH = disc_files.queue_hash  # the real one: `shelf` stubs it
 
 
 def entry(path: str, *extents: list[Any], bad: Any = (), **kw: Any) -> dict[str, Any]:
@@ -74,7 +77,12 @@ class Shelf:
 
 
 @pytest.fixture
-def shelf(app_client: TestClient, data_dir: Path, ripper: Path) -> Shelf:
+def shelf(
+    app_client: TestClient, data_dir: Path, ripper: Path, monkeypatch: pytest.MonkeyPatch
+) -> Shelf:
+    # an index a test runs itself must not leave a hash job for the app's workers to race it with;
+    # the workers import their own copy, so an index through the queue still queues one
+    monkeypatch.setattr(disc_files, "queue_hash", lambda db, disc_id: None)
     return Shelf(app_client, data_dir, ripper)
 
 
@@ -85,6 +93,7 @@ def test_index_job_fills_the_table(shelf: Shelf) -> None:
         entry("VIDEO_TS/VTS_01_1.VOB", [8192, 100], mtime="not a date"),
         entry("readme", [0, 10]),
         entry("empty.txt"),
+        entry("gone.txt", [0, 10], bad=[[0, 10]]),
     )
     items = shelf.items()
     assert [(i["path"], i["size"], i["kind"], i["damaged_bytes"]) for i in items] == [
@@ -92,14 +101,16 @@ def test_index_job_fills_the_table(shelf: Shelf) -> None:
         ("VIDEO_TS/VTS_01_1.VOB", 100, "video", 0),
         ("readme", 10, "other", 0),
         ("empty.txt", 0, "other", 0),
+        ("gone.txt", 10, "other", 10),
     ]
     assert [i["mtime"] for i in items[:2]] == ["2006-07-08T10:00:00+00:00", None]
     out = shelf.client.get(f"/api/discs/{shelf.id}").json()
-    assert out["counts"] == {"photo": 1, "video": 1, "other": 2, "damaged": 1}
+    assert out["counts"] == {"photo": 1, "video": 1, "other": 3, "damaged": 2, "lost": 1}
     assert [i["path"] for i in shelf.items("?kind=video")] == ["VIDEO_TS/VTS_01_1.VOB"]
     page = shelf.get("files?limit=3").json()
     rest = shelf.get(f"files?limit=3&cursor={page['next_cursor']}").json()
-    assert ([i["path"] for i in rest["items"]], rest["next_cursor"]) == (["empty.txt"], None)
+    assert [i["path"] for i in rest["items"]] == ["empty.txt", "gone.txt"]
+    assert rest["next_cursor"] is None
     assert not list((shelf.data / "discs" / shelf.id).glob("*.part"))
 
 
@@ -235,6 +246,7 @@ END = '{"end": true, "filesystem": null, "warnings": []}\n'
         json.dumps(entry("a", [0.5, 1])) + "\n" + END,
         json.dumps(entry("a", [0, 10], size=5)) + "\n" + END,
         json.dumps(entry("a", [0, 10], size=True)) + "\n" + END,
+        json.dumps(entry("a", [0, 10], carved=1)) + "\n" + END,
         json.dumps(entry("a", [0, 10], bad=[[5, 6]])) + "\n" + END,
         json.dumps(entry("a", [0, 10], bad=[[5, 2], [6, 2]])) + "\n" + END,
         json.dumps(entry("", [0, 10])) + "\n" + END,
@@ -447,3 +459,339 @@ def test_content_disposition_is_attachment_and_nosniff(shelf: Shelf) -> None:
         assert re.match("attachment; ", r.headers["content-disposition"])
         assert r.headers["x-content-type-options"] == "nosniff"
     assert shelf.get("files/nope").json()["detail"] == "file_not_found"
+
+
+# --- the hash job ---
+
+
+def hashes(shelf: Shelf) -> list[tuple[str, str | None, str | None]]:
+    with shelf.db() as s:
+        rows = s.scalars(select(DiscFile).order_by(DiscFile.id))
+        return [(f.path, f.sha256, f.import_error) for f in rows]
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def fail(shelf: Shelf, *paths: str, sha256: str | None = None) -> None:
+    """As an import that could not open the files leaves them."""
+    with shelf.db() as s:
+        for f in s.scalars(select(DiscFile).where(DiscFile.path.in_(paths))):
+            if sha256 in (None, f.sha256):
+                f.import_error = "unreadable"
+        s.commit()
+
+
+def hash_all(shelf: Shelf) -> int:
+    """Runs the job as the queue would, until it is done; how often it gave the worker back."""
+    for again in range(100):
+        try:
+            disc_files.hash_job({"disc_id": shelf.id})
+            return again
+        except jobs.Again:
+            pass
+    raise AssertionError("never done")
+
+
+@pytest.fixture
+def reads(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The extents of every file read out of the image."""
+    seen: list[Any] = []
+    real = disc_files.content
+
+    def content(image: Any, extents: Any, bad: Any, size: int) -> Any:
+        seen.append(extents)
+        return real(image, extents, bad, size)
+
+    monkeypatch.setattr(disc_files, "content", content)
+    return seen
+
+
+def test_reindex_keeps_hashes_until_the_bytes_change(shelf: Shelf, reads: list[Any]) -> None:
+    shelf.read()
+    a, b = entry("a.jpg", [0, 100]), entry("b.jpg", [100, 100], bad=[[0, 10]])
+    shelf.index(a, b)
+    hash_all(shelf)
+    fail(shelf, "a.jpg", "b.jpg")
+    before = [
+        ("a.jpg", sha(BYTES[:100]), "unreadable"),
+        ("b.jpg", sha(bytes(10) + BYTES[110:200]), "unreadable"),
+    ]
+    assert hashes(shelf) == before
+    reads.clear()
+    shelf.index(a, b)
+    assert hash_all(shelf) == 0
+    assert (hashes(shelf), reads) == (before, [])
+    shelf.index(a, entry("b.jpg", [100, 100], bad=[[0, 5]]))
+    assert hashes(shelf) == [before[0], ("b.jpg", None, None)]
+    hash_all(shelf)
+    assert hashes(shelf) == [before[0], ("b.jpg", sha(bytes(5) + BYTES[105:200]), None)]
+    assert reads == [[[100, 100]]]
+
+
+def test_same_name_other_extents_keep_their_own_hashes(shelf: Shelf, reads: list[Any]) -> None:
+    shelf.read()
+    one, two = entry("a.jpg", [0, 10]), entry("a.jpg", [10, 10])
+    shelf.index(one, two)
+    hash_all(shelf)
+    fail(shelf, "a.jpg", sha256=sha(BYTES[10:20]))
+    reads.clear()
+    shelf.index(two, one)
+    hash_all(shelf)
+    assert hashes(shelf) == [
+        ("a.jpg", sha(BYTES[10:20]), "unreadable"),
+        ("a.jpg", sha(BYTES[:10]), None),
+    ]
+    assert reads == []
+
+
+def test_lost_and_empty_files_get_no_hash(shelf: Shelf, reads: list[Any]) -> None:
+    shelf.read()
+    shelf.index(
+        entry("lost.jpg", [0, 10], bad=[[0, 10]]),
+        entry("hole.jpg", [None, 10], bad=[[0, 10]]),
+        entry("empty.jpg"),
+        entry("readme", [0, 10]),
+        entry("clip.vob", [0, 10]),
+        entry("part.jpg", [0, 10], bad=[[0, 9]]),
+    )
+    hash_all(shelf)
+    assert [h[0] for h in hashes(shelf) if h[1]] == ["part.jpg"]
+    assert reads == [[[0, 10]]]
+
+
+def test_hash_job_works_in_slices(
+    shelf: Shelf, reads: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(jobs, "SLICE_SECONDS", 0.0)
+    shelf.read()
+    files = [entry(f"{n}.jpg", [n * 10, 10]) for n in range(3)]
+    shelf.index(*files)
+    assert hash_all(shelf) == 3
+    assert [h[1] for h in hashes(shelf)] == [sha(BYTES[n : n + 10]) for n in (0, 10, 20)]
+    assert reads == [[[0, 10]], [[10, 10]], [[20, 10]]]
+
+    shelf.index(*(entry(f"new{n}.jpg", [n * 10, 10]) for n in range(3)))
+    reads.clear()
+    with pytest.raises(jobs.Again):
+        disc_files.hash_job({"disc_id": shelf.id})
+    assert shelf.client.delete(f"/api/discs/{shelf.id}").status_code == 204
+    disc_files.hash_job({"disc_id": shelf.id})
+    assert len(reads) == 1
+
+
+def test_hash_job_waits_while_the_disc_is_indexed(
+    shelf: Shelf, reads: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(disc_files, "INDEX_WAIT", 0.0)
+    shelf.read()
+    shelf.index(entry("a.jpg", [0, 1]))
+    with shelf.db() as s:
+        payload = {"disc_id": shelf.id}
+        s.add(Job(kind="disc_index", payload=payload, status="running", owner="t"))
+        s.commit()
+    with pytest.raises(jobs.Again):
+        disc_files.hash_job({"disc_id": shelf.id})
+    assert reads == []
+
+
+def test_finished_index_queues_one_hash_job(shelf: Shelf) -> None:
+    shelf.read()
+    shelf.prints(json.dumps(entry("a.jpg", [0, 100])) + "\n" + END)
+    hash_jobs = select(Job).where(Job.kind == "disc_hash")
+    with shelf.db() as s:
+        s.add(Job(kind="disc_index", payload={"disc_id": shelf.id}))
+        s.commit()
+        end = time.monotonic() + 60
+        while [
+            j.status for j in s.scalars(hash_jobs.execution_options(populate_existing=True))
+        ] != ["done"]:
+            assert time.monotonic() < end
+            time.sleep(0.05)
+    assert hashes(shelf) == [("a.jpg", sha(BYTES[:100]), None)]
+    with shelf.db() as s:
+        QUEUE_HASH(s, "other")
+        QUEUE_HASH(s, "other")
+        assert len(s.scalars(hash_jobs).all()) == 2
+
+
+def test_carved_files_and_mac_side_files(shelf: Shelf) -> None:
+    shelf.read()
+    shelf.index(
+        entry("found/found_0000001.jpg", [0, 1], carved=True),
+        entry("DCIM/._IMG_1.JPG", [0, 1]),
+        entry("._IMG_2.jpg", [0, 1]),
+        entry("a._b.jpg", [0, 1]),
+    )
+    with shelf.db() as s:
+        rows = s.scalars(select(DiscFile).order_by(DiscFile.id))
+        assert [(f.kind, f.carved) for f in rows] == [
+            ("photo", True),
+            ("other", False),
+            ("other", False),
+            ("photo", False),
+        ]
+
+
+def test_equal_rows_are_read_once(shelf: Shelf, reads: list[Any]) -> None:
+    shelf.read()
+    a = entry("a.jpg", [0, 10], bad=[[0, 1]])
+    shelf.index(a, a | {"path": "copy.jpg"}, entry("other.jpg", [0, 10]))
+    hash_all(shelf)
+    want = sha(bytes(1) + BYTES[1:10])
+    assert [h[1] for h in hashes(shelf)] == [want, want, sha(BYTES[:10])]
+    assert len(reads) == 2
+    reads.clear()
+    shelf.index(a, a | {"path": "later.jpg"})  # a new row gets the digest that is stored
+    hash_all(shelf)
+    assert ([h[1] for h in hashes(shelf)], reads) == ([want, want], [])
+
+
+def test_hashing_stops_at_a_budget_that_nothing_resets(
+    shelf: Shelf, reads: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Directory entries may all point at the same bytes: 4 times the image is read, no more."""
+    monkeypatch.setattr(jobs, "SLICE_SECONDS", 0.0)
+    whole = SECTORS * SECTOR
+    shelf.read()
+    files = [entry(f"{n}.jpg", [0, whole], bad=[[n, 1]]) for n in range(3)]
+    files += [
+        entry("half.jpg", [0, whole // 2]),  # 3.5 images so far
+        entry("over.jpg", [0, whole], bad=[[3, 1]]),
+        entry("fits.jpg", [1, whole // 2]),  # 4
+        entry("last.jpg", [0, 1]),
+        files[0] | {"path": "copy.jpg"},  # nothing to read
+    ]
+    shelf.index(*files)
+    hash_all(shelf)
+
+    def state() -> list[tuple[str, bool, str | None]]:
+        return [(path, digest is not None, error) for path, digest, error in hashes(shelf)]
+
+    done = state()
+    assert done == [
+        ("0.jpg", True, None),
+        ("1.jpg", True, None),
+        ("2.jpg", True, None),
+        ("half.jpg", True, None),
+        ("over.jpg", False, "too_large"),
+        ("fits.jpg", True, None),
+        ("last.jpg", False, "too_large"),
+        ("copy.jpg", True, None),
+    ]
+    assert len(reads) == 5
+    reads.clear()
+    shelf.index(*files)
+    assert hash_all(shelf) == 0
+    assert (state(), reads) == (done, [])
+
+
+def test_file_over_the_read_limit_is_not_read(
+    shelf: Shelf, reads: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(disc_files, "MAX_HASH", 10)
+    shelf.read()
+    shelf.index(entry("big.jpg", [0, 11]), entry("small.jpg", [0, 10]))
+    hash_all(shelf)
+    assert hashes(shelf) == [
+        ("big.jpg", None, "too_large"),
+        ("small.jpg", sha(BYTES[:10]), None),
+    ]
+    assert reads == [[[0, 10]]]
+
+
+def on_block(monkeypatch: pytest.MonkeyPatch, hook: Callable[[int], None]) -> None:
+    """`hook` gets the file's image offset for every block read of it."""
+    real = disc_files.content
+
+    def content(image: Any, extents: Any, bad: Any, size: int) -> Any:
+        for block in real(image, extents, bad, size):
+            hook(extents[0][0])
+            yield block
+
+    monkeypatch.setattr(disc_files, "content", content)
+    monkeypatch.setattr(disc_files, "BLOCK", 1000)
+
+
+def test_file_longer_than_a_slice_is_read_in_one_go(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The slice ends inside the second file: it starts again, first of the next slice."""
+    clock, seen = [0], []
+
+    def tick(at: int) -> None:  # a block takes a second
+        clock[0] += 1
+        seen.append(at)
+
+    on_block(monkeypatch, tick)
+    monkeypatch.setattr(disc_files, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(jobs, "SLICE_SECONDS", 3.0)
+    shelf.read()
+    shelf.index(entry("a.jpg", [0, 2000]), entry("b.jpg", [10000, 5000]))
+    hash_all(shelf)
+    assert seen == [0, 0, 10000] + [10000] * 5
+    assert [h[1] for h in hashes(shelf)] == [sha(BYTES[:2000]), sha(BYTES[10000:15000])]
+
+
+def test_hash_job_is_cancelled_inside_a_file(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    shelf.read()
+    shelf.index(entry("a.jpg", [0, 5000]))
+    with shelf.db() as s:
+        job = Job(kind="disc_hash", payload={"disc_id": shelf.id}, status="running", owner="t")
+        s.add(job)
+        s.commit()
+        job_id = job.id
+    seen: list[int] = []
+
+    def cancel(at: int) -> None:
+        if not seen:
+            assert shelf.client.post(f"/api/jobs/{job_id}/cancel").status_code == 200
+        seen.append(at)
+
+    on_block(monkeypatch, cancel)
+    with pytest.raises(JobCancelled):
+        disc_files.hash_job({"disc_id": shelf.id, "_job": [job_id, "t"]})
+    assert seen == [0]
+    assert hashes(shelf) == [("a.jpg", None, None)]
+
+
+def test_hash_job_stops_inside_a_file_of_a_deleted_disc(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shelf.read()
+    shelf.index(entry("a.jpg", [0, 5000]))
+    seen: list[int] = []
+
+    def delete(at: int) -> None:
+        if not seen:
+            assert shelf.client.delete(f"/api/discs/{shelf.id}").status_code == 204
+        seen.append(at)
+
+    on_block(monkeypatch, delete)
+    disc_files.hash_job({"disc_id": shelf.id})
+    assert seen == [0]
+
+
+def test_one_hash_job_of_a_disc_works_at_a_time(
+    shelf: Shelf, reads: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two that run at once would each spend the whole budget."""
+    monkeypatch.setattr(disc_files, "INDEX_WAIT", 0.0)
+    shelf.read()
+    shelf.index(entry("a.jpg", [0, 1]))
+    with shelf.db() as s:
+        older, newer = (
+            Job(kind="disc_hash", payload={"disc_id": shelf.id}, status="running", owner="t")
+            for _ in range(2)
+        )
+        s.add(older)
+        s.flush()
+        s.add(newer)
+        s.commit()
+        first, second = older.id, newer.id
+    with pytest.raises(jobs.Again):
+        disc_files.hash_job({"disc_id": shelf.id, "_job": [second, "t"]})
+    assert reads == []
+    disc_files.hash_job({"disc_id": shelf.id, "_job": [first, "t"]})
+    assert reads == [[[0, 1]]]

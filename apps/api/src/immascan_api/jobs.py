@@ -30,11 +30,13 @@ TICK_SECONDS = 10.0  # beat, heartbeat file, dead-dispatcher check
 # dead; above a tick plus the locked-DB retries, and above the containers' stop grace period
 STALE_SECONDS = 60.0
 RETRY_SECONDS = 30.0  # how long a beat or a result retries on "database is locked"
+SLICE_SECONDS = 20.0  # a long job works this long, then raises `Again`
 REPORT_SECONDS = 1.0  # throttle for live progress updates from handlers
 API = "api"  # the API's dispatcher role; also re-queues jobs claimed before owners existed
 PINNED = ("scan",)  # need the scanner (USB bus, drivers volume): always run in the API container
 FIRST = ("scan_crop",)  # the user waits on the Split page for it
-LOW = ("photo_ocr",)  # hints only: run when nothing else waits, so the next page is cut first
+# run when nothing else waits, so the next page is cut first
+LOW = ("photo_ocr", "photo_analyse")
 HEARTBEAT = "worker.heartbeat"  # in the data dir; the worker container touches it while alive
 
 
@@ -52,6 +54,11 @@ class JobCancelled(JobError):
     Raise it as `JobCancelled("cancelled")`."""
 
 
+class Again(Exception):
+    """Raised by a long handler after its slice, to give the worker back: the job returns to the
+    queue with its progress, behind the jobs that have not started yet."""
+
+
 def noop(payload: dict[str, Any]) -> None:
     """Does nothing; exists so tests can drive the dispatcher."""
 
@@ -59,10 +66,12 @@ def noop(payload: dict[str, Any]) -> None:
 # Handlers run in worker processes, so they must be importable top-level functions. Feature
 # modules add theirs here at import (main imports every router module).
 NO_RETRY = ("scan_split", "scan_crop")
-CANCELLABLE = {"tile_region", "geo_pack"}
+CANCELLABLE = {"tile_region", "geo_pack", "disc_hash"}
 HANDLERS: dict[str, Callable[[dict[str, Any]], None]] = {"noop": noop}
 # run in the transaction that marks a job of that kind failed (an error or a crashed worker)
 ON_FAIL: dict[str, Callable[[Session, dict[str, Any]], None]] = {}
+# run in the transaction in which the user retries a failed job of that kind
+ON_RETRY: dict[str, Callable[[Session, dict[str, Any]], None]] = {}
 
 
 def sweep_parts(data: Path, *subs: str) -> None:
@@ -151,16 +160,19 @@ def _retry[T](fn: Callable[..., T], *args: Any) -> T:
 def _claim(
     engine: Engine, role: str, where: ColumnElement[bool]
 ) -> tuple[str, str, dict[str, Any], str] | None:
-    """Move the oldest queued job that `where` admits (`FIRST` kinds before and `LOW` kinds after
-    all others) to running, owned by a new claim of `role`. The SELECT comes first so an idle poll
-    takes no write lock; the status guard on the UPDATE keeps the claim atomic when two dispatchers
-    race for the same row."""
+    """Move the oldest queued job that `where` admits to running, owned by a new claim of `role`:
+    `FIRST` kinds before and `LOW` kinds after all others, and among those jobs that already ran a
+    slice (`Again`) after the fresh ones (NULL sorts first) and in turns, as each claim sets
+    `started_at` anew. The SELECT comes first so an idle poll takes no write lock; the status guard
+    on the UPDATE keeps the claim atomic when two dispatchers race for the same row."""
+    # shortcut: started_at is wall clock, so after a step back one sliced job keeps the turn until
+    # the clock catches up; order by a counter if that ever shows
     owner = f"{role}:{new_id()}"
     with Session(engine) as s, s.begin():
         job_id = s.scalar(
             select(Job.id)
             .where(Job.status == JobStatus.QUEUED, where)
-            .order_by(Job.kind.not_in(FIRST), Job.kind.in_(LOW), Job.id)
+            .order_by(Job.kind.not_in(FIRST), Job.kind.in_(LOW), Job.started_at, Job.id)
             .limit(1)
         )
         if job_id is None:
@@ -168,7 +180,7 @@ def _claim(
         row = s.execute(
             update(Job)
             .where(Job.id == job_id, Job.status == JobStatus.QUEUED)
-            .values(status=JobStatus.RUNNING, started_at=now(), owner=owner, progress=0.0)
+            .values(status=JobStatus.RUNNING, started_at=now(), owner=owner)
             .returning(Job.id, Job.kind, Job.payload)
         ).first()
     return (row.id, row.kind, row.payload, owner) if row else None
@@ -209,8 +221,23 @@ def _finish(
         log.warning("job %s: taken for dead before it finished, result dropped", job_id)
 
 
+def _again(engine: Engine, job_id: str, owner: str) -> None:
+    """The run gave the worker back (`Again`): queued again, only while the job is still ours."""
+    with Session(engine) as s, s.begin():
+        s.execute(
+            update(Job)
+            .where(Job.id == job_id, Job.status == JobStatus.RUNNING, Job.owner == owner)
+            .values(status=JobStatus.QUEUED)
+        )
+
+
 def _of(role: str) -> ColumnElement[bool]:
     return Job.owner.startswith(f"{role}:", autoescape=True)
+
+
+def _fresh() -> dict[str, Any]:
+    """A job whose run was cut off starts over: it goes before the jobs that work in slices."""
+    return {"status": JobStatus.QUEUED, "started_at": None, "progress": 0.0}
 
 
 def requeue_own(engine: Engine, role: str) -> None:
@@ -221,7 +248,7 @@ def requeue_own(engine: Engine, role: str) -> None:
         s.execute(
             update(Job)
             .where(Job.status == JobStatus.RUNNING, or_(_of(role), legacy))
-            .values(status=JobStatus.QUEUED)
+            .values(**_fresh())
         )
 
 
@@ -249,7 +276,7 @@ def _tend(
                 s.execute(
                     update(Job)
                     .where(Job.status == JobStatus.RUNNING, _of(other), admit)
-                    .values(status=JobStatus.QUEUED)
+                    .values(**_fresh())
                 )
 
 
@@ -354,7 +381,7 @@ async def run_dispatcher(
             pool = new_pool(workers)  # the job fails without having run
         used = pool
         error = None
-        cancelled = False
+        cancelled = again = False
         try:
             if (handler := HANDLERS.get(kind)) is None:
                 error = "unknown_kind"
@@ -373,6 +400,8 @@ async def run_dispatcher(
                 pool = new_pool(workers)
             if pool is not used:
                 used.shutdown(wait=False)
+        except Again:
+            again = True
         except Exception as e:
             cancelled = isinstance(e, JobCancelled)
             # no traceback, bounded size
@@ -380,6 +409,9 @@ async def run_dispatcher(
             if not isinstance(e, JobError):  # an unexpected failure: the kind and id only
                 log.warning("job %s (%s) failed: %s", job_id, kind, type(e).__name__)
         try:
+            if again:
+                await asyncio.to_thread(_retry, _again, engine, job_id, owner)
+                return
             await asyncio.to_thread(_retry, _finish, engine, job_id, owner, error, not cancelled)
         except Exception:  # row stays `running`; re-queued at this role's next start
             log.exception("job dispatcher: recording result of job %s failed", job_id)
@@ -505,6 +537,8 @@ def retry_job(job_id: str, db: Db) -> JobOut:
         if _get(db, job_id).error == "cancelled":  # 404 when missing
             raise HTTPException(409, "job_cancelled")
         raise HTTPException(409, "job_not_failed")
+    if hook := ON_RETRY.get(job.kind):
+        hook(db, job.payload)
     db.commit()
     return JobOut.model_validate(job)
 

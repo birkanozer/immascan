@@ -3,6 +3,7 @@
 
 import base64
 import contextlib
+import errno
 import ftplib
 import hashlib
 import hmac
@@ -38,6 +39,14 @@ class TransportError(Exception):
 class Transport:
     def exists(self, name: str) -> bool:
         return False
+
+    def size(self, name: str) -> int | None:
+        """Bytes of the file `name`; None when there is none, or the target keeps no names."""
+        return None
+
+    def remove(self, name: str) -> None:
+        """Delete the file `name`, which is there."""
+        raise NotImplementedError
 
     def put(self, src: Path, name: str, *, created: str | None = None, ident: str = "") -> str:
         """Upload `src` as `name`, verify it arrived, return the reference stored on the export.
@@ -102,6 +111,18 @@ class FolderTransport(Transport):
     def exists(self, name: str) -> bool:
         return (self.dir / name).exists()
 
+    def size(self, name: str) -> int | None:
+        try:
+            return (self.dir / name).stat().st_size
+        except FileNotFoundError:
+            return None
+
+    def remove(self, name: str) -> None:
+        try:
+            (self.dir / name).unlink()
+        except OSError:
+            raise TransportError("upload_failed") from None
+
     def put(self, src: Path, name: str, **_: Any) -> str:
         dest, tmp = self.dir / name, self.dir / f".{name}.part"
         if dest.parent != self.dir:
@@ -115,6 +136,17 @@ class FolderTransport(Transport):
             if tmp.stat().st_size != src.stat().st_size:
                 raise TransportError("size_mismatch")
             tmp.replace(dest)
+            try:
+                fd = os.open(self.dir, os.O_RDONLY)
+            except OSError:
+                return name  # a mount whose folders cannot be opened has no such sync
+            try:
+                os.fsync(fd)  # the new name too, before the photo counts as sent
+            except OSError as e:
+                if e.errno in (errno.EIO, errno.ENOSPC, errno.EDQUOT):
+                    raise  # any other answer: a mount that has no such thing for folders
+            finally:
+                os.close(fd)
         except OSError:
             raise TransportError("upload_failed") from None
         finally:
@@ -235,6 +267,18 @@ class SftpTransport(Transport):
             return False
         return True
 
+    def size(self, name: str) -> int | None:
+        try:
+            return self.sftp.stat(name).st_size
+        except FileNotFoundError:
+            return None
+
+    def remove(self, name: str) -> None:
+        try:
+            self.sftp.remove(name)
+        except OSError:
+            raise TransportError("upload_failed") from None
+
     def put(self, src: Path, name: str, **_: Any) -> str:
         tmp = f".{name}.part"
         try:
@@ -306,24 +350,30 @@ class FtpTransport(Transport):
             self.close()
             raise TransportError("folder_not_writable") from None
 
-    def _size(self, name: str) -> int | None:
+    def size(self, name: str) -> int | None:
         try:
             return self.ftp.size(name)
         except ftplib.error_perm:
             return None
 
     def exists(self, name: str) -> bool:
-        return self._size(name) is not None
+        return self.size(name) is not None
+
+    def remove(self, name: str) -> None:
+        try:
+            self.ftp.delete(name)
+        except OSError, ftplib.Error:
+            raise TransportError("upload_failed") from None
 
     def put(self, src: Path, name: str, **_: Any) -> str:
         tmp = f".{name}.part"
         try:
             with src.open("rb") as f:
                 self.ftp.storbinary(f"STOR {tmp}", f)
-            if self._size(name) is not None:  # RNTO onto an existing file is server-dependent
+            if self.size(name) is not None:  # RNTO onto an existing file is server-dependent
                 self.ftp.delete(name)
             self.ftp.rename(tmp, name)
-            if self._size(name) != src.stat().st_size:
+            if self.size(name) != src.stat().st_size:
                 with contextlib.suppress(Exception):
                     self.ftp.delete(name)
                 raise TransportError("size_mismatch")
@@ -370,6 +420,15 @@ class SmbTransport(Transport):
     def exists(self, name: str) -> bool:
         return bool(smbclient.path.exists(self._p(name)))
 
+    def size(self, name: str) -> int | None:
+        return smbclient.stat(self._p(name)).st_size if self.exists(name) else None
+
+    def remove(self, name: str) -> None:
+        try:
+            smbclient.remove(self._p(name))
+        except OSError, smbprotocol.exceptions.SMBException:
+            raise TransportError("upload_failed") from None
+
     def put(self, src: Path, name: str, **_: Any) -> str:
         tmp = self._p(f".{name}.part")
         try:
@@ -390,7 +449,13 @@ class SmbTransport(Transport):
             smbclient.delete_session(self.host)
 
 
-MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".tif": "image/tiff", ".tiff": "image/tiff"}
+MIME = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".png": "image/png",
+}
 
 
 class ImmichTransport(Transport):

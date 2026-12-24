@@ -1,6 +1,7 @@
 import {describe, expect, test} from 'bun:test';
 import {
   buildConfig,
+  canRetry,
   clearText,
   defaultKind,
   fields,
@@ -46,16 +47,21 @@ describe('kinds', () => {
 });
 
 describe('progress', () => {
-  const rows = [
-    {id: '1', photo_id: 'a', status: 'done'},
-    {id: '2', photo_id: 'b', status: 'failed'},
-    {id: '3', photo_id: 'c', status: 'running'},
-  ];
+  const send = {queued: 0, running: 1, done: 1, failed: 1, errors: []};
   test('polling continues while something is queued or running', () => {
-    expect(inFlight(rows)).toBe(true);
-    expect(inFlight(rows.slice(0, 2))).toBe(false);
+    expect(inFlight(send)).toBe(true);
+    expect(inFlight({...send, queued: 2, running: 0})).toBe(true);
+    expect(inFlight({...send, running: 0})).toBe(false);
+    expect(inFlight(undefined)).toBe(false);
   });
-  test('counts', () => expect(summary(rows)).toEqual({done: 1, failed: 1, total: 3}));
+  test('a failed send goes again, also when no photo failed; a cancelled one does not', () => {
+    expect(canRetry({status: 'failed', error: 'export_failed'})).toBe(true);
+    expect(canRetry({status: 'failed', error: 'worker_crashed'})).toBe(true);
+    expect(canRetry({status: 'failed', error: 'cancelled'})).toBe(false);
+    expect(canRetry({status: 'running', error: null})).toBe(false);
+    expect(canRetry(undefined)).toBe(false);
+  });
+  test('counts', () => expect(summary({...send, queued: 4})).toEqual({done: 1, failed: 1, total: 7}));
 });
 
 describe('editing a target', () => {

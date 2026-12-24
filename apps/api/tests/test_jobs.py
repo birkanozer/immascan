@@ -32,6 +32,15 @@ def die(payload: dict[str, object]) -> None:
     os._exit(1)  # simulates a segfaulting native lib
 
 
+def sliced(payload: dict[str, object]) -> None:
+    """Two slices: the first reports progress and gives the worker back."""
+    first = Path(str(payload["log"]))
+    if not first.exists():
+        first.write_text("slice")
+        jobs.report(payload, 0.5)
+        raise jobs.Again
+
+
 def record(payload: dict[str, object]) -> None:
     time.sleep(0.02)
     with open(str(payload["log"]), "a") as f:
@@ -711,3 +720,141 @@ def test_a_crop_goes_first_and_low_priority_kinds_wait_for_the_rest(
         crop_id = add_job(c, kind="scan_crop", payload={"scan_id": "x"})
         order = [jobs._claim(engine, "w", true())[0] for _ in range(3)]  # type: ignore[index]
         assert order == [crop_id, later_id, ocr_id]
+
+
+def test_again_requeues_and_keeps_progress(data_dir: Path) -> None:
+    engine = fresh_db(data_dir)
+    with Session(engine) as s, s.begin():
+        s.add(job := Job(kind="noop", payload={}))
+        s.flush()
+        job_id = job.id
+    first = jobs._claim(engine, "api", true())
+    assert first is not None
+    assert jobs.report({"_job": [job_id, first[3]]}, 0.4) is True
+    jobs._again(engine, job_id, first[3])
+    with Session(engine) as s:
+        row = s.get_one(Job, job_id)
+        assert (row.status, row.progress, row.error, row.finished_at) == ("queued", 0.4, None, None)
+    second = jobs._claim(engine, "api", true())
+    assert second is not None and second[0] == job_id
+    jobs._again(engine, job_id, first[3])  # a lost owner changes nothing
+    with Session(engine) as s:
+        row = s.get_one(Job, job_id)
+        assert (row.status, row.progress, row.owner) == ("running", 0.4, second[3])
+    engine.dispose()
+
+
+def test_again_through_the_pool_runs_to_done(
+    app_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setitem(jobs.HANDLERS, "sliced", sliced)
+
+    def hook(db: Session, payload: dict[str, object]) -> None:
+        raise AssertionError("Again is no failure")
+
+    monkeypatch.setitem(jobs.ON_FAIL, "sliced", hook)
+    log = tmp_path / "slices"
+    body = wait_for(
+        app_client, add_job(app_client, kind="sliced", payload={"log": str(log)}), "done"
+    )
+    assert (body["error"], body["progress"], log.exists()) == (None, 1.0, True)
+
+
+def test_fresh_jobs_go_before_a_sliced_one_and_low_ones_last(data_dir: Path) -> None:
+    engine = fresh_db(data_dir)
+    with Session(engine) as s, s.begin():
+        low, sliced_ = Job(kind="photo_ocr", payload={}), Job(kind="noop", payload={})
+        s.add_all([sliced_, low])
+        s.flush()
+        ids = {"sliced": sliced_.id, "low": low.id}
+    first = jobs._claim(engine, "api", true())
+    assert first is not None and first[0] == ids["sliced"]
+    with Session(engine) as s, s.begin():
+        s.add(fresh := Job(kind="noop", payload={}))
+        s.flush()
+        ids["fresh"] = fresh.id
+    jobs._again(engine, first[0], first[3])
+    order = [jobs._claim(engine, "api", true())[0] for _ in range(3)]  # type: ignore[index]
+    assert order == [ids["fresh"], ids["sliced"], ids["low"]]
+    engine.dispose()
+
+
+def test_retry_runs_the_kinds_hook_in_its_transaction(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def hook(db: Session, payload: dict[str, object]) -> None:
+        db.add(Job(kind="hooked", payload=payload, status="done"))
+
+    monkeypatch.setitem(jobs.ON_RETRY, "tile_region", hook)
+    with _authed_client(monkeypatch) as c:
+        engine: Engine = c.app.state.engine  # type: ignore[attr-defined]
+        with Session(engine) as s:
+            c.cookies.set(auth.COOKIE, auth.issue(c.app.state.secret_key, auth.binding(s)))  # type: ignore[attr-defined]
+        c.headers["X-ImmaScan"] = "1"
+        job_id = add_job(c, kind="tile_region", payload={"n": 1}, status="failed", progress=0.5)
+        assert c.post(f"/api/jobs/{job_id}/retry").json()["status"] == "queued"
+        assert c.post(f"/api/jobs/{job_id}/retry").status_code == 409  # no failed job: no hook
+        with Session(engine) as s:
+            assert s.scalars(select(Job.payload).where(Job.kind == "hooked")).all() == [{"n": 1}]
+            assert s.get_one(Job, job_id).progress == 0.0
+
+
+def test_sliced_jobs_take_turns_and_fresh_ones_go_first(data_dir: Path) -> None:
+    engine = fresh_db(data_dir)
+
+    def add() -> str:
+        with Session(engine) as s, s.begin():
+            s.add(job := Job(kind="noop", payload={}))
+            s.flush()
+            return job.id
+
+    def turn() -> str:
+        claimed = jobs._claim(engine, "api", true())
+        assert claimed is not None
+        slices.append(claimed[0])
+        if slices.count(claimed[0]) < 3:
+            jobs._again(engine, claimed[0], claimed[3])
+        else:
+            jobs._finish(engine, claimed[0], claimed[3], None)
+        return claimed[0]
+
+    slices: list[str] = []
+    a, b = add(), add()
+    assert [turn() for _ in range(4)] == [a, b, a, b]
+    fresh = add()
+    claimed = jobs._claim(engine, "api", true())
+    assert claimed is not None and claimed[0] == fresh
+    assert [turn() for _ in range(2)] == [a, b]
+    assert jobs._claim(engine, "api", true()) is None
+    engine.dispose()
+
+
+@pytest.mark.parametrize("by", ["restart", "stale"])
+def test_an_interrupted_job_does_not_wait_behind_a_backlog(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(jobs.time, "monotonic", lambda: clock[0])
+    engine = fresh_db(data_dir)
+    with Session(engine) as s, s.begin():
+        s.add(Dispatcher(role="w", beat=1))
+        s.add(scan := Job(kind="scan", payload={}))
+        s.flush()
+        s.add_all(Job(kind="photo_render", payload={}) for _ in range(2))
+        scan_id = scan.id
+    claimed = jobs._claim(engine, "w", true())
+    assert claimed is not None and claimed[0] == scan_id
+    assert jobs.report({"_job": [scan_id, claimed[3]]}, 0.7) is True
+    if by == "restart":
+        jobs.requeue_own(engine, "w")
+    else:
+        seen: dict[str, tuple[int, float]] = {}
+        jobs._tend(engine, "api", seen, true())
+        clock[0] += jobs.STALE_SECONDS
+        jobs._tend(engine, "api", seen, true())
+    with Session(engine) as s:
+        row = s.get_one(Job, scan_id)
+        assert (row.status, row.started_at, row.progress) == ("queued", None, 0.0)
+    again = jobs._claim(engine, "api", true())
+    assert again is not None and again[0] == scan_id
+    engine.dispose()

@@ -4,10 +4,12 @@ import contextlib
 import json
 import logging
 import os
+import posixpath
 import re
 import shutil
 import string
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -18,13 +20,15 @@ import pyvips
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, func, select, update
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
 from immascan_api import (
     auth,
     embeddings,
+    exiftool,
     imaging,
     jobs,
     lowmem,
@@ -44,10 +48,13 @@ from immascan_api.models import (
     ExportTarget,
     FaceSample,
     Job,
+    KnownFile,
     Person,
     Photo,
     PhotoFace,
+    PhotoOriginal,
 )
+from immascan_api.photo_meta import DEFAULT_ALBUM
 from immascan_api.transports import (
     FolderTransport,
     FtpTransport,
@@ -62,6 +69,9 @@ from immascan_api.transports import (
 log = logging.getLogger(__name__)
 DEFAULT_TEMPLATE = "{date}_{place}_{seq}"
 DEFAULT_QUALITY = 90
+NAME_BYTES = 120  # of a file name without what follows it; file systems take 255
+MASTERS = (".tif", ".jpg", ".png")  # suffixes of the files `include_master` sends
+SLICE_SECONDS = 60.0  # a send of thousands of photos lets other jobs run in between
 
 
 class Cfg(BaseModel):
@@ -187,7 +197,10 @@ def photo_date(p: Photo) -> str:
 
 def created_at(p: Photo) -> str | None:
     """The photo's date as UTC ISO for targets that store one (Immich); None when undated.
-    A year or month date is the first day of it."""
+    A year or month date is the first day of it. A disc photo that goes out with its file's own
+    date gives that to the second (local time, marked as UTC like every other)."""
+    if (o := p.original) and o.taken_at and metadata.keeps_date(p):
+        return f"{o.taken_at}+00:00"
     if p.date_kind == "none" or not p.date_from:
         return None
     y, m, d = [*p.date_from.split("-"), "01", "01"][:3]
@@ -196,7 +209,8 @@ def created_at(p: Photo) -> str | None:
 
 def filename(template: str, p: Photo) -> str:
     """Name without extension from `{date}`, `{place}`, `{seq}` (photo number within its scan);
-    a bad template falls back to the default. Everything is reduced to safe characters."""
+    a bad template falls back to the default. Everything is reduced to safe characters; a long
+    place is cut, never the number."""
     values = {
         "date": photo_date(p),
         "place": slug(p.place_name or "unknown"),
@@ -208,10 +222,14 @@ def filename(template: str, p: Photo) -> str:
         # spec (`{date:>999999999}` would build a huge string)
         fields = [f for f in fmt.parse(template) if f[1] is not None]
         plain = all(f[1] in values and not f[2] and not f[3] for f in fields)
+        plain = plain and len(template.encode()) < NAME_BYTES / 2
     except ValueError:  # unbalanced braces
         plain = False
-    name = fmt.vformat(template if plain else DEFAULT_TEMPLATE, (), values)
-    return slug(name)[:120]
+    template = template if plain else DEFAULT_TEMPLATE
+    rest = fmt.vformat(template, (), values | {"place": ""})
+    room = (NAME_BYTES - len(rest.encode())) // max(1, template.count("{place}"))
+    place = values["place"].encode()[: max(0, room)].decode(errors="ignore")
+    return slug(fmt.vformat(template, (), values | {"place": place}))
 
 
 def named_faces(db: Session, photo_id: str) -> list[metadata.Face]:
@@ -235,12 +253,14 @@ def export_file(
     tmp: Path,
     faces: Sequence[metadata.Face] = (),
     fmt: str = "jpeg",
+    strip_faces: bool = False,
 ) -> Path:
     """The file to upload, with the photo's date, place, description and keywords written in.
     JPEG: a render.jpg is copied unless a quality is asked for; otherwise `imaging.render`
     (master + rotation) is encoded. TIFF (lossless): always built from the master and the
     settings (`restore.process`, 8-bit sRGB), never from the stored JPEG render. `faces` are the
-    named faces (normalised boxes on this oriented image)."""
+    named faces (normalised boxes on this oriented image). A disc photo keeps its camera's tags;
+    `strip_faces` also takes the names out of those."""
     ext = ".tif" if fmt == "tiff" else ".jpg"
     plain = tmp / f"plain{ext}"
     if fmt == "tiff":
@@ -252,16 +272,143 @@ def export_file(
     else:  # carries the rotation; a master is never rotated itself
         imaging.render(data, photo).write_to_file(str(plain), Q=quality or db_quality)
     out = tmp / f"export{ext}"
-    metadata.write(plain, out, photo, faces, version=Settings.from_env().version)
+    version = Settings.from_env().version
+    if photo.original is None:
+        metadata.write(plain, out, photo, faces, version=version)
+    else:
+        carry = data / photo.master_path
+        metadata.write(
+            plain, out, photo, faces, version=version, carry=carry, strip_faces=strip_faces
+        )
     plain.unlink()  # /tmp is RAM in the compose example: one full-size copy at a time
     return out
 
 
-def unique(t: Transport, base: str, ext: str, photo_id: str) -> str:
+def original_file(
+    data: Path, photo: Photo, tmp: Path, faces: Sequence[metadata.Face], strip_faces: bool
+) -> Path:
+    """The file a disc photo came as, tagged: same picture data, format and quality."""
+    master = data / photo.master_path
+    out = tmp / f"original{master.suffix}"
+    version = Settings.from_env().version
+    return metadata.write_original(
+        master, out, photo, faces, version=version, strip_faces=strip_faces
+    )
+
+
+def own_stems(base: str, photo_id: str) -> tuple[str, str, str]:
+    return base, f"{base}-{photo_id[-6:]}", f"{base}-{photo_id}"
+
+
+def unique(db: Session, t: Transport, e: Export, base: str, ext: str, master: bool) -> str:
     """`base.ext`, or `base-<photo id tail>.ext` when the target already has a file of that name.
-    The second form is this photo's own name: sending again overwrites it."""
-    name = f"{base}{ext}"
-    return name if not t.exists(name) else f"{base}-{photo_id[-6:]}{ext}"
+    Sending again overwrites the second form if this photo wrote it, else (the ends of two ids can
+    be the same) the whole id is in the name. `master`: its name must not be another's either."""
+    plain, short, full = own_stems(base, e.photo_id)
+    done = db.scalars(
+        select(Export).where(
+            Export.photo_id == e.photo_id, Export.target_id == e.target_id, Export.status == "done"
+        )
+    )
+    sent = [(Path(x.remote_ref or ""), x.size) for x in done]  # with its folder for SFTP
+    for stem in (plain, short):
+        name = f"{stem}{ext}"
+        if t.exists(name) and (
+            stem == plain
+            or not any(ref.name == name and size in (None, t.size(name)) for ref, size in sent)
+        ):
+            continue
+        may_be_anothers = master and not any(ref.stem == stem for ref, _ in sent)
+        if not (may_be_anothers and any(t.exists(f"{stem}-master{x}") for x in MASTERS)):
+            return name
+    return f"{full}{ext}"
+
+
+def one_place(a: ExportTarget, b: ExportTarget) -> bool | None:
+    """Whether two targets are the same folder; None when that cannot be told."""
+    if a.id == b.id:
+        return True
+    if "immich" in (a.kind, b.kind):  # keeps no names
+        return False
+    if a.kind != b.kind:  # one NAS by two protocols
+        return None
+    if any(a.config.get(k) != b.config.get(k) for k in ENDPOINT):  # one machine by two names
+        return None
+    if a.kind == "folder":
+        root = Settings.from_env().export_root
+        try:
+            x, y = safe_dir(root, a.config["path"]), safe_dir(root, b.config["path"])
+            if x.exists() and y.exists():
+                return x.samefile(y)
+        except TransportError, OSError:  # leads outside by now
+            return None
+        return None if x != y and str(x).casefold() == str(y).casefold() else x == y
+    one, two = (str(x.config.get("path", "")).replace("\\", "/") for x in (a, b))
+    if a.kind == "smb":  # always below the share
+        one, two = one.lstrip("/"), two.lstrip("/")
+    if one.startswith("/") != two.startswith("/"):  # absolute, and below the login's folder
+        return None
+    one, two = posixpath.normpath(one), posixpath.normpath(two)
+    if one != two and one.casefold() == two.casefold():  # the server may tell them apart
+        return None
+    return one == two
+
+
+def others_with(db: Session, e: Export, old: str, master: bool) -> list[tuple[Export, bool | None]]:
+    """Exports, done or still open, that may stand for the files `e` left under the name `old`,
+    with whether they went to the same place for sure."""
+    target, stem = db.get_one(ExportTarget, e.target_id), Path(old).stem
+    rows = db.execute(
+        select(Export, ExportTarget)
+        .join(ExportTarget, ExportTarget.id == Export.target_id)
+        .where(Export.id != e.id, Export.status != "failed")
+        .where(func.instr(Export.remote_ref, stem) > 0)
+    )
+    found: list[tuple[Export, bool | None]] = []
+    for row, its in rows:
+        name = Path(row.remote_ref or "")  # with its folder for SFTP
+        if name.name == old:
+            # with another size, `e` wrote over it later
+            mine = None not in (row.size, e.size) and row.size != e.size
+        else:
+            mine = not (master and name.stem == stem)  # of another format, with its master
+        if not mine and (same := one_place(target, its)) is not False:
+            # no size: from before m36, or its target was changed since
+            found.append((row, same if row.size is not None else None))
+    return found
+
+
+def name_for(db: Session, t: Transport, e: Export, base: str, ext: str, master: bool) -> str:
+    """The name to send `e` under. What an earlier attempt left at the target goes first: the photo
+    may have lost the date or place in that name since. It is ours only if it has the size noted
+    then: the name of a failed photo is free, so another photo may have taken it, or this one in
+    another export (`others_with`). `master`: the job sends that too."""
+    new = unique(db, t, e, base, ext, master)
+    old, there = e.remote_ref, t.size(e.remote_ref) if e.remote_ref else None
+    if not old or there is None or (e.size is not None and e.size != there):
+        return new
+    others = others_with(db, e, old, master)
+    if old in [f"{stem}{ext}" for stem in own_stems(base, e.photo_id)] and (
+        others or e.size is None
+    ):
+        # `put` exchanges it once the new one is there
+        return old if all(o.photo_id == e.photo_id for o, _ in others) else new
+    if any(same and Path(o.remote_ref or "").name == old for o, same in others):
+        return new  # that file is the other export's now
+    if e.size is None or not all(same for _, same in others):
+        raise TransportError("old_file_left")
+    if master and not others:  # else the masters belong to an export of another format
+        for name in (f"{Path(old).stem}-master{x}" for x in MASTERS):
+            if t.size(name) is not None:
+                t.remove(name)
+    t.remove(old)  # last: it proves that the masters are ours
+    return unique(db, t, e, base, ext, master)
+
+
+def forget_sizes(db: Session, target: ExportTarget) -> None:
+    """The settings of the target change: what was sent before may be somewhere else, so it proves
+    nothing about the files there now."""
+    db.execute(update(Export).where(Export.target_id == target.id).values(size=None))
 
 
 # --- targets declared in the environment ----------------------------------------------------
@@ -338,6 +485,8 @@ def _provision_one(db: Session, secret_key: bytes, ident: str, env: Mapping[str,
     same = (row.kind, row.config.get("host"), row.config.get("port")) if row.config else ()
     if cfg.get("host_key") is None and same == ("sftp", cfg.get("host"), cfg.get("port")):
         cfg["host_key"] = row.config.get("host_key")  # the pin of the same server stays
+    if row.config and (row.kind, row.config) != (body.kind, cfg):
+        forget_sizes(db, row)
     row.kind, row.name, row.config = body.kind, body.name, cfg
     row.secret = vault.seal(secret_key, body.secret) if body.secret else None
     row.private_key = vault.seal(secret_key, body.private_key) if body.private_key else None
@@ -347,28 +496,50 @@ def _provision_one(db: Session, secret_key: bytes, ident: str, env: Mapping[str,
 # --- worker --------------------------------------------------------------------------------
 
 
+def _requeue_failed(db: Session, payload: dict[str, Any]) -> None:
+    """The failed exports of the job are sent again: the user's retry (`jobs.ON_RETRY`)."""
+    db.execute(
+        update(Export)
+        .where(Export.id.in_(payload["export_ids"]), Export.status == "failed")
+        .values(status="queued")
+    )
+
+
 def run_export(payload: dict[str, Any]) -> None:
-    """Job handler: send every not-yet-done export of the job; failures stay retryable (job retry)
-    and are recorded per photo as codes."""
+    """Job handler: send the open exports of the job, `SLICE_SECONDS` of them at a time; failures
+    are recorded per photo as codes and go again when the user retries the job."""
     settings = Settings.from_env()
     key = auth.load_secret_key(settings.data / "secret.key")
     engine = make_engine(settings.data / "immascan.db")
+    export_ids = payload["export_ids"]
     try:
         with Session(engine) as db:
+            if not payload.get("sliced"):
+                # first slice. A job from before m36 may be a retry that still waits, whose
+                # failed rows no ON_RETRY has put back.
+                _requeue_failed(db, payload)
+                if (own := payload.get("_job")) and (job := db.get(Job, own[0])):
+                    job.payload = {**job.payload, "sliced": True}
+                db.commit()
             rows = list(
                 db.scalars(
-                    select(Export).where(
-                        Export.id.in_(payload["export_ids"]), Export.status != "done"
-                    )
+                    select(Export)
+                    .where(Export.id.in_(export_ids), Export.status.in_(["queued", "running"]))
+                    # one left `running` may have killed the worker: the others go first
+                    .order_by(Export.status == "running", Export.id)
                 )
             )
-            failed = _send(
-                db, settings.data, key, rows, payload.get("options", {}), payload.get("_job")
-            )
-            ids = db.scalars(select(Export.photo_id).where(Export.id.in_(payload["export_ids"])))
-            after_export(db, settings.data, list(ids))
+            more = _send(
+                db, settings.data, key, rows, payload.get("options", {}), payload.get("_job"),
+                total=len(export_ids),
+            )  # fmt: skip
+            mine = Export.id.in_(export_ids)
+            after_export(db, settings.data, list(db.scalars(select(Export.photo_id).where(mine))))
+            failed = db.scalar(select(func.count()).where(mine, Export.status == "failed"))
     finally:
         engine.dispose()
+    if more:
+        raise jobs.Again
     if failed:
         raise jobs.JobError("export_failed")
 
@@ -385,14 +556,17 @@ def _send(
     rows: list[Export],
     options: dict[str, Any],
     job: list[str] | None = None,
-) -> int:
-    failed = 0
-    sent = 0
+    *,
+    total: int,
+) -> bool:
+    """Whether some of `rows` are left for the next slice. `total`: exports of the whole job."""
+    end = time.monotonic() + SLICE_SECONDS
+    sent = total - len(rows)
 
     def step(n: int = 1) -> None:  # after each photo's commit; not cancellable, so result unused
         nonlocal sent
         sent += n
-        jobs.report({"_job": job} if job else {}, sent / len(rows))
+        jobs.report({"_job": job} if job else {}, sent / total)
 
     template = setting(db, "filename_template", DEFAULT_TEMPLATE)
     db_quality = setting(db, "jpeg_quality", DEFAULT_QUALITY)
@@ -409,11 +583,12 @@ def _send(
             for r in mine:
                 r.attempts += 1
                 _fail(db, r, code)
-            failed += len(mine)
             step(len(mine))
             continue
-        with transport:
+        with transport, exiftool.keep():
             for e in mine:
+                if time.monotonic() >= end and sent > total - len(rows):  # one at least
+                    return True
                 e.status, e.attempts, e.error = "running", e.attempts + 1, None
                 db.commit()
                 try:
@@ -424,9 +599,8 @@ def _send(
                         code = "metadata_failed"
                     log.warning("export %s failed: %s", e.id, code)
                     _fail(db, e, code)
-                    failed += 1
                 step()
-    return failed
+    return False
 
 
 def _send_one(
@@ -438,7 +612,6 @@ def _send_one(
     template: str,
     db_quality: int,
 ) -> None:
-    tiff = options.get("format") == "tiff"
     # shortcut: temp files live in /tmp (tmpfs in the compose example, so RAM; on the data volume in
     # low-memory mode); a lossless send holds at most two full-size TIFFs there at once. Move it
     # under /data for everyone if a Pi runs short.
@@ -448,43 +621,73 @@ def _send_one(
             if photo is None:
                 raise TransportError("photo_gone")
             base = filename(template, photo)
-            faces = [] if options.get("strip_faces") else named_faces(db, photo.id)
-            fmt = "tiff" if tiff else "jpeg"
-            out = export_file(
-                data, photo, options.get("jpeg_quality"), db_quality, Path(tmp), faces, fmt
-            )
+            if photo.original and photo.colour is None:  # `photo_analyse` has not come to it yet
+                pick = restore.pick_colour(db, data, photo)
+                # take the write lock, then look again: the user may have chosen meanwhile
+                db.execute(update(Photo).where(Photo.id == photo.id).values(id=photo.id))
+                db.refresh(photo)
+                if photo.colour is None:
+                    photo.colour = pick
+                db.commit()
+            untouched = restore.untouched(photo)  # a disc photo: its file is sent, in its format
+            tiff = options.get("format") == "tiff" and not untouched
+            strip = bool(options.get("strip_faces"))
+            # the names in a disc photo's own tags are compared with ours, so those are passed on
+            faces = [] if strip and photo.original is None else named_faces(db, photo.id)
+            if untouched:
+                out = original_file(data, photo, Path(tmp), faces, strip)
+            else:
+                fmt = "tiff" if tiff else "jpeg"
+                quality = options.get("jpeg_quality")
+                out = export_file(data, photo, quality, db_quality, Path(tmp), faces, fmt, strip)
             if not (photo.phash and photo.dhash) or photo.embedding_model != embeddings.MODEL_ID:
                 # render pending or failed (or made without the model): hash what is sent
-                small = pyvips.Image.thumbnail(str(out), restore.HASH_SIDE).colourspace("srgb")
+                if lowmem.active():
+                    exiftool.rest()  # its memory is for the model
+                if untouched:
+                    small = restore.preview_small(data, photo)
+                else:
+                    small = pyvips.Image.thumbnail(str(out), restore.HASH_SIDE).colourspace("srgb")
                 rgb = np.ascontiguousarray(small.numpy()[..., :3])
                 if not (photo.phash and photo.dhash):
                     photo.phash, photo.dhash = restore.hashes(rgb)
                 if (turns := embeddings.embed(rgb)) is not None:
                     photo.embedding = turns[0].tobytes()
                     photo.embedding_model = embeddings.MODEL_ID
-        # a retry reuses the name its failed attempt chose, so a file that did land is overwritten
-        name = e.remote_ref or unique(t, base, ".tif" if tiff else ".jpg", photo.id)
-        e.remote_ref = name
+        name = name_for(db, t, e, base, out.suffix, bool(options.get("include_master")))
+        e.remote_ref, e.size = name, out.stat().st_size  # before the send: it may die right after
         db.commit()
         # Immich drops a second asset with the same ident as a duplicate: the TIFF needs its own
         ref = t.put(
             out, name, created=created_at(photo), ident=f"{photo.id}-tiff" if tiff else photo.id
         )
         out.unlink()
-        if options.get("include_master"):  # a tagged copy; the stored master stays untouched
+        if options.get("include_master") and not untouched:
+            # a tagged copy; the stored master stays untouched
             master = data / photo.master_path
-            tagged = Path(tmp) / f"master{master.suffix}"
-            version = Settings.from_env().version
-            metadata.write(master, tagged, photo, faces, version=version, master=True)
+            with lowmem.room():
+                if photo.original is None:
+                    tagged = Path(tmp) / f"master{master.suffix}"
+                    version = Settings.from_env().version
+                    metadata.write(master, tagged, photo, faces, version=version, master=True)
+                else:
+                    tagged = original_file(data, photo, Path(tmp), faces, strip)
             t.put(
                 tagged,
-                f"{Path(name).stem}-master{master.suffix}",
+                f"{Path(name).stem}-master{tagged.suffix}",
                 created=created_at(photo),
                 ident=f"{photo.id}-master",
             )
     # the target has confirmed everything above
     e.status, e.remote_ref, e.error, e.finished_at = "done", ref, None, now()
     photo.status, photo.exported_at = "exported", now()
+    if photo.original:  # the next disc with this file does not bring it again
+        known = {"why": "exported", "at": now()}
+        db.execute(
+            insert(KnownFile)
+            .values(sha256=photo.original.sha256, **known)
+            .on_conflict_do_update(index_elements=[KnownFile.sha256], set_=known)
+        )
     orientation_debug.settle(db, [photo])
     if (
         photo.phash
@@ -511,6 +714,7 @@ def _send_one(
 jobs.HANDLERS["export"] = (
     run_export  # workers get the function itself, the registry is the parent's
 )
+jobs.ON_RETRY["export"] = _requeue_failed
 
 
 # --- API -----------------------------------------------------------------------------------
@@ -618,6 +822,8 @@ def patch_target(target_id: str, body: TargetPatch, db: Db, request: Request) ->
         stored = t.private_key or t.secret
         if stored and not sent and any(t.config.get(k) != cfg.get(k) for k in keys):
             raise HTTPException(422, "secret_required")
+        if t.config != cfg:
+            forget_sizes(db, t)
         t.config = cfg
     if body.private_key:  # a new key replaces the password: `secret` becomes its passphrase
         check_key(t.kind, body.private_key, body.secret)
@@ -673,7 +879,7 @@ class Options(BaseModel):
 
 
 class ExportIn(BaseModel):
-    photo_ids: list[str] = Field(min_length=1, max_length=2000)
+    photo_ids: list[str] = Field(min_length=1, max_length=10_000)
     target_id: str
     options: Options = Options()
 
@@ -714,8 +920,11 @@ def create_exports(body: ExportIn, db: Db) -> ExportJob:
         payload={"export_ids": [r.id for r in rows], "options": body.options.model_dump()},
     )
     db.add(job)
+    db.flush()
+    # before the commit, which makes every row a query of its own
+    out = ExportJob(job_id=job.id, exports=[ExportOut.model_validate(r) for r in rows])
     db.commit()
-    return ExportJob(job_id=job.id, exports=[ExportOut.model_validate(r) for r in rows])
+    return out
 
 
 class ExportPage(BaseModel):
@@ -748,6 +957,39 @@ def list_exports(
     )
 
 
+class ExportSummary(BaseModel):
+    queued: int
+    running: int
+    done: int
+    failed: int
+    errors: list[ExportOut]  # the first 200 failed ones
+
+
+@router.get("/exports/summary")
+def export_summary(db: Db, job_id: str) -> ExportSummary:
+    """How far a send is, without a row per photo."""
+    if (job := db.get(Job, job_id)) is None or job.kind != "export":
+        raise HTTPException(404, "job_not_found")
+    ids = job.payload["export_ids"]
+    by_status = (
+        select(Export.status, func.count()).where(Export.id.in_(ids)).group_by(Export.status)
+    )
+    counts = {status: n for status, n in db.execute(by_status)}
+    errors = db.scalars(
+        select(Export)
+        .where(Export.id.in_(ids), Export.status == "failed")
+        .order_by(Export.id)
+        .limit(200)
+    )
+    open_ = {s: counts.get(s, 0) for s in ("queued", "running", "failed")}
+    return ExportSummary(
+        **open_,
+        # rows go with their photo, which the automatic cleanup removes as soon as it was sent
+        done=len(ids) - sum(open_.values()),
+        errors=[ExportOut.model_validate(e) for e in errors],
+    )
+
+
 class Candidate(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str
@@ -757,16 +999,26 @@ class Candidate(BaseModel):
     date_from: str | None
     date_text: str | None
     place_name: str | None
+    digital: bool  # a disc photo: sent as its original file unless it was corrected
 
 
 @router.get("/exports/candidates")
-def candidates(db: Db) -> list[Candidate]:
-    """Photos that can be sent: `ready` first, then ones already exported (to send elsewhere)."""
-    # shortcut: no paging, one family's staging area is a few hundred photos; page it when not
-    rows = db.scalars(
-        select(Photo)
+def candidates(db: Db, album: str | None = None) -> list[Candidate]:
+    """Photos that can be sent: `ready` first, then ones already exported (to send elsewhere).
+    `album` is an album id or `default`."""
+    # shortcut: no paging, a small row per photo; page it above 10,000 (the limit of one send)
+    stmt = (
+        select(
+            Photo.id, Photo.index, Photo.status, Photo.date_kind, Photo.date_from, Photo.date_text,
+            Photo.place_name, PhotoOriginal.photo_id.is_not(None).label("digital"),
+        )
+        .outerjoin(PhotoOriginal, PhotoOriginal.photo_id == Photo.id)
         .where(Photo.status.in_(["ready", "exported"]))
         .order_by(Photo.status.desc(), Photo.id)  # "ready" sorts after "exported", so desc
-        .limit(2000)
-    )
-    return [Candidate.model_validate(p) for p in rows]
+        .limit(10_000)
+    )  # fmt: skip
+    if album is not None:
+        stmt = stmt.where(
+            Photo.album_id.is_(None) if album == DEFAULT_ALBUM else Photo.album_id == album
+        )
+    return [Candidate.model_validate(row) for row in db.execute(stmt)]

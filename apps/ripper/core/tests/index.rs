@@ -297,12 +297,14 @@ impl Read for Long {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = (self.len - self.pos).min(buf.len() as u64) as usize;
         let tail = self.len - self.tail.len() as u64;
-        for (at, b) in (self.pos..).zip(&mut buf[..n]) {
-            *b = match self.head.get(at as usize) {
-                Some(b) => *b,
-                None if at >= tail => self.tail[(at - tail) as usize],
-                None => 0,
-            };
+        buf[..n].fill(0);
+        for (start, part) in [(0, &self.head), (tail, &self.tail)] {
+            let from = self.pos.max(start);
+            let to = (self.pos + n as u64).min(start + part.len() as u64);
+            if from < to {
+                buf[(from - self.pos) as usize..(to - self.pos) as usize]
+                    .copy_from_slice(&part[(from - start) as usize..(to - start) as usize]);
+            }
         }
         self.pos += n as u64;
         Ok(n)
@@ -1353,6 +1355,474 @@ fn a_million_files_and_no_more() {
         .unwrap();
         assert_eq!((n, summary.warnings), (1_000_000, warnings));
     }
+}
+
+/// A segment of a JPEG: marker, length, content.
+fn segment(code: u8, content: &[u8]) -> Vec<u8> {
+    let len = (content.len() as u16 + 2).to_be_bytes();
+    [&[0xff, code], &len[..], content].concat()
+}
+
+/// A scan header and `len` bytes of picture data or a little more, with stuffed `ff` and restart marks.
+fn scan(seed: u64, len: usize) -> Vec<u8> {
+    let mut all = segment(0xda, &[1, 1, 0, 0, 63, 0]);
+    for (i, b) in noise(seed, len).into_iter().enumerate() {
+        all.push(b);
+        if b == 0xff {
+            all.push(0);
+        }
+        if i % 1000 == 999 {
+            all.extend([0xff, 0xd0 + (i / 1000 % 8) as u8]);
+        }
+    }
+    all
+}
+
+/// Right in everything carving looks at; there is no picture in it.
+fn jpeg_with(extra: &[u8], frame: u8, [width, height]: [u16; 2], scans: &[Vec<u8>]) -> Vec<u8> {
+    let ([w1, w2], [h1, h2]) = (width.to_be_bytes(), height.to_be_bytes());
+    let mut all = [&[0xff, 0xd8], extra].concat();
+    all.extend(segment(0xdb, &[1; 65]));
+    all.extend(segment(frame, &[8, h1, h2, w1, w2, 1, 1, 0x11, 0]));
+    for scan in scans {
+        all.extend(segment(0xc4, &[1; 40]));
+        all.extend(scan);
+    }
+    all.extend([0xff, 0xd9]);
+    all
+}
+
+fn jpeg(seed: u64, len: usize) -> Vec<u8> {
+    let jfif = segment(0xe0, b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0");
+    jpeg_with(&jfif, 0xc0, [640, 480], &[scan(seed, len)])
+}
+
+fn progressive(seed: u64) -> Vec<u8> {
+    let scans: Vec<_> = (0..5).map(|i| scan(seed + i, 3000)).collect();
+    jpeg_with(&segment(0xe1, b"Exif\0\0"), 0xc2, [300, 200], &scans)
+}
+
+/// The thumbnail starts exactly at a sector, and is large enough to be a photo of its own.
+fn with_thumbnail(seed: u64) -> Vec<u8> {
+    let mut exif = b"Exif\0\0".to_vec();
+    exif.resize(SECTOR - 6, 0);
+    exif.extend(jpeg(seed + 1, 9000));
+    let all = jpeg_with(
+        &segment(0xe1, &exif),
+        0xc0,
+        [1600, 1200],
+        &[scan(seed, 9000)],
+    );
+    assert!(all[SECTOR..].starts_with(&[0xff, 0xd8, 0xff]));
+    all
+}
+
+/// Each part at the start of a sector, without any file system. Returns where they are, too.
+fn loose(parts: &[Vec<u8>]) -> (Vec<u8>, Vec<u64>) {
+    let mut img = vec![0; 20 * SECTOR];
+    let mut at = Vec::new();
+    for part in parts {
+        at.push((img.len() / SECTOR) as u64);
+        img.extend(part);
+        img.resize(img.len().next_multiple_of(SECTOR), 0);
+    }
+    (img, at)
+}
+
+fn find(img: &[u8], data: &[u8]) -> u64 {
+    let at = img
+        .chunks(SECTOR)
+        .position(|s| data.starts_with(&s[..s.len().min(data.len())]));
+    at.unwrap() as u64
+}
+
+fn found(lba: u64) -> String {
+    format!("found/found_{lba:07}.jpg")
+}
+
+fn carved(entries: &[Entry]) -> Vec<&Entry> {
+    entries.iter().filter(|e| e.carved).collect()
+}
+
+/// These files and no others were carved, whole.
+fn check_carved(img: &[u8], entries: &[Entry], files: &[&Vec<u8>]) {
+    let expected: Files = files
+        .iter()
+        .map(|f| (found(find(img, f)), f.to_vec()))
+        .collect();
+    let carved = carved(entries);
+    let paths: Vec<_> = carved.iter().map(|e| &e.path).collect();
+    assert_eq!(paths, expected.keys().collect::<Vec<_>>());
+    for e in carved {
+        assert!(content(img, e) == expected[&e.path], "{}", e.path);
+        assert_eq!((&*e.bad, &e.mtime), (&[][..], &None));
+    }
+}
+
+#[test]
+fn destroyed_directory_yields_its_jpegs() {
+    let photos = [jpeg(1, 20_000), jpeg(2, 5000), with_thumbnail(3)];
+    let mut files = Files::from([("text.txt".into(), noise(4, 9000))]);
+    for (i, photo) in photos.iter().enumerate() {
+        files.insert(format!("IMG_{i}.JPG"), photo.clone());
+    }
+    let img = genisoimage("carve", &["-R"], &files);
+    let photos: Vec<_> = photos.iter().collect();
+    let directory = img.windows(9).position(|w| w == b"IMG_0.JPG").unwrap() / SECTOR;
+    for (bad, warning) in [
+        (vec![directory as u64], "directory_unreadable"),
+        ((16..24).collect(), "session_unreadable"),
+    ] {
+        let (entries, summary) = list(&img, &bad, &[0]);
+        assert_eq!((entries.len(), &*summary.warnings), (3, &[warning][..]));
+        check_carved(&img, &entries, &photos);
+    }
+
+    // the line the server reads
+    let (img, at) = loose(&[jpeg(1, 100)]);
+    let (entries, _) = list(&img, &[], &[0]);
+    assert_eq!(at, [20]);
+    assert_eq!(
+        serde_json::to_string(&entries[0]).unwrap(),
+        format!(
+            r#"{{"path":"found/found_0000020.jpg","size":{0},"mtime":null,"extents":[[40960,{0}]],"bad":[],"carved":true}}"#,
+            jpeg(1, 100).len()
+        )
+    );
+}
+
+/// A directory of photos that is lost, beside one that is not.
+fn half_lost(name: &str) -> (Vec<u8>, u64, [Vec<u8>; 3]) {
+    let lost = [with_thumbnail(1), progressive(20), jpeg(3, 30_000)];
+    let mut files = Files::from([
+        ("kept/LISTED.JPG".into(), jpeg(10, 20_000)),
+        ("kept/THUMB.JPG".into(), with_thumbnail(12)),
+    ]);
+    for (i, photo) in lost.iter().enumerate() {
+        files.insert(format!("lost/GONE{i}.JPG"), photo.clone());
+    }
+    let img = genisoimage(name, &["-R"], &files);
+    let directory = img.windows(9).position(|w| w == b"GONE0.JPG").unwrap() / SECTOR;
+    (img, directory as u64, lost)
+}
+
+#[test]
+fn listed_jpegs_and_thumbnails_are_not_carved() {
+    let (img, directory, lost) = half_lost("half-lost");
+    let (entries, summary) = list(&img, &[directory], &[0]);
+    assert_eq!(summary.warnings, ["directory_unreadable"]);
+    let paths: Vec<_> = entries[..2].iter().map(|e| &*e.path).collect();
+    assert_eq!(paths, ["kept/LISTED.JPG", "kept/THUMB.JPG"]);
+    assert_eq!(entries.len(), 5);
+    check_carved(&img, &entries, &lost.iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn damaged_photos_are_carved_with_their_damage() {
+    let photos = [jpeg(1, 20_000), jpeg(2, 20_000), jpeg(3, 5000)];
+    let (img, at) = loose(&photos);
+    // one inside the first photo, and the one with the end of the second
+    let end = at[2] - 1;
+    let (entries, summary) = list(&img, &[at[0] + 3, end], &[0]);
+    assert_eq!(summary.warnings, ["session_unreadable"]);
+    let paths: Vec<_> = entries.iter().map(|e| &*e.path).collect();
+    assert_eq!(paths, [found(at[0]), found(at[1]), found(at[2])]);
+    assert_eq!(entries[0].size, photos[0].len() as u64);
+    assert_eq!(entries[0].bad, [(3 * 2048, 2048)]);
+    let size = (at[2] - at[1]) * 2048;
+    assert_eq!(entries[1].size, size);
+    assert_eq!(entries[1].bad, [(size - 2048, 2048)]);
+    assert_eq!(entries[1].extents, [(Some(at[1] * 2048), size)]);
+    assert!(entries[2].bad.is_empty());
+
+    // cut off, with all sectors readable
+    let (img, at) = loose(&[photos[0][..3 * SECTOR].to_vec(), photos[2].clone()]);
+    let (entries, _) = list(&img, &[], &[0]);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        (entries[0].size, &*entries[0].bad),
+        (6144, &[(6142, 2)][..])
+    );
+    assert_eq!(entries[1].path, found(at[1]));
+
+    // the frame header is behind a bad sector that has the start of a segment
+    let pad = |n: usize| segment(0xfe, &vec![7; n - 4]);
+    let extra = [pad(SECTOR - 2), pad(SECTOR + 100)].concat();
+    let photo = jpeg_with(&extra, 0xc0, [640, 480], &[scan(1, 5000)]);
+    let (img, at) = loose(std::slice::from_ref(&photo));
+    let (entries, _) = list(&img, &[at[0] + 1], &[0]);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].size, photo.len() as u64);
+    assert_eq!(entries[0].bad, [(2048, 2048)]);
+}
+
+/// The segment with a thumbnail has its marker in a lost sector, so its length is not known.
+#[test]
+fn thumbnail_behind_a_lost_sector_is_not_the_photo() {
+    let next = jpeg(5, 4000);
+    let (mut wrong, mut resynced) = (Vec::new(), 0);
+    for (size, large) in [([160, 120], false), ([640, 480], true)] {
+        let thumbnail = jpeg_with(&[], 0xc0, size, &[scan(1, 5000)]);
+        let content = [&[7; 300], &thumbnail[..], &[7; 3000]].concat();
+        for pad in 0..2 * SECTOR {
+            let extra = [segment(0xfe, &vec![7; pad]), segment(0xed, &content)].concat();
+            let photo = jpeg_with(&extra, 0xc0, [1600, 1200], &[scan(2, 9000)]);
+            let marker = 2 + 4 + pad;
+            let start = marker + 4 + 300;
+            let lost = (SECTOR - 3..2 * SECTOR).contains(&marker);
+            // at the start of a sector it cannot be told from the next photo, and a large one without its
+            // start mark not from this one
+            if lost && (start == 2 * SECTOR || large && start < 2 * SECTOR) {
+                continue;
+            }
+            resynced += u32::from(lost);
+            let (img, at) = loose(&[photo.clone(), next.clone()]);
+            for bad in [vec![at[0] + 1], vec![at[0] + 1, at[0] + 3]] {
+                // the end of a large one may be lost, too
+                if large && bad.len() > 1 {
+                    continue;
+                }
+                let (entries, _) = list(&img, &bad, &[0]);
+                let lost: Vec<_> = bad.iter().map(|b| ((b - at[0]) * 2048, 2048)).collect();
+                let right = entries.len() == 2
+                    && (entries[0].size, &entries[0].bad) == (photo.len() as u64, &lost)
+                    && self::content(&img, &entries[1]) == next;
+                if !right {
+                    wrong.push((large, pad, bad.len(), entries.first().map(|e| e.size)));
+                }
+            }
+        }
+    }
+    assert!(resynced > 2000);
+    let n = wrong.len();
+    wrong.truncate(5);
+    assert_eq!((n, &*wrong), (0, &[][..]));
+}
+
+#[test]
+fn progressive_jpeg_is_one_file() {
+    let photos = [progressive(1), jpeg(9, 4000)];
+    let (img, _) = loose(&photos);
+    let (entries, _) = list(&img, &[], &[0]);
+    check_carved(&img, &entries, &photos.iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn markers_across_sector_borders() {
+    // every marker, length and size is cut by a border once, and one file ends right before the next
+    let mut full = 0;
+    for pad in 0..SECTOR {
+        let extra = segment(0xfe, &vec![7; pad]);
+        let photos = [
+            jpeg_with(&extra, 0xc2, [200, 200], &[scan(1, 300), scan(2, 300)]),
+            jpeg(3, 100),
+        ];
+        full += u32::from(photos[0].len().is_multiple_of(SECTOR));
+        let (img, _) = loose(&photos);
+        let (entries, _) = list(&img, &[], &[0]);
+        check_carved(&img, &entries, &[&photos[0], &photos[1]]);
+    }
+    assert_eq!(full, 1);
+}
+
+#[test]
+fn healthy_disc_keeps_its_deleted_photos() {
+    let photo = jpeg(1, 9000);
+    let mut w = Writer::new(Kind::Vat201);
+    let old = w.file(&[Piece::Data(&photo)]);
+    let file = w.file(&[Piece::Data(b"x")]);
+    let root = w.dir(None, None, &[("old.jpg", 4, old), ("file", 0, file)]);
+    let img = w.finish(root);
+    find(&img, &photo);
+    let (entries, summary) = list(&img, &[], &[0]);
+    assert_eq!((entries.len(), summary.warnings.len()), (1, 0));
+    assert!(!entries[0].carved);
+}
+
+#[test]
+fn nothing_unclaimed_changes_nothing() {
+    let img = genisoimage("nothing-carved", &["-R"], &sample());
+    let (all, _) = list(&img, &[], &[0]);
+    let at = img
+        .windows(16)
+        .position(|w| w == b"photo number 000")
+        .unwrap()
+        / SECTOR;
+    let (entries, summary) = list(&img, &[at as u64], &[0]);
+    assert_eq!(summary.warnings, ["directory_unreadable"]);
+    assert!(!entries.is_empty() && entries.iter().all(|e| all.contains(e)));
+    for e in &entries {
+        assert!(!serde_json::to_string(e).unwrap().contains("carved"));
+    }
+}
+
+#[test]
+fn carved_file_ends_at_its_borders() {
+    let cut = jpeg(1, 50_000)[..4 * SECTOR].to_vec();
+    // a listed file, whose own sectors look like a photo and cannot be read either
+    let mut img = iso([("D".into(), 2, 19, 2048), ("F".into(), 0, 24, 3000)].into_iter());
+    img.resize(20 * SECTOR, 0);
+    img.extend(&cut);
+    img.extend(jpeg(2, 2900));
+    img.resize(30 * SECTOR, 0);
+    for bad in [vec![19], vec![19, 24, 25]] {
+        let (entries, _) = list(&img, &bad, &[0]);
+        let paths: Vec<_> = entries.iter().map(|e| (&*e.path, e.size)).collect();
+        assert_eq!(paths, [("F", 3000), (&*found(20), 4 * 2048)]);
+    }
+
+    // the end of a track, though the next one follows at once
+    let (img, at) = loose(&[cut.clone(), noise(5, 40 * SECTOR)]);
+    let sectors = (img.len() / SECTOR) as u64;
+    let mut info = info(&[0]);
+    let track = |n, lba, sectors| Track {
+        n,
+        lba,
+        sectors,
+        kind: TrackKind::Data,
+    };
+    info.tracks = vec![track(1, 0, at[1] + 2), track(2, at[1] + 2, 1 << 40)];
+    let (entries, _) = run(&mut Cursor::new(&img), &map(sectors, &[]), &info);
+    assert_eq!((entries.len(), entries[0].size), (1, 6 * 2048));
+
+    // and 64 MiB
+    let sectors = 100_000;
+    let mut img = Long {
+        head: cut,
+        tail: jpeg(3, SECTOR / 2),
+        len: sectors * 2048,
+        pos: 0,
+    };
+    img.tail.resize(SECTOR, 0);
+    let (entries, summary) = quick(|| run(&mut img, &map(sectors, &[]), &self::info(&[0])));
+    assert_eq!(summary.warnings, ["session_unreadable"]);
+    assert_eq!((entries.len(), entries[0].size), (2, 64 << 20));
+    assert_eq!(entries[0].bad, [((64 << 20) - 2, 2)]);
+    assert_eq!(entries[1].path, found(sectors - 1));
+}
+
+#[test]
+fn small_pictures_are_not_photos() {
+    let small = |size| jpeg_with(&[], 0xc0, size, &[scan(1, 3000)]);
+    let photos = [small([199, 1000]), small([1000, 199]), small([200, 200])];
+    let (img, _) = loose(&photos);
+    let (entries, _) = list(&img, &[], &[0]);
+    check_carved(&img, &entries, &[&photos[2]]);
+}
+
+#[test]
+fn hostile_sectors_are_read_once() {
+    let start = |rest: &[u8]| {
+        let mut sector = [&[0xff, 0xd8, 0xff], rest].concat();
+        sector.resize(SECTOR, 0);
+        sector
+    };
+    let frame = jpeg_with(&[], 0xc0, [640, 480], &[scan(1, 0)]);
+    let sectors = [
+        noise(1, SECTOR),
+        start(&[]),
+        start(&[0xe1, 0, 0]),
+        start(&[0xe1, 0, 1]),
+        // a long segment, and the same behind a frame header
+        start(&[0xe1, 0xff, 0xff]),
+        start(&[0xc0, 0, 7, 8, 1, 0, 1, 0, 0xff, 0xe1, 0xff, 0xff]),
+        vec![0xff; SECTOR],
+        jpeg_with(&[], 0xc0, [100, 100], &[scan(1, 100)]),
+        start(&frame[3..frame.len() - 2]),
+    ];
+    let last = jpeg(7, 5000);
+    for (i, sector) in sectors.iter().enumerate() {
+        let mut all = sector.clone();
+        all.resize(SECTOR, 0);
+        let mut img = all.repeat(5000);
+        img.resize(img.len() + 40 * SECTOR, 0);
+        img.extend(&last);
+        img.resize(img.len().next_multiple_of(SECTOR), 0);
+        let (entries, summary) = quick(|| list(&img, &[], &[0]));
+        assert_eq!(summary.warnings, ["session_unreadable"], "{i}");
+        let photo = entries.last().unwrap();
+        assert!(content(&img, photo) == last, "{i}");
+        // the last kind has picture data without an end
+        assert_eq!(entries.len(), if i == 8 { 5001 } else { 1 }, "{i}");
+    }
+}
+
+#[test]
+fn ten_thousand_carved_files_and_no_more() {
+    let photo = jpeg(1, 100);
+    for (n, warnings) in [
+        (10_000, &["session_unreadable"][..]),
+        (10_001, &["limit_reached", "session_unreadable"]),
+    ] {
+        let (img, _) = loose(&vec![photo.clone(); n]);
+        let (entries, summary) = quick(|| list(&img, &[], &[0]));
+        assert_eq!((entries.len(), &*summary.warnings), (10_000, warnings));
+    }
+}
+
+/// Like `random_byte_flips`, for what carving reads: damaged photos, markers in wrong places, lost sectors.
+#[test]
+fn random_damage_to_carved_photos() {
+    let (mut img, directory, _) = half_lost("damaged-photos");
+    let sectors = (img.len() / SECTOR) as u64;
+    let mut rng = Rng(11);
+    let (mut whole, mut partly) = (0, 0);
+    for round in 0..10_000 {
+        let mut undo = Vec::new();
+        for _ in 0..=rng.below(6) {
+            let sector = directory as usize + rng.below(sectors as usize - directory as usize);
+            // markers are where headers are: most of the time at the front of a sector
+            let within = [8, 200, SECTOR - 8][rng.below(3)];
+            let at = sector * SECTOR + rng.below(within);
+            let code = [0xc0, 0xc4, 0xd8, 0xd9, 0xda, 0xe1, 0xff, rng.next() as u8][rng.below(8)];
+            let len = [0, 1, 2, 7, 0xff][rng.below(5)];
+            let value = [0xff, code, len, rng.next() as u8];
+            undo.push((at, img[at..at + 4].to_vec()));
+            put(&mut img, at, &value[..=rng.below(4)]);
+        }
+        let mut bad: Vec<u64> = (0..rng.below(8))
+            .map(|_| directory + 1 + rng.below((sectors - directory) as usize - 1) as u64)
+            .chain([directory])
+            .collect();
+        bad.sort_unstable();
+        bad.dedup();
+        let start = Instant::now();
+        let (entries, _) = list(&img, &bad, &[0]);
+        assert!(start.elapsed() < Duration::from_secs(5), "{round}");
+        let mut end = 0;
+        for e in &entries {
+            check_shape(e, sectors * 2048);
+        }
+        for e in carved(&entries) {
+            let &[(Some(at), len)] = &e.extents[..] else {
+                panic!("{round} {e:?}")
+            };
+            assert!(at >= end && len == e.size, "{round} {e:?}");
+            end = at + len;
+            *(if e.bad.is_empty() {
+                &mut whole
+            } else {
+                &mut partly
+            }) += 1;
+            assert_eq!(e.path, found(at / 2048));
+            assert!(content(&img, e).starts_with(&[0xff, 0xd8, 0xff]));
+            // nothing of a listed file, and every lost sector is known
+            let overlaps = |&(a, n): &(Option<u64>, u64)| a.is_some_and(|a| a < end && at < a + n);
+            let listed = entries.iter().filter(|e| !e.carved);
+            assert!(!listed.flat_map(|e| &e.extents).any(overlaps), "{round}");
+            for lba in bad.iter().filter(|b| (at..end).contains(&(**b * 2048))) {
+                let lost = lba * 2048 - at;
+                assert!(
+                    e.bad.iter().any(|b| b.0 <= lost && lost < b.0 + b.1),
+                    "{round} {e:?}"
+                );
+            }
+        }
+        for (at, old) in undo.into_iter().rev() {
+            put(&mut img, at, &old);
+        }
+    }
+    assert!(whole > 5000 && partly > 5000, "{whole} {partly}");
 }
 
 /// For `udf/cross-check.sh`: the images of this file, and what must be in them.

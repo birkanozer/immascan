@@ -5,6 +5,7 @@ import {useTranslations} from 'next-intl';
 import {Suspense, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AlbumMove} from '@/components/album-move';
 import {Compare, type DiffSide} from '@/components/compare';
+import {useDiscText} from '@/components/disc-text';
 import {DustEditor} from '@/components/dust-editor';
 import {type BeforeLeaveHandler, EditorContext, EditorTabs, isTabId, type TabId} from '@/components/editor-tabs';
 import {Err} from '@/components/err';
@@ -15,8 +16,9 @@ import {OverlayBadge} from '@/components/overlay-badge';
 import {PhotoDelete} from '@/components/photo-delete';
 import {type Colour, ColourControls, type Dust, DustControls, DuplicateChip} from '@/components/restore-panel';
 import {Link} from '@/i18n/navigation';
-import {api, apiAll, apiBytes, batchIds} from '@/lib/api';
+import {api, apiAll, apiBytes, ApiError, batchIds} from '@/lib/api';
 import {lutKey, sameColour} from '@/lib/colour';
+import type {Disc} from '@/lib/discs';
 import {errorCode} from '@/lib/errors';
 import {isInsideMap, isTypingTarget, shouldIgnoreArrowNav} from '@/lib/keyboard';
 import type {PhotoMeta} from '@/lib/meta';
@@ -51,10 +53,11 @@ import {
   syncPin,
   syncPreviewTarget,
 } from '@/lib/looks';
+import {mergeTurned, photosPath} from '@/lib/review';
 import {isBatchSelection, nextPhotoAfterReady, reviewPollMs} from '@/lib/selection';
 
 type Photo = PhotoMeta & {
-  scan_id: string;
+  scan_id: string | null; // null: from a disc (`original`)
   index: number;
   rotation: number;
   deskew_deg: number;
@@ -132,18 +135,44 @@ function readSavedTab(): TabId {
   }
 }
 
+/** One photo; null when it is gone. */
+const loadPhoto = (id: string): Promise<Photo | null> =>
+  api<Photo>(`/photos/${id}`).catch((err) => {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  });
+
 export default function Page() {
   return (
     <Suspense>
-      <Review />
+      <FromUrl />
     </Suspense>
   );
 }
 
-function Review() {
+/** `?photo=` (the Gallery's "Back to edit"), `?disc=` and `&unsure=1` (a disc's page): another list starts afresh. */
+function FromUrl() {
+  const params = useSearchParams();
+  const [disc, unsure] = [params.get('disc'), params.get('unsure') === '1'];
+  return <Review key={`${disc} ${unsure}`} start={params.get('photo')} disc={disc} unsure={unsure} />;
+}
+
+/** Which photos of a disc the list shows, with the way back to all of them. */
+function DiscFilter({id, unsure}: {id: string; unsure: boolean}) {
+  const t = useTranslations('review');
+  const text = useDiscText();
+  const disc = useQuery({queryKey: ['disc', id], queryFn: () => api<Disc>(`/discs/${id}`), retry: false});
+  if (disc.isPending) return null;
+  return (
+    <p className="hint">
+      {disc.data ? t(unsure ? 'discUnsure' : 'disc', {name: text.name(disc.data)}) : t('discGone')} <Link href="/review">{t('allPhotos')}</Link>
+    </p>
+  );
+}
+
+function Review({start, disc, unsure}: {start: string | null; disc: string | null; unsure: boolean}) {
   const t = useTranslations();
   const qc = useQueryClient();
-  const searchParams = useSearchParams();
   // polling for pending renders and dust masks: from the page's open or the last change, for
   // a while (a failed job would otherwise leave it polling for good)
   const [pendingSince, setPendingSince] = useState(() => Date.now());
@@ -151,15 +180,28 @@ function Review() {
   const [view, setView] = useState<'review' | 'ready'>('review'); // which photos the list shows
   const [pendingRotations, setPendingRotations] = useState<Record<string, number>>({});
   const rotating = Object.keys(pendingRotations).length > 0;
+  const listKey = useMemo(() => ['photos', view, disc, unsure], [view, disc, unsure]);
   const photos = useQuery({
-    queryKey: ['photos', view],
-    queryFn: () => apiAll<Photo>(`/photos?status=${view}`),
+    queryKey: listKey,
+    queryFn: async ({queryKey}) => {
+      const page = await apiAll<Photo>(photosPath(view, disc, unsure));
+      return unsure ? {items: await mergeTurned(page.items, qc.getQueryData<{items: Photo[]}>(queryKey)?.items, loadPhoto)} : page;
+    },
+    gcTime: unsure ? 0 : undefined, // opened again, it has only those that are still unsure
     refetchInterval: (q) => reviewPollMs(q.state.data?.items, rotating, Date.now() - pendingSince, POLL_MS),
   });
   const items = useMemo(() => photos.data?.items ?? [], [photos.data?.items]);
 
-  // `?photo=` (the Gallery's "Back to edit") opens on that photo until the user moves on
-  const [currentId, setCurrentId] = useState<string | null>(() => searchParams.get('photo'));
+  // "Accept all" makes a disc's photos Ready, so a link from its page shows those when none waits here; of the
+  // photos that may be sideways also when the last one waiting here is done
+  const [follow, setFollow] = useState(disc !== null);
+  if (follow && photos.data && (items.length === 0 || !unsure)) {
+    setFollow(false);
+    if (items.length === 0 && view === 'review') setView('ready');
+  }
+
+  // `?photo=` opens on that photo until the user moves on
+  const [currentId, setCurrentId] = useState<string | null>(start);
   const foundAt = currentId ? items.findIndex((p) => p.id === currentId) : -1;
   const i = foundAt >= 0 ? foundAt : 0;
   const photo = items[i];
@@ -450,6 +492,7 @@ function Review() {
     if (editing || nextView === view) return;
     await leavingRef.current?.catch(() => false); // a status change still loads the list: wait, do not drop the click
     void guardLeave(() => {
+      setFollow(false);
       setView(nextView);
       setSelected([]);
       setSelectMode(false);
@@ -468,7 +511,7 @@ function Review() {
     void qc.cancelQueries({queryKey: ['colour-preview', photo.id]});
     await qc.cancelQueries({queryKey: ['photos']}); // a poll in flight would land over the optimistic turn
     // optimistic, so a second quick press builds on the first instead of on stale data
-    qc.setQueryData<{items: Photo[]}>(['photos', view], (d) =>
+    qc.setQueryData<{items: Photo[]}>(listKey, (d) =>
       d && {items: d.items.map((p) => (p.id === photo.id ? {...p, rotation, orientation_unsure: false, rendered: false} : p))},
     );
     try {
@@ -488,12 +531,12 @@ function Review() {
     touched();
     if (body.colour) setLive({id: photo.id, colour: body.colour}); // shown until its render is in
     // optimistic, so a checkbox or the slider moves at once (they show the stored settings)
-    qc.setQueryData<{items: Photo[]}>(['photos', view], (d) =>
+    qc.setQueryData<{items: Photo[]}>(listKey, (d) =>
       d && {items: d.items.map((p) => (p.id === photo.id ? {...p, ...body, dust: {...p.dust, ...body.dust}, rendered: false} : p))},
     );
     try {
       const saved = await api<Photo>(`/photos/${photo.id}`, 'PATCH', body);
-      qc.setQueryData<{items: Photo[]}>(['photos', view], (d) => d && {items: d.items.map((p) => (p.id === saved.id ? saved : p))});
+      qc.setQueryData<{items: Photo[]}>(listKey, (d) => d && {items: d.items.map((p) => (p.id === saved.id ? saved : p))});
       // the server may resolve keep_tone: follow it, or the preview stays drawn over the finished render;
       // seed the resolved cache entry from the unresolved one so no redundant preview/LUT request fires
       if (body.colour) {
@@ -533,7 +576,7 @@ function Review() {
         setSelected([]);
         setSelectMode(false);
         setCurrentId(nextId);
-        qc.setQueryData<{items: Photo[]}>(['photos', view], (d) => d && {items: d.items.filter((p) => p.id !== photo.id)});
+        qc.setQueryData<{items: Photo[]}>(listKey, (d) => d && {items: d.items.filter((p) => p.id !== photo.id)});
         await qc.invalidateQueries({queryKey: ['photos']});
       } catch (err) {
         setError(errorCode(err));
@@ -556,7 +599,7 @@ function Review() {
         live.photoId,
       ),
     );
-    qc.setQueryData<{items: Photo[]}>(['photos', view], (d) => d && {items: d.items.filter((p) => !gone.has(p.id))});
+    qc.setQueryData<{items: Photo[]}>(listKey, (d) => d && {items: d.items.filter((p) => !gone.has(p.id))});
   }
 
   /** Batch ready / back to review for the selected photos; all or nothing (the API refuses the lot). */
@@ -575,7 +618,7 @@ function Review() {
         setSelected([]);
         setSelectMode(false);
         setCurrentId(nextId);
-        qc.setQueryData<{items: Photo[]}>(['photos', view], (d) => d && {items: d.items.filter((p) => !gone.has(p.id))});
+        qc.setQueryData<{items: Photo[]}>(listKey, (d) => d && {items: d.items.filter((p) => !gone.has(p.id))});
         await qc.invalidateQueries({queryKey: ['photos']});
       } catch (err) {
         setError(errorCode(err));
@@ -627,6 +670,7 @@ function Review() {
           <h1>{t('review.title')}</h1>
           {views}
         </div>
+        {disc && <DiscFilter id={disc} unsure={unsure} />}
         <p>{t(view === 'review' ? 'review.empty' : 'review.emptyReady')}</p>
       </section>
     );
@@ -672,9 +716,10 @@ function Review() {
   }));
 
   const overlayChips =
-    photo.orientation_unsure || (photo.duplicate_of && photo.duplicate_level) ? (
+    photo.orientation_unsure || photo.original?.damaged || (photo.duplicate_of && photo.duplicate_level) ? (
       <div className="editor-overlay-chips" onPointerDown={(e) => e.stopPropagation()}>
         {photo.orientation_unsure && <OverlayBadge short={t('review.unsureShort')} label={t('review.unsure')}>{t('review.unsure')}</OverlayBadge>}
+        {photo.original?.damaged && <OverlayBadge short={t('review.partly')} label={t('review.partly')}>{t('review.partly')}</OverlayBadge>}
         {photo.duplicate_of && photo.duplicate_level && (
           <DuplicateChip
             of={photo.duplicate_of}
@@ -714,6 +759,7 @@ function Review() {
           <span className="spacer" />
           <small className="editor-hint">{t('review.hint')}</small>
         </div>
+        {disc && <DiscFilter id={disc} unsure={unsure} />}
         <Err error={error} />
         <div className={batchMode ? 'editor-workspace is-multi' : 'editor-workspace'}>
           <div className="editor-stage">
@@ -816,7 +862,7 @@ function Review() {
                       mapVisible={effectiveTab === 'details'}
                       onSaved={(saved) => {
                         const byId = new Map(saved.map((m) => [m.id, m]));
-                        qc.setQueryData<{items: Photo[]}>(['photos', view], (d) =>
+                        qc.setQueryData<{items: Photo[]}>(listKey, (d) =>
                           d && {items: d.items.map((p) => (byId.has(p.id) ? {...p, ...byId.get(p.id)!} : p))},
                         );
                         void qc.invalidateQueries({queryKey: ['photos']});
@@ -852,12 +898,16 @@ function Review() {
                         </button>
                       </div>
                     </fieldset>
-                    <p className="editor-subhint">
-                      <small>{t('review.cropHint')}</small>
-                    </p>
-                    <Link className="btn" href={{pathname: '/split', query: {scan: photo.scan_id}}}>
-                      {t('review.editSplit')}
-                    </Link>
+                    {photo.scan_id && (
+                      <>
+                        <p className="editor-subhint">
+                          <small>{t('review.cropHint')}</small>
+                        </p>
+                        <Link className="btn" href={{pathname: '/split', query: {scan: photo.scan_id}}}>
+                          {t('review.editSplit')}
+                        </Link>
+                      </>
+                    )}
                   </div>
                 ),
               }}

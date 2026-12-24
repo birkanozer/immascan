@@ -10,17 +10,11 @@ ImmaScan can read old backup CDs and DVDs, damaged ones too. The disc goes into 
 
 ### A drive on the server
 
-1. Connect the drive and check that it is there: `ls -ln /dev/sr*` shows something like `brw-rw---- 1 0 24 11, 0 ... /dev/sr0`. The number after the `0` is the group that may use the drive (24 here).
-2. Add this to `.env` next to `compose.yaml` (if `COMPOSE_PROFILES` already has a value, separate them with a comma: `worker,ripper`):
+Connect the drive: it appears on the Disc page within a few seconds. The reader is part of `compose.yaml` and runs by default; no pairing is needed.
 
-   ```
-   COMPOSE_PROFILES=ripper
-   # only if the group from step 1 is not 24:
-   # IMMASCAN_CDROM_GID=11
-   ```
-
-3. Run `docker compose up -d`. The drive appears on the Disc page within a few seconds; no pairing is needed.
-
+- **The drive does not appear, or cannot be opened.** `ls -ln /dev/sr*` on the server shows something like `brw-rw---- 1 0 24 11, 0 ... /dev/sr0`. The number after the `0` is the group that may use the drive. 24 (Debian, Ubuntu, Raspberry Pi OS) works as it is; for any other (11 on Fedora, 19 on Alpine), put `IMMASCAN_CDROM_GID=<number>` into `.env` and run `docker compose up -d`.
+- **Turn it off.** `IMMASCAN_DISC_READER=0` in `.env`, then `docker compose up -d`. Without a drive it only waits and needs a few MB of memory. On Docker Desktop (Windows, macOS) it cannot reach the computer's drive: use the program for Windows below.
+- **Rootless Docker** cannot give a container the machine's `/dev`, so `docker compose up -d` ends with "failed to mount local volume". Set `IMMASCAN_DISC_READER=0` there, before you install or update.
 - You can unplug a USB drive and connect it again at any time, and connect more than one. While no drive is connected the container waits; updates work as usual.
 - If you set `user:` for `immascan`, set the same for `ripper` in `compose.override.yaml`: it has to read the key in `data/ripper/key`, which the app writes for itself.
 - If your override gives `immascan` `network_mode: host`, the name `immascan` does not work between the containers any more. Set `IMMASCAN_URL` of `ripper` to `http://<address of the server>:8470`.

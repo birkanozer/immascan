@@ -88,20 +88,21 @@ services:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
 
-  # Optional (`ripper` profile): reads CDs and DVDs in the server's own drive when you press Read on
-  # the Disc page. Turn it on with COMPOSE_PROFILES=ripper in .env. It finds every CD/DVD drive, also
-  # one that is plugged in later. The container user needs the group that owns the drive: 24 (cdrom)
-  # on Debian and Ubuntu, else set IMMASCAN_CDROM_GID (`stat -c %g /dev/sr0`). It sees the names of
-  # the machine's devices, but the device rule lets it open optical drives only (11: sr). No
-  # `devices:`, or nothing would start while the drive is unplugged. No ports; it reads only its key
-  # and must run as the same user as the app, which writes that key.
+  # Reads CDs and DVDs in the server's own drive when you press Read on the Disc page. On by default
+  # and idle without a drive (a few MB); it finds every CD/DVD drive, also one that is plugged in
+  # later. Turn it off: IMMASCAN_DISC_READER=0 in .env. The container user needs the group that owns
+  # the drive: 24 (cdrom) on Debian and Ubuntu, else set IMMASCAN_CDROM_GID in .env (11 on Fedora, 19
+  # on Alpine; `stat -c %g /dev/sr0` shows it). It sees the names of the machine's devices, but the device rule lets it
+  # open optical drives only (11: sr). No `devices:`, or nothing would start while the drive is
+  # unplugged. No ports; it reads only its key and must run as the same user as the app, which
+  # writes that key.
   ripper:
     image: immascan-ripper:dev
     build:
       context: .
       dockerfile: docker/Dockerfile.ripper
       args: {IMMASCAN_VERSION: dev}
-    profiles: [ripper]
+    scale: ${IMMASCAN_DISC_READER:-1}
     restart: unless-stopped
     init: true  # passes the stop signal on
     user: "1000:1000"

@@ -30,9 +30,9 @@ from immascan_api import (
 from immascan_api.auth import require_session
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine
+from immascan_api.decode import PHOTO_PREVIEW_LONG_SIDE as PHOTO_PREVIEW_LONG_SIDE
 from immascan_api.models import Album, Job, JobStatus, Photo, Scan
 
-PHOTO_PREVIEW_LONG_SIDE = 1600
 LOCKED = ("ready", "exported")  # re-splitting must never drop these
 RECT_KEYS = ("cx", "cy", "w", "h", "angle")
 

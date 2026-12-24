@@ -1,15 +1,19 @@
 import base64
 import contextlib
 import datetime
+import errno
 import ftplib
 import ipaddress
 import json
 import logging
 import os
+import shutil
 import socket
+import stat
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import httpx2 as httpx
 import numpy as np
@@ -22,9 +26,35 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
-from immascan_api import embeddings, jobs, outbound, transports, vault
+from immascan_api import (
+    cleanup,
+    embeddings,
+    exiftool,
+    exports,
+    jobs,
+    metadata,
+    outbound,
+    restore,
+    transports,
+    vault,
+)
 from immascan_api.exports import filename, provision, run_export
-from immascan_api.models import Export, ExportHash, ExportTarget, Job, OrientationLog, Photo, Scan
+from immascan_api.models import (
+    Album,
+    Export,
+    ExportHash,
+    ExportTarget,
+    FaceSample,
+    Job,
+    JobStatus,
+    KnownFile,
+    OrientationLog,
+    Person,
+    Photo,
+    PhotoFace,
+    PhotoOriginal,
+    Scan,
+)
 from immascan_api.transports import (
     FolderTransport,
     FtpTransport,
@@ -126,6 +156,17 @@ def run(client: TestClient, data: Path, photo_ids: list[str], target_id: str, **
         with contextlib.suppress(jobs.JobError):  # failures are asserted on the rows
             run_export(job.payload)
     return str(r.json()["job_id"])
+
+
+def sized_and_removed(t: transports.Transport, src: Path) -> None:
+    """`t` can tell the size of a file and take it back."""
+    assert t.size("b.jpg") is None
+    t.put(src, "b.jpg")
+    assert t.size("b.jpg") == src.stat().st_size
+    t.remove("b.jpg")
+    assert t.size("b.jpg") is None
+    with pytest.raises(TransportError, match="upload_failed"):
+        t.remove("b.jpg")
 
 
 # --- secrets -------------------------------------------------------------------------------
@@ -305,6 +346,7 @@ def test_sftp_trust_on_first_use(sftp: tuple[SftpServer, Path], tmp_path: Path) 
         assert not t.exists("a.jpg")
         assert t.put(src, "a.jpg")
         assert t.exists("a.jpg")
+        sized_and_removed(t, src)
     assert pinned == [fingerprint(srv.key)]
     assert (srv_root / "in/box/a.jpg").read_bytes() == b"x" * 5000
     assert not list((srv_root / "in/box").glob(".*"))  # no leftover .part
@@ -376,6 +418,7 @@ def test_ftp_upload_and_errors(ftpd: tuple[int, Path], tmp_path: Path) -> None:
         assert not t.exists("a.jpg")
         t.put(src, "a.jpg")
         assert t.exists("a.jpg")
+        sized_and_removed(t, src)
     assert (home / "a/b/a.jpg").read_bytes() == b"y" * 3000
     assert not list((home / "a/b").glob(".*"))
     with pytest.raises(TransportError, match="auth_failed"):
@@ -445,6 +488,7 @@ def test_smb_upload_and_errors(smb: Path, tmp_path: Path) -> None:
         assert not t.exists("a.jpg")
         t.put(src, "a.jpg")
         assert t.exists("a.jpg")
+        sized_and_removed(t, src)
     assert (smb / "photos/in/box/a.jpg").read_bytes() == b"z" * 4000
     assert not list((smb / "photos/in/box").glob(".*"))
     with pytest.raises(TransportError, match="auth_failed"):
@@ -547,6 +591,24 @@ def test_immich_export_end_to_end(
         app_client.post("/api/targets", json=body | {"config": {"url": "ftp://x"}}).status_code
         == 422
     )
+
+
+def test_an_immich_retry_uses_the_name_of_today(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, real = FakeImmich(500), httpx.Client
+    monkeypatch.setattr(
+        transports.httpx, "Client", lambda **_: real(transport=httpx.MockTransport(fake.handler))
+    )
+    pid = add_photo(app_client, data_dir)
+    target = {"kind": "immich", "name": "i", "config": {"url": "http://immich.test"}}
+    tid = app_client.post("/api/targets", json=target | {"secret": "key-1"}).json()["id"]
+    job = run(app_client, data_dir, [pid], tid)
+    app_client.patch(f"/api/photos/{pid}", json={"place": None})
+    fake.status = 201
+    run_export(payload(app_client, job))
+    first, second = (r.content for r in fake.uploads)
+    assert b"Izmir_Konak" in first and b"Izmir_Konak" not in second
 
 
 # --- a stored secret cannot be redirected --------------------------------------------------
@@ -671,6 +733,16 @@ def test_bad_templates_fall_back_to_the_default() -> None:
         assert filename(bad, p) == "1975_Bursa_001", bad
 
 
+def test_a_long_place_leaves_the_number_in_the_name() -> None:
+    for place in ("a" * 200, "ş" * 200, "Çeşme, " * 40):
+        p = Photo(index=41, date_kind="year", date_from="1975-01-01", place_name=place)
+        for template in ("{date}_{place}_{seq}", "{place}-{place}-{seq}", "x" * 300 + "{seq}"):
+            name = filename(template, p)
+            assert name.endswith("042") and len(name.encode()) <= 120, name
+    p.place_name = "Bursa"
+    assert filename("{date}_{place}_{seq}", p) == "1975_Bursa_042"
+
+
 def test_unreadable_secret_has_its_own_code(app_client: TestClient) -> None:
     tid = make(app_client, "ftp", {"host": "a", "username": "u"})
     with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
@@ -693,6 +765,81 @@ def test_resending_overwrites_its_own_suffixed_name(
         assert s.query(ExportHash).count() == 1
 
 
+def test_a_name_another_photo_took_is_never_overwritten(
+    app_client: TestClient, root: Path, data_dir: Path
+) -> None:
+    """Three photos want one name, and two of their ids end alike."""
+    a, b, c = (add_photo(app_client, data_dir, id=i) for i in ("a-1", "b-111111", "c-111111"))
+    tid = folder_target(app_client)
+    seen: dict[str, bytes] = {}
+    sizes = {a: 8, b: 16, c: 24}
+    for pid in (a, b, c, b, c, a, a):
+        pyvips.Image.black(sizes[pid], 8).write_to_file(str(data_dir / "r" / "p.jpg"))
+        run(app_client, data_dir, [pid], tid)
+        now = {n: (root / "inbox" / n).read_bytes() for n in names(root)}
+        assert all(now[n] == was for n, was in seen.items())  # each photo only its own
+        seen = now
+    ids = [f"{OLD}.jpg", f"{OLD}-111111.jpg", f"{OLD}-c-111111.jpg", f"{OLD}-a-1.jpg"]
+    assert names(root) == sorted(ids)
+
+
+def test_the_master_of_another_photo_is_never_overwritten(
+    app_client: TestClient, root: Path, data_dir: Path
+) -> None:
+    """One went out as a JPEG, the other as a TIFF: only their masters want the same name."""
+    a, b = (add_photo(app_client, data_dir) for _ in range(2))
+    tid = folder_target(app_client)
+    run(app_client, data_dir, [a], tid, include_master=True)
+    run(app_client, data_dir, [a], tid, include_master=True, format="tiff")
+    mine = [f"{OLD}-master.tif", f"{OLD}.jpg", f"{OLD}.tif"]
+    assert names(root) == mine  # its own master may be written again
+    run(app_client, data_dir, [b], tid, include_master=True, format="tiff")
+    own = f"{OLD}-{b[-6:]}"
+    assert names(root) == sorted([*mine, f"{own}.tif", f"{own}-master.tif"])
+
+
+@pytest.mark.parametrize("answer", [None, errno.EINVAL, errno.EACCES, errno.EBADF, errno.EIO])
+def test_a_folder_is_synced_after_the_new_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: int | None
+) -> None:
+    """Not every mounted share can do it; a disk that fails is another matter."""
+    src, real, synced = tmp_path / "a", os.fsync, []
+    src.write_bytes(b"x")
+    target = FolderTransport(tmp_path, "inbox")
+
+    def fsync(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            synced.append(os.listdir(fd))
+            if answer:
+                raise OSError(answer, "")
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    if answer == errno.EIO:
+        with pytest.raises(TransportError, match="upload_failed"):
+            target.put(src, "b.jpg")
+    else:
+        assert target.put(src, "b.jpg") == "b.jpg"
+    assert synced == [["b.jpg"]]
+
+
+def test_a_folder_that_cannot_be_opened_still_takes_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, real = tmp_path / "a", os.open
+    src.write_bytes(b"x")
+    target = FolderTransport(tmp_path, "inbox")
+
+    def refuse(path: Any, flags: int, *args: Any, **kw: Any) -> int:
+        if Path(path) == target.dir:
+            raise PermissionError(errno.EACCES, "")
+        return real(path, flags, *args, **kw)
+
+    monkeypatch.setattr(os, "open", refuse)
+    assert target.put(src, "b.jpg") == "b.jpg"
+    assert (target.dir / "b.jpg").read_bytes() == b"x"
+
+
 def test_retry_after_a_failed_master_does_not_send_a_second_jpeg(
     app_client: TestClient, root: Path, data_dir: Path
 ) -> None:
@@ -709,6 +856,354 @@ def test_retry_after_a_failed_master_does_not_send_a_second_jpeg(
         "1975-06-01_Izmir_Konak_001-master.tif",
         "1975-06-01_Izmir_Konak_001.jpg",
     ]
+
+
+def payload(client: TestClient, job: str) -> dict[str, Any]:
+    with Session(client.app.state.engine) as s:  # type: ignore[attr-defined]
+        return dict(s.get_one(Job, job).payload)
+
+
+def dies(monkeypatch: pytest.MonkeyPatch, after: str | None = None, before: str = "?") -> None:
+    """The folder target fails: with the file whose name ends with `after` in place already (no
+    answer came back), with the one that ends with `before` not even begun."""
+    real = FolderTransport.put
+
+    def put(self: FolderTransport, src: Path, name: str, **kw: Any) -> str:
+        if name.endswith(before):
+            raise TransportError("upload_failed")
+        ref = real(self, src, name, **kw)
+        if after and name.endswith(after):
+            raise TransportError("upload_failed")
+        return ref
+
+    monkeypatch.setattr(FolderTransport, "put", put)
+
+
+def names(root: Path) -> list[str]:
+    return sorted(p.name for p in (root / "inbox").iterdir())
+
+
+OLD = "1975-06-01_Izmir_Konak_001"
+
+
+@pytest.mark.parametrize("last", [".jpg", "-master.tif"])
+def test_a_retry_leaves_nothing_under_a_name_with_the_old_place(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch, last: str
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    with monkeypatch.context() as m:
+        dies(m, after=last)
+        job = run(app_client, data_dir, [pid], folder_target(app_client), include_master=True)
+    assert f"{OLD}{last}" in names(root)
+    assert app_client.patch(f"/api/photos/{pid}", json={"place": None}).status_code == 200
+    run_export(payload(app_client, job))
+    new = "1975-06-01_unknown_001"
+    assert names(root) == [f"{new}-master.tif", f"{new}.jpg"]
+
+
+def test_a_retry_with_the_same_name_makes_no_second_file(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    with monkeypatch.context() as m:
+        dies(m, after=".jpg")
+        job = run(app_client, data_dir, [pid], folder_target(app_client))
+    run_export(payload(app_client, job))
+    assert names(root) == [f"{OLD}.jpg"]
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_retry_leaves_the_file_of_another_photo_alone(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch,
+    changed: bool,
+) -> None:  # fmt: skip
+    """The name of a failed photo was free, so the next photo of that day and place took it."""
+    first = add_photo(app_client, data_dir)
+    second = add_photo(app_client, data_dir, description="another one")
+    target = folder_target(app_client)
+    with monkeypatch.context() as m:
+        dies(m, before=".jpg")
+        job = run(app_client, data_dir, [first], target)
+    run(app_client, data_dir, [second], target)
+    [theirs] = (root / "inbox").iterdir()
+    assert theirs.name == f"{OLD}.jpg"
+    before = theirs.read_bytes()
+    if changed:
+        app_client.patch(f"/api/photos/{first}", json={"place": None})
+    run_export(payload(app_client, job))
+    assert theirs.read_bytes() == before and len(names(root)) == 2
+
+
+def test_an_old_file_that_cannot_be_removed_is_not_forgotten(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    with monkeypatch.context() as m:
+        dies(m, after=".jpg")
+        job = run(app_client, data_dir, [pid], folder_target(app_client))
+    app_client.patch(f"/api/photos/{pid}", json={"place": None})
+
+    def refuse(self: FolderTransport, name: str) -> None:
+        raise TransportError("upload_failed")
+
+    with monkeypatch.context() as m:
+        m.setattr(FolderTransport, "remove", refuse)
+        with pytest.raises(jobs.JobError):
+            run_export(payload(app_client, job))
+    assert names(root) == [f"{OLD}.jpg"]
+    run_export(payload(app_client, job))
+    assert names(root) == ["1975-06-01_unknown_001.jpg"]
+
+
+def fails_then_sent_again(
+    client: TestClient, data: Path, m: pytest.MonkeyPatch, pid: str, second: str, **opt: Any
+) -> str:
+    """The first job of `pid` failed before its file landed, then a second one was done under the
+    free name, with the same bytes. Returns the first."""
+    first = folder_target(client)
+    with m.context() as c:
+        dies(c, before=".jpg")
+        job = run(client, data, [pid], first)
+    run(client, data, [pid], first if second == "same" else folder_target(client, second), **opt)
+    return job
+
+
+@pytest.mark.parametrize("second", ["same", "inbox", "x/../inbox"])
+def test_a_retry_never_takes_the_file_of_a_done_export_away(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch, second: str
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    job = fails_then_sent_again(app_client, data_dir, monkeypatch, pid, second)
+    before = (root / "inbox" / f"{OLD}.jpg").read_bytes()
+    with monkeypatch.context() as m:
+        dies(m, before=".jpg")
+        with pytest.raises(jobs.JobError):
+            run_export(payload(app_client, job))
+    assert names(root) == [f"{OLD}.jpg"]
+    assert (root / "inbox" / f"{OLD}.jpg").read_bytes() == before
+    run_export(payload(app_client, job))
+    assert names(root) == [f"{OLD}.jpg"]
+
+
+@pytest.mark.parametrize("status", ["done", "running", "queued"])
+def test_the_file_of_another_export_stays_and_the_retry_takes_the_new_name(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    job = fails_then_sent_again(app_client, data_dir, monkeypatch, pid, "same")
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        s.query(Export).filter_by(status="done").one().status = status
+    app_client.patch(f"/api/photos/{pid}", json={"place": None})
+    run_export(payload(app_client, job))
+    assert names(root) == [f"{OLD}.jpg", "1975-06-01_unknown_001.jpg"]
+
+
+def blocked(client: TestClient, job: str) -> None:
+    """The job runs, and its photo waits for the user to look after the old file."""
+    with pytest.raises(jobs.JobError):
+        run_export(payload(client, job))
+    assert [e["error"] for e in summary(client, job)["errors"]] == ["old_file_left"]
+
+
+@pytest.mark.parametrize("end", ["clear", "delete"])
+def test_a_retry_says_so_when_the_old_file_may_be_another_exports(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch, end: str
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    job = fails_then_sent_again(app_client, data_dir, monkeypatch, pid, "same")
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        share = ExportTarget(kind="smb", name="n", config=SHARE)  # it may be the same folder
+        s.add(share)
+        s.flush()
+        s.query(Export).filter_by(status="done").one().target_id = share.id
+    app_client.patch(f"/api/photos/{pid}", json={"place": None})
+    for _ in range(2):
+        blocked(app_client, job)
+        assert names(root) == [f"{OLD}.jpg"]
+    (root / "inbox" / f"{OLD}.jpg").rename(root / "kept.jpg")  # as the message advises
+    run_export(payload(app_client, job))
+    assert names(root) == ["1975-06-01_unknown_001.jpg"]
+    assert summary(app_client, job)["done"] == 1
+    if end == "clear":
+        cleanup.run_cleanup({"mode": "exported"})
+    else:
+        r = app_client.post("/api/photos/delete", json={"ids": [pid]})
+        assert r.status_code < 300, r.text
+    assert app_client.get(f"/api/photos/{pid}").status_code == 404
+
+
+@pytest.mark.parametrize("edit", [{"config": {"path": "x/../inbox"}}, {"name": "new"}])
+def test_an_export_is_no_sure_owner_once_its_target_was_edited(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch,
+    edit: dict[str, Any],
+) -> None:  # fmt: skip
+    pid = add_photo(app_client, data_dir)
+    job = fails_then_sent_again(app_client, data_dir, monkeypatch, pid, "same")
+    [target] = app_client.get("/api/targets").json()
+    assert app_client.patch(f"/api/targets/{target['id']}", json=edit).status_code == 200
+    app_client.patch(f"/api/photos/{pid}", json={"place": None})
+    if "config" in edit:
+        blocked(app_client, job)
+        assert names(root) == [f"{OLD}.jpg"]
+    else:
+        run_export(payload(app_client, job))
+        assert names(root) == [f"{OLD}.jpg", "1975-06-01_unknown_001.jpg"]
+
+
+def test_nothing_is_removed_at_a_place_the_target_was_moved_to(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    target = folder_target(app_client, "former")
+    with monkeypatch.context() as m:
+        dies(m, after=".jpg")
+        job = run(app_client, data_dir, [pid], target)
+    (root / "inbox").mkdir()
+    shutil.copy(root / "former" / f"{OLD}.jpg", root / "inbox")  # not by us
+    app_client.patch(f"/api/targets/{target}", json={"config": {"path": "inbox"}})
+    app_client.patch(f"/api/photos/{pid}", json={"place": None})
+    blocked(app_client, job)
+    assert names(root) == [f"{OLD}.jpg"]
+
+
+def test_an_export_to_another_folder_does_not_hold_the_old_name(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    with monkeypatch.context() as m:
+        dies(m, after=".jpg")
+        job = run(app_client, data_dir, [pid], folder_target(app_client))
+    run(app_client, data_dir, [pid], folder_target(app_client, "elsewhere"))
+    app_client.patch(f"/api/photos/{pid}", json={"place": None})
+    run_export(payload(app_client, job))
+    assert names(root) == ["1975-06-01_unknown_001.jpg"]
+
+
+def test_a_retry_leaves_the_master_of_another_export(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second one sent a TIFF, so only the masters of the two have the same name."""
+    pid = add_photo(app_client, data_dir)
+    target = folder_target(app_client)
+    with monkeypatch.context() as m:
+        dies(m, after=".jpg")
+        job = run(app_client, data_dir, [pid], target, include_master=True)
+    run(app_client, data_dir, [pid], target, include_master=True, format="tiff")
+    app_client.patch(f"/api/photos/{pid}", json={"place": None})
+    run_export(payload(app_client, job))
+    new = "1975-06-01_unknown_001"  # only our own JPEG went
+    assert names(root) == [f"{OLD}-master.tif", f"{OLD}.tif", f"{new}-master.tif", f"{new}.jpg"]
+
+
+SHARE = {"host": "nas", "share": "photos", "username": "u", "path": "a/b"}
+
+
+@pytest.mark.parametrize(
+    ("kind", "change", "same"),
+    [
+        ("smb", {}, True),
+        ("smb", {"path": "\\a\\b\\"}, True),
+        ("smb", {"path": "A/b"}, None),  # the server may tell them apart
+        ("smb", {"path": "a/c"}, False),
+        ("smb", {"path": "a/c", "host": "nas.lan"}, None),  # may be the same machine
+        ("smb", {"path": "b", "share": "a"}, None),  # one share may lie in another
+        ("sftp", {"path": "a/b"}, None),  # another protocol
+        ("folder", {"path": "elsewhere"}, None),  # may be a mount of it
+        ("immich", {}, False),  # has no names
+    ],
+)
+def test_whether_two_targets_are_one_place(
+    kind: str, change: dict[str, Any], same: bool | None
+) -> None:
+    ours = ExportTarget(id="1", kind="smb", config=SHARE)
+    assert exports.one_place(ours, ExportTarget(id="2", kind=kind, config=SHARE | change)) is same
+
+
+def test_an_absolute_path_may_be_the_one_below_the_logins_folder() -> None:
+    one, two = (
+        ExportTarget(id=path, kind="sftp", config={"host": "nas", "username": "u", "path": path})
+        for path in ("a/b", "/srv/a/b")
+    )
+    assert exports.one_place(one, two) is None
+
+
+def test_a_retry_from_before_the_update_overwrites_its_name(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    with monkeypatch.context() as m:
+        dies(m, after=".jpg")
+        job = run(app_client, data_dir, [pid], folder_target(app_client))
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        s.query(Export).one().size = None  # no size was kept
+    run_export(payload(app_client, job))
+    assert names(root) == [f"{OLD}.jpg"]
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_a_retry_from_before_the_update_with_a_new_name(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch, there: bool
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    with monkeypatch.context() as m:
+        dies(m, **({"after": ".jpg"} if there else {"before": ".jpg"}))
+        job = run(app_client, data_dir, [pid], folder_target(app_client))
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        s.query(Export).one().size = None
+    app_client.patch(f"/api/photos/{pid}", json={"place": None})
+    if there:
+        blocked(app_client, job)
+        (root / "inbox" / f"{OLD}.jpg").unlink()
+    run_export(payload(app_client, job))
+    assert names(root) == ["1975-06-01_unknown_001.jpg"]
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_retry_from_before_the_update_leaves_another_photos_file(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch,
+    changed: bool,
+) -> None:  # fmt: skip
+    first, second = add_photo(app_client, data_dir), add_photo(app_client, data_dir)
+    target = folder_target(app_client)
+    with monkeypatch.context() as m:
+        dies(m, before=".jpg")
+        job = run(app_client, data_dir, [first], target)
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        s.query(Export).one().size = None
+    run(app_client, data_dir, [second], target)
+    theirs = root / "inbox" / f"{OLD}.jpg"
+    before = theirs.stat()
+    if changed:
+        app_client.patch(f"/api/photos/{first}", json={"place": None})
+    run_export(payload(app_client, job))
+    assert theirs.stat() == before and len(names(root)) == 2
+
+
+def test_folders_that_differ_in_case_may_be_one(root: Path) -> None:
+    one, two = (ExportTarget(id=p, kind="folder", config={"path": p}) for p in ("Yaz", "yaz"))
+    assert exports.one_place(one, two) is None
+    (root / "Yaz").mkdir()
+    assert exports.one_place(one, two) is None
+    (root / "yaz").mkdir()
+    assert exports.one_place(one, two) is False
+    other = ExportTarget(id="3", kind="folder", config={"path": "x/../yaz"})
+    assert exports.one_place(two, other) is True
+
+
+def test_an_environment_that_moves_a_target_forgets_what_was_seen_there(
+    app_client: TestClient, root: Path, data_dir: Path
+) -> None:
+    engine, key = app_client.app.state.engine, app_client.app.state.secret_key  # type: ignore[attr-defined]
+    env: dict[str, str] = {}
+    declare(env, "BOX", "folder", {"path": "inbox"})
+    provision(engine, key, env)
+    pid = add_photo(app_client, data_dir)
+    run(app_client, data_dir, [pid], str(provisioned(app_client)["box"]["id"]))
+    for path in ("inbox", "elsewhere"):
+        declare(env, "BOX", "folder", {"path": path})
+        provision(engine, key, env)
+        with Session(engine) as s:
+            assert (s.query(Export).one().size is None) == (path == "elsewhere")
 
 
 def test_secrets_never_reach_the_log(
@@ -1311,3 +1806,625 @@ def test_a_declared_host_key_repins(
     declare(env, "BOX", "sftp", sftp_cfg(srv, host_key=fingerprint(srv.key)))  # the new key
     provision(engine, key, env)
     assert app_client.post(f"/api/targets/{tid}/test").json() == {"ok": True, "error": None}
+
+
+# --- photos from discs (m36) ---------------------------------------------------------------
+
+needs_exiftool = pytest.mark.skipif(
+    shutil.which("exiftool") is None, reason="exiftool not installed here"
+)
+
+
+def add_original(
+    client: TestClient, data: Path, suffix: str = ".jpg", n: int = 0, **kw: Any
+) -> str:
+    """A ready disc photo of Bursa, taken 2004-08-14 15:22:31, with its file."""
+    from test_metadata_export import camera_jpeg, picture
+
+    folder = data / "photos" / f"disc-{n}"
+    folder.mkdir(parents=True)
+    master = folder / f"original-0123456789ab{suffix}"
+    if suffix == ".jpg":
+        camera_jpeg(master)
+    else:
+        picture().write_to_file(str(master))
+    file = PhotoOriginal(
+        path="DCIM/IMG_1.JPG", sha256=f"sha-{n}", size=1, width=120, height=80,
+        format={".jpg": "jpeg", ".tif": "tiff", ".png": "png"}[suffix],
+        taken_at="2004-08-14T15:22:31", lat=40.18, lon=29.06,
+        source_path=f"photos/disc-{n}/source.bmp" if suffix == ".png" else None,
+    )  # fmt: skip
+    mine: dict[str, Any] = {
+        "colour": {"enabled": False}, "date_kind": "exact", "date_from": "2004-08-14",
+        "date_to": "2004-08-14", "lat": 40.18, "lon": 29.06, "place_name": "Bursa, Bursa, Türkiye",
+        "phash": "aa", "dhash": "bb",
+    }  # fmt: skip
+    with Session(client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        photo = Photo(
+            index=n, rect={}, status="ready", master_path=str(master.relative_to(data)),
+            original=file, **(mine | kw),
+        )  # fmt: skip
+        s.add(photo)
+        s.flush()
+        preview = data / "photos" / photo.id / "preview.jpg"  # as the import leaves it
+        preview.parent.mkdir()
+        picture().write_to_file(str(preview))
+        return photo.id
+
+
+def known(client: TestClient) -> dict[str, str]:
+    with Session(client.app.state.engine) as s:  # type: ignore[attr-defined]
+        return {k.sha256: k.why for k in s.query(KnownFile)}
+
+
+def add_name(client: TestClient, photo_id: str, name: str) -> None:
+    with Session(client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        person = Person(name=name)
+        s.add(person)
+        s.flush()
+        sample = FaceSample(person_id=person.id, crop_path="c.jpg")
+        s.add(sample)
+        s.flush()
+        box = {"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}
+        s.add(PhotoFace(photo_id=photo_id, box=box, sample_id=sample.id))
+
+
+@needs_exiftool
+def test_an_untouched_disc_photo_is_sent_as_its_file(
+    app_client: TestClient, root: Path, data_dir: Path
+) -> None:
+    from test_metadata_export import everything, image_data
+
+    pid = add_original(app_client, data_dir)
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        s.add(KnownFile(sha256="sha-0", why="deleted"))  # deleted once, imported again
+    # format, quality and the lossless master are for photos that were changed
+    options = {"format": "tiff", "jpeg_quality": 10, "include_master": True}
+    run(app_client, data_dir, [pid], folder_target(app_client), **options)
+    [out] = (root / "inbox").iterdir()
+    assert out.name == "2004-08-14_Bursa_Bursa_Türkiye_001.jpg"
+    [master] = data_dir.glob("photos/*/original-*")
+    assert image_data(out) == image_data(master)
+    tags = everything(out)
+    assert tags["ExifIFD:DateTimeOriginal"] == "2004:08:14 15:22:31"
+    assert tags["XMP-photoshop:City"] == "Bursa" and "GPS:GPSLatitude" in tags
+    assert known(app_client) == {"sha-0": "exported"}
+
+
+@needs_exiftool
+def test_untouched_disc_photos_share_one_exiftool(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """To start it for every read and write was nine tenths of an export's time."""
+    started = []
+    start = exiftool._start
+    monkeypatch.setattr(exiftool, "_start", lambda: started.append(1) or start())
+    monkeypatch.setattr(exiftool, "_single_run", None)
+    ids = [add_original(app_client, data_dir, n=n, phash=f"a{n}") for n in range(3)]
+    run(app_client, data_dir, ids, folder_target(app_client))
+    assert len(list((root / "inbox").iterdir())) == 3 and len(started) == 1
+
+
+@needs_exiftool
+@pytest.mark.parametrize("faded", [False, True])
+def test_a_disc_photo_sent_before_its_analysis_gets_its_colour_now(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch, faded: bool
+) -> None:
+    """Its album corrects colours, and `photo_analyse` has not come to it yet."""
+    from test_metadata_export import image_data
+
+    pid = add_original(app_client, data_dir, colour=None)
+    monkeypatch.setattr(restore, "stats_copy", lambda *_: None)
+    pick = restore.ColourOut(enabled=faded).model_dump()
+    monkeypatch.setattr(restore, "auto_colour", lambda *_: pick)
+    [master] = data_dir.glob("photos/*/original-*")
+    monkeypatch.setattr(restore, "stats", lambda *_: {})
+    monkeypatch.setattr(restore, "global_colour", lambda x, *_: (x * 128).cast("uchar"))
+    run(app_client, data_dir, [pid], folder_target(app_client))
+    [out] = (root / "inbox").iterdir()
+    assert (image_data(out) == image_data(master)) != faded
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        photo = s.get_one(Photo, pid)
+        assert photo.colour == pick and photo.status == "exported"
+
+
+@needs_exiftool
+def test_the_users_colour_is_not_overwritten_by_the_exports_pick(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_metadata_export import image_data
+
+    pid = add_original(app_client, data_dir, colour=None)
+    mine = restore.ColourOut(enabled=False).model_dump()
+
+    def meanwhile(*_: object) -> None:
+        with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+            s.get_one(Photo, pid).colour = mine
+
+    monkeypatch.setattr(restore, "stats_copy", meanwhile)
+    monkeypatch.setattr(restore, "auto_colour", lambda *_: restore.ColourOut().model_dump())
+    run(app_client, data_dir, [pid], folder_target(app_client))
+    [out], [master] = (root / "inbox").iterdir(), data_dir.glob("photos/*/original-*")
+    assert image_data(out) == image_data(master)
+
+
+def test_a_scanned_photo_without_a_colour_goes_out_as_before(
+    app_client: TestClient, root: Path, data_dir: Path
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    run(app_client, data_dir, [pid], folder_target(app_client))
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        photo = s.get_one(Photo, pid)
+        assert photo.status == "exported" and photo.colour is None
+
+
+@needs_exiftool
+def test_a_failed_target_leaves_the_file_unknown(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_: object, **__: object) -> str:
+        raise TransportError("upload_failed")
+
+    pid = add_original(app_client, data_dir)
+    with monkeypatch.context() as m:
+        m.setattr(FolderTransport, "put", refuse)
+        job = run(app_client, data_dir, [pid], folder_target(app_client))
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        e = s.query(Export).one()
+        assert s.get_one(Photo, pid).status == "ready" and e.status == "failed"
+        payload = s.get_one(Job, job).payload
+        # the failed attempt sent another kind of file (the photo was changed since)
+        e.remote_ref = str(Path(e.remote_ref or "").with_suffix(".png"))
+    assert known(app_client) == {}
+    run_export(payload)
+    assert [p.suffix for p in (root / "inbox").iterdir()] == [".jpg"]
+    assert known(app_client) == {"sha-0": "exported"}
+
+
+@needs_exiftool
+def test_a_corrected_disc_photo_is_a_new_jpeg_with_the_cameras_tags(
+    app_client: TestClient, root: Path, data_dir: Path
+) -> None:
+    from test_metadata_export import everything, image_data, picture
+
+    pid = add_original(app_client, data_dir, colour={"enabled": True}, render_path="photos/r.jpg")
+    render = data_dir / "photos" / "r.jpg"
+    picture().jpegsave(str(render), Q=restore.RENDER_Q)  # as `restore.make_look` does
+    (data_dir / "photos" / pid).mkdir(exist_ok=True)
+    shutil.copy(render, data_dir / "photos" / pid / "preview.jpg")
+    add_name(app_client, pid, "Ayşe")
+    tid = folder_target(app_client)
+    run(app_client, data_dir, [pid], tid, include_master=True)
+    name = "2004-08-14_Bursa_Bursa_Türkiye_001"
+    new, old = root / "inbox" / f"{name}.jpg", root / "inbox" / f"{name}-master.jpg"
+    assert {p.name for p in (root / "inbox").iterdir()} == {old.name, new.name}
+    assert image_data(new) == image_data(render)
+    assert image_data(old) == image_data(next(data_dir.glob("photos/*/original-*")))
+    for tags in (everything(new), everything(old)):
+        assert (tags["IFD0:Make"], tags["IFD0:Model"]) == ("Canon", "Canon PowerShot A70")
+        assert tags["ExifIFD:DateTimeOriginal"] == "2004:08:14 15:22:31"
+        assert tags["XMP-iptcExt:PersonInImage"] == "Ayşe"
+    new.unlink()
+    old.unlink()
+    run(app_client, data_dir, [pid], tid, include_master=True, strip_faces=True)
+    files = list((root / "inbox").iterdir())
+    assert len(files) == 2 and not any("Ayşe".encode() in p.read_bytes() for p in files)
+    for n, options in enumerate(({"format": "tiff"}, {"jpeg_quality": 80})):
+        run(app_client, data_dir, [pid], tid, **options)
+        assert len(list((root / "inbox").iterdir())) == 3 + n
+
+
+@needs_exiftool
+def test_a_bmp_from_a_disc_is_sent_as_png(
+    app_client: TestClient, root: Path, data_dir: Path
+) -> None:
+    from test_metadata_export import everything, picture
+
+    pid = add_original(app_client, data_dir, ".png")
+    bmp = data_dir / "photos" / "disc-0" / "source.bmp"
+    bmp.write_bytes(b"BM")
+    add_name(app_client, pid, "Ayşe")
+    run(app_client, data_dir, [pid], folder_target(app_client))
+    [out] = (root / "inbox").iterdir()
+    tags = everything(out)
+    assert out.suffix == ".png" and bmp.exists()  # the BMP is there until cleanup
+    assert (pyvips.Image.new_from_file(str(out)).numpy() == picture().numpy()).all()
+    assert tags["ExifIFD:DateTimeOriginal"] == "2004:08:14 15:22:31"
+    assert tags["XMP-photoshop:City"] == "Bursa" and "GPS:GPSLatitude" in tags
+    assert tags["XMP-iptcExt:PersonInImage"] == "Ayşe"
+
+
+@needs_exiftool
+@pytest.mark.parametrize(
+    ("suffix", "mime"), [(".jpg", b"image/jpeg"), (".png", b"image/png"), (".tif", b"image/tiff")]
+)
+def test_immich_gets_the_right_type_and_the_time_of_the_file(
+    app_client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch,
+    suffix: str, mime: bytes,
+) -> None:  # fmt: skip
+    fake, real = FakeImmich(), httpx.Client
+    monkeypatch.setattr(
+        transports.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(fake.handler))
+    )
+    body = {"kind": "immich", "name": "i", "config": {"url": "http://immich.test"}}
+    tid = app_client.post("/api/targets", json=body | {"secret": "key-1"}).json()["id"]
+    pid = add_original(app_client, data_dir, suffix)
+    changed = add_original(app_client, data_dir, suffix, n=1, date_from="1999-05-01")
+    run(app_client, data_dir, [pid, changed], tid, format="tiff")
+    first, second = (u.content for u in fake.uploads)
+    assert b"Content-Type: " + mime in first and suffix.encode() + b'"' in first
+    assert first.count(b"2004-08-14T15:22:31+00:00") == 2
+    assert b'name="deviceAssetId"\r\n\r\n' + pid.encode() + b"\r\n" in first
+    assert b'name="deviceId"\r\n\r\nimmascan' in first
+    assert second.count(b"1999-05-01T00:00:00+00:00") == 2
+
+
+@needs_exiftool
+def test_sftp_gets_the_file_under_its_own_suffix(
+    app_client: TestClient, data_dir: Path, sftp: tuple[SftpServer, Path]
+) -> None:
+    srv, srv_root = sftp
+    body = {"kind": "sftp", "name": "s", "config": sftp_cfg(srv), "secret": PASSWORD}
+    tid = app_client.post("/api/targets", json=body).json()["id"]
+    ids = [add_original(app_client, data_dir, x, n=i) for i, x in enumerate((".jpg", ".png"))]
+    run(app_client, data_dir, ids, tid, format="tiff")
+    names = sorted(p.name.rsplit("_", 1)[1] for p in (srv_root / "in/box").iterdir())
+    assert names == ["001.jpg", "002.png"]
+
+
+class Puts:
+    """What a folder target was given: the photo ids in order. Those in `refused` fail."""
+
+    def __init__(self) -> None:
+        self.given: list[str] = []
+        self.refused: set[str] = set()
+
+
+@pytest.fixture
+def puts(monkeypatch: pytest.MonkeyPatch) -> Puts:
+    """Slices of one photo each; the files are sent untagged, to be quick."""
+    seen, real = Puts(), FolderTransport.put
+
+    def put(self: FolderTransport, src: Path, name: str, **kw: Any) -> str:
+        seen.given.append(kw["ident"])
+        if kw["ident"] in seen.refused:
+            raise TransportError("upload_failed")
+        return real(self, src, name, **kw)
+
+    def copy(data: Path, photo: Photo, _quality: object, _q: int, tmp: Path, *_: object) -> Path:
+        return Path(shutil.copy(data / str(photo.render_path), tmp / "export.jpg"))
+
+    monkeypatch.setattr(FolderTransport, "put", put)
+    monkeypatch.setattr(exports, "export_file", copy)
+    monkeypatch.setattr(exports, "SLICE_SECONDS", 0.0)
+    return seen
+
+
+def send(client: TestClient, ids: list[str]) -> str:
+    body = {"photo_ids": ids, "target_id": folder_target(client)}
+    return str(client.post("/api/exports", json=body).json()["job_id"])
+
+
+def slices(client: TestClient, job_id: str) -> int:
+    """Run the job as the dispatcher does, slice after slice; returns how many."""
+    engine = client.app.state.engine  # type: ignore[attr-defined]
+    for n in range(1, 200):
+        with Session(engine) as s, s.begin():
+            job = s.get_one(Job, job_id)
+            job.status, job.owner = JobStatus.RUNNING, "test"
+            payload = {**job.payload, "_job": [job_id, "test"]}
+        error = None
+        try:
+            run_export(payload)
+        except jobs.Again:
+            continue
+        except jobs.JobError as e:
+            error = str(e)
+        jobs._finish(engine, job_id, "test", error)
+        return n
+    raise AssertionError("the job never ends")
+
+
+def summary(client: TestClient, job_id: str) -> dict[str, Any]:
+    r = client.get("/api/exports/summary", params={"job_id": job_id})
+    assert r.status_code == 200, r.text
+    return dict(r.json())
+
+
+def test_120_exports_go_in_slices_each_once_and_a_failure_goes_again_alone(
+    app_client: TestClient, root: Path, data_dir: Path, puts: Puts
+) -> None:
+    ids = [add_photo(app_client, data_dir) for _ in range(120)]
+    puts.refused.add(ids[40])
+    job = send(app_client, ids)
+    waiting = {"queued": 120, "running": 0, "done": 0, "failed": 0, "errors": []}
+    assert summary(app_client, job) == waiting
+    assert slices(app_client, job) == 120
+    assert sorted(puts.given) == sorted(ids)  # the failed one was not tried in every slice
+    got = summary(app_client, job)
+    assert (got["done"], got["failed"], got["queued"]) == (119, 1, 0)
+    assert [e["photo_id"] for e in got["errors"]] == [ids[40]]
+    state = app_client.get(f"/api/jobs/{job}").json()
+    assert (state["status"], state["error"]) == ("failed", "export_failed")
+
+    puts.given.clear()
+    puts.refused.clear()
+    assert app_client.post(f"/api/jobs/{job}/retry").status_code == 202
+    assert summary(app_client, job)["queued"] == 1
+    slices(app_client, job)
+    assert puts.given == [ids[40]] and summary(app_client, job)["done"] == 120
+    assert app_client.get(f"/api/jobs/{job}").json()["status"] == "done"
+    assert len(list((root / "inbox").iterdir())) == 120
+
+
+def test_a_retry_queued_before_the_update_still_sends_its_failed_photos(
+    app_client: TestClient, root: Path, data_dir: Path, puts: Puts
+) -> None:
+    ids = [add_photo(app_client, data_dir) for _ in range(3)]
+    job = send(app_client, ids)
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        for e in s.query(Export):  # the retry of an older version only queued the job
+            e.status, e.attempts = "failed", 1
+    puts.refused.add(ids[1])
+    slices(app_client, job)
+    assert sorted(puts.given) == sorted(ids)  # what fails again does not go round for ever
+    got = summary(app_client, job)
+    assert (got["done"], got["failed"]) == (2, 1)
+
+
+def test_a_photo_that_killed_the_worker_goes_last(
+    app_client: TestClient, root: Path, data_dir: Path, puts: Puts
+) -> None:
+    ids = [add_photo(app_client, data_dir) for _ in range(3)]
+    job = send(app_client, ids)
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        s.query(Export).filter_by(photo_id=ids[0]).one().status = "running"
+    slices(app_client, job)
+    assert puts.given == [ids[1], ids[2], ids[0]]
+
+
+def test_photos_cleaned_up_between_slices_count_as_done(
+    app_client: TestClient, root: Path, data_dir: Path, puts: Puts
+) -> None:
+    app_client.patch("/api/cleanup", json={"policy": "auto"})
+    ids = []
+    for n in range(2):  # each with its own file: the cleanup deletes it
+        ids.append(add_photo(app_client, data_dir))
+        with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+            shutil.copy(data_dir / "r" / "p.jpg", data_dir / "r" / f"{n}.jpg")
+            s.get_one(Photo, ids[n]).render_path = f"r/{n}.jpg"
+    job = send(app_client, ids)
+    slices(app_client, job)
+    done = {"queued": 0, "running": 0, "done": 2, "failed": 0, "errors": []}
+    assert summary(app_client, job) == done
+    with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
+        assert s.query(Photo).count() == 0
+    assert app_client.get("/api/exports/summary", params={"job_id": "x"}).status_code == 404
+
+
+@needs_exiftool
+def test_candidates_by_album_say_which_are_disc_photos(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        album = Album(name="Disc 1")
+        s.add(album)
+        s.flush()
+        album_id = album.id
+    scan = add_photo(app_client, data_dir)
+    disc = add_original(app_client, data_dir, album_id=album_id)
+
+    def ask(**params: str) -> list[tuple[str, bool]]:
+        got = app_client.get("/api/exports/candidates", params=params).json()
+        return [(c["id"], c["digital"]) for c in got]
+
+    assert ask() == [(scan, False), (disc, True)]
+    assert ask(album="default") == [(scan, False)] and ask(album=album_id) == [(disc, True)]
+
+
+@pytest.mark.parametrize(("n", "code"), [(10_000, 409), (10_001, 422)])  # 409: not ready
+def test_ten_thousand_photos_fit_into_one_send(
+    app_client: TestClient, root: Path, n: int, code: int
+) -> None:
+    body = {"photo_ids": ["x"] * n, "target_id": folder_target(app_client)}
+    assert app_client.post("/api/exports", json=body).status_code == code
+
+
+# --- what the user removed is not kept, whatever the hint says ------------------------------
+
+FILES = {"date": {"date": {"kind": "exact", "from": "2004-08-14", "to": "2004-08-14"}},
+         "place": {"place": {"name": "Bursa", "lat": 40.18, "lon": 29.06}}}  # fmt: skip
+OWN = {"date": {"date": {"kind": "year", "from": "1999-01-01", "to": "1999-12-31"}},
+       "place": {"place": {"name": "Ankara", "lat": 39.93, "lon": 32.86}}}  # fmt: skip
+CLEAR = {"date": {"date": {"kind": "none"}}, "place": {"place": None}}
+ALBUM = {f: {f"{f}_from_album": True} for f in CLEAR}
+UNSET: dict[str, dict[str, Any]] = {
+    "date": {"date_kind": "none", "date_from": None, "date_to": None},
+    "place": {"lat": None, "lon": None, "place_name": None},
+}
+
+
+def kept(client: TestClient, photo_id: str) -> dict[str, bool]:
+    with Session(client.app.state.engine) as s:  # type: ignore[attr-defined]
+        photo = s.get_one(Photo, photo_id)
+        return {"date": metadata.keeps_date(photo), "place": metadata.keeps_place(photo)}
+
+
+def hint(client: TestClient, photo_id: str, is_open: bool) -> None:
+    with Session(client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        original = s.get_one(Photo, photo_id).original
+        assert original
+        original.hint_open = is_open
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("is_open", [True, False])
+@pytest.mark.parametrize("field", ["date", "place"])
+@pytest.mark.parametrize(
+    ("there", "steps", "stays"),
+    [
+        (True, [], True),
+        (True, [CLEAR], False),
+        (True, [OWN], False),
+        (True, [OWN, CLEAR], False),
+        (True, [ALBUM], False),
+        (True, [CLEAR, FILES], True),
+        (True, [OWN, FILES], True),
+        (False, [], None),  # as long as it is offered
+        (False, [CLEAR], False),
+        (False, [OWN], False),
+        (False, [OWN, CLEAR], False),
+        (False, [ALBUM], False),
+        (False, [FILES], True),
+    ],
+)
+def test_a_removed_value_of_the_file_is_never_kept(
+    app_client: TestClient, data_dir: Path, there: bool, steps: list[dict[str, Any]],
+    stays: bool | None, field: str, is_open: bool, batch: bool,
+) -> None:  # fmt: skip
+    other = "place" if field == "date" else "date"
+    pid = add_original(app_client, data_dir, **UNSET[other], **({} if there else UNSET[field]))
+    hint(app_client, pid, is_open)
+    for step in steps:
+        url, ids = ("/api/photos", {"ids": [pid]}) if batch else (f"/api/photos/{pid}", {})
+        assert app_client.patch(url, json=ids | step[field]).status_code == 200
+    # the other one is neither accepted nor dropped by that
+    assert kept(app_client, pid) == {field: is_open if stays is None else stays, other: is_open}
+
+
+def undo(client: TestClient, before: dict[str, Any], field: str) -> None:
+    """As `undo-meta.ts` does it: what the API said before the edit goes back."""
+    if before[f"{field}_from_album"]:
+        patch: dict[str, Any] = {field: None, f"{field}_from_album": True}
+    else:
+        patch = {field: before[field]}
+    patch[f"{field}_settled"] = before[f"{field}_settled"]
+    r = client.patch(f"/api/photos/{before['id']}", json=patch)
+    assert r.status_code == 200, r.text
+    assert {k: v for k, v in r.json().items() if k != "updated_at"} == {
+        k: v for k, v in before.items() if k != "updated_at"
+    }
+
+
+@needs_exiftool
+@pytest.mark.parametrize("field", ["date", "place"])
+@pytest.mark.parametrize("state", ["offered", "album", "applied"])
+@pytest.mark.parametrize("edits", [[OWN], [CLEAR], [OWN, CLEAR]])
+def test_an_edit_and_its_undo_export_what_an_untouched_photo_does(
+    app_client: TestClient, root: Path, data_dir: Path,
+    field: str, state: str, edits: list[dict[str, Any]],
+) -> None:  # fmt: skip
+    values = {} if state == "applied" else {**UNSET["date"], **UNSET["place"]}
+    pid = add_original(app_client, data_dir, **values)
+    hint(app_client, pid, True)
+    if state == "album":
+        preset = {"name": "Yaz", **OWN["date"], **OWN["place"]}
+        album = app_client.post("/api/albums", json=preset).json()["id"]
+        r = app_client.post(f"/api/albums/{album}/photos", json={"ids": [pid]})
+        assert r.status_code < 300, r.text
+    run(app_client, data_dir, [pid], folder_target(app_client, "untouched"))
+    said = []
+    for edit in edits:
+        said.append(app_client.get(f"/api/photos/{pid}").json())
+        app_client.patch(f"/api/photos/{pid}", json=edit[field])
+    assert kept(app_client, pid)[field] is False
+    for before in reversed(said):
+        undo(app_client, before, field)
+    assert kept(app_client, pid) == {"date": True, "place": True}
+    run(app_client, data_dir, [pid], folder_target(app_client, "undone"))
+    [a], [b] = (root / "untouched").iterdir(), (root / "undone").iterdir()
+    assert a.name == b.name and a.read_bytes() == b.read_bytes()
+    body = app_client.patch(f"/api/photos/{pid}", json={"original": "apply"}).json()
+    assert body["place"]["lat"] == 40.18 and body["date"]["from"] == "2004-08-14"
+
+
+def test_the_undo_of_an_answer_after_a_removal_keeps_the_removal(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    pid = add_original(app_client, data_dir, **UNSET["date"])
+    hint(app_client, pid, True)
+    before = app_client.patch(f"/api/photos/{pid}", json=CLEAR["place"]).json()
+    app_client.patch(f"/api/photos/{pid}", json=OWN["place"])
+    undo(app_client, before, "place")
+    assert kept(app_client, pid) == {"date": True, "place": False}
+
+
+@needs_exiftool
+@pytest.mark.parametrize("answer", ["apply", "dismiss"])
+@pytest.mark.parametrize("place_removed", [False, True])
+def test_the_undo_of_apply_or_dismiss_opens_the_hint_again(
+    app_client: TestClient, root: Path, data_dir: Path, answer: str, place_removed: bool
+) -> None:
+    pid = add_original(app_client, data_dir, **UNSET["date"], **UNSET["place"])
+    hint(app_client, pid, True)
+    if place_removed:
+        app_client.patch(f"/api/photos/{pid}", json=CLEAR["place"])
+    run(app_client, data_dir, [pid], folder_target(app_client, "before"))
+    before = app_client.get(f"/api/photos/{pid}").json()
+    app_client.patch(f"/api/photos/{pid}", json={"original": answer})
+    keys = ("date", "place", "date_settled", "place_settled", "hint_open")
+    r = app_client.patch(f"/api/photos/{pid}", json={k: before[k] for k in keys})
+    assert r.status_code == 200, r.text
+    after = r.json()
+    assert after["original"]["hint"] and after["hint_open"]
+    assert before | {"updated_at": 0} == after | {"updated_at": 0}
+    run(app_client, data_dir, [pid], folder_target(app_client, "undone"))
+    [a], [b] = (root / "before").iterdir(), (root / "undone").iterdir()
+    assert a.read_bytes() == b.read_bytes()
+
+
+def test_the_flags_go_only_with_their_fields(app_client: TestClient, data_dir: Path) -> None:
+    pid = add_original(app_client, data_dir)
+    for body in (
+        {"place_settled": False},
+        {"date_settled": False, "place": None},
+        {"hint_open": True},
+        {"hint_open": True, "place": None},
+        {"hint_open": True, "original": "dismiss"},
+    ):
+        assert app_client.patch(f"/api/photos/{pid}", json=body).status_code == 422
+
+
+@needs_exiftool
+def test_a_removed_place_is_not_exported_while_the_date_is_in_doubt(
+    app_client: TestClient, root: Path, data_dir: Path
+) -> None:
+    from test_metadata_export import everything
+
+    pid = add_original(app_client, data_dir, **UNSET["date"])  # Accept all took the place only
+    hint(app_client, pid, True)
+    app_client.patch(f"/api/photos/{pid}", json={"place": None})
+    run(app_client, data_dir, [pid], folder_target(app_client))
+    tags = everything(next((root / "inbox").iterdir()))
+    assert not any("GPS" in k or "City" in k for k in tags)
+    assert tags["ExifIFD:DateTimeOriginal"] == "2004:08:14 15:22:31"
+
+
+def test_the_date_is_taken_without_the_place_the_user_removed(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    pid = add_original(app_client, data_dir, **UNSET["date"])
+    hint(app_client, pid, True)
+    app_client.patch(f"/api/photos/{pid}", json={"place": None})
+    body = app_client.patch(f"/api/photos/{pid}", json={"original": "apply"}).json()
+    assert body["place"] is None and body["date"]["from"] == "2004-08-14"
+    assert kept(app_client, pid) == {"date": True, "place": False}
+
+
+def test_a_dismissed_value_stays_away_when_the_hint_opens_again(
+    app_client: TestClient, data_dir: Path
+) -> None:
+    """A better copy of the file brought tags that were in a hole."""
+    pid = add_original(app_client, data_dir, **UNSET["date"], **UNSET["place"])
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        original = s.get_one(Photo, pid).original
+        assert original
+        original.lat = original.lon = None
+        original.hint_open = True
+    app_client.patch(f"/api/photos/{pid}", json={"original": "dismiss"})
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        original = s.get_one(Photo, pid).original
+        assert original
+        original.lat, original.lon = 40.18, 29.06
+    hint(app_client, pid, True)
+    assert kept(app_client, pid) == {"date": False, "place": True}  # the place was never answered

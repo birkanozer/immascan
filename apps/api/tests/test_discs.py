@@ -787,4 +787,4 @@ def test_list_shape(bench: Bench) -> None:
         "indexing",
     }  # fmt: skip
     assert (d["skipped_tracks"], d["strip"]) == (2, ["unread"] * 200)
-    assert d["counts"] == {"photo": 0, "video": 0, "other": 0, "damaged": 0}
+    assert d["counts"] == {"photo": 0, "video": 0, "other": 0, "damaged": 0, "lost": 0}
