@@ -1296,6 +1296,8 @@
     "serverHelp": "Doğrudan sunucuya bağlı sürücü. Compose dosyasında ayarlanır.",
     "remove": "Bilgisayarı kaldır",
     "confirmRemove": "“{name}” kaldırılsın mı? Sürücüleri bu sunucu için ancak yeniden eşleştirildikten sonra disk okuyabilir. Okunmuş diskler kalır.",
+    "download": "Programı indir",
+    "downloadHelp": "Windows ve Linux için. GitHub'daki son sürümü açar; dosyalar “Assets” başlığının altındadır.",
     "add": "Bilgisayar ekle",
     "addStep1": "Optik sürücüsü olan bilgisayara (Windows ya da Linux) disk okuyucu programını kurun. <link>GitHub'dan indirin</link>.",
     "addStep2": "Windows'ta program bir pencere açar. Oraya şunları girin:",

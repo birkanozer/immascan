@@ -148,7 +148,7 @@ test('pair a computer, read a disc, stop, continue, retry, files, delete', async
     await expect(address).toHaveValue(`http://SERVER-ADDRESS:${new URL(baseURL ?? '').port}`);
     await expect(code).toHaveValue(/^[0-9A-Z]{8}$/);
     await expect(command).toHaveValue(`immascan-ripper pair ${await address.inputValue()} ${await code.inputValue()}`);
-    await expect(pairing.getByRole('link', {name: 'Download it from GitHub'})).toHaveAttribute('href', /\/immascan\/releases$/);
+    await expect(pairing.getByRole('link', {name: 'Download it from GitHub'})).toHaveAttribute('href', /\/immascan\/releases\/latest$/);
     await expect(pairing.getByText('Replace SERVER-ADDRESS')).toBeVisible();
     await expect(pairing.getByText(until)).toBeVisible();
     for (const field of [address, code, command]) {
@@ -280,6 +280,7 @@ test('pair a computer, read a disc, stop, continue, retry, files, delete', async
     // Settings > Disc readers: rename, then remove with a question
     await checkLooks(page, '/settings/disc-readers/');
     await page.goto('/en/settings/disc-readers/');
+    await expect(page.getByRole('link', {name: 'Download the program'})).toHaveAttribute('href', /\/immascan\/releases\/latest$/);
     const card = (name: string) => page.getByRole('group', {name, exact: true});
     await expect(card('attic-pc').getByText('Online')).toBeVisible();
     await card('attic-pc').getByLabel('Name').fill('Attic computer');

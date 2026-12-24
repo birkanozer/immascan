@@ -1296,6 +1296,8 @@
     "serverHelp": "The drive connected to the server itself. It is set up in the compose file.",
     "remove": "Remove computer",
     "confirmRemove": "Remove “{name}”? Its drives can read discs for this server again only after it is paired again. Discs already read stay.",
+    "download": "Download the program",
+    "downloadHelp": "For Windows and Linux. Opens the latest release on GitHub; the files are under “Assets”.",
     "add": "Add a computer",
     "addStep1": "Install the disc reader program on the computer that has the optical drive (Windows or Linux). <link>Download it from GitHub</link>.",
     "addStep2": "On Windows, the program opens a window. Enter this there:",

@@ -102,7 +102,7 @@ export type DiscPhotoList = {
   new_videos: number;
 };
 
-export const RELEASES = 'https://github.com/birkanozer/immascan/releases';
+export const RELEASES = 'https://github.com/birkanozer/immascan/releases/latest';
 export const HTTPS_HELP = 'https://github.com/birkanozer/immascan/blob/main/deploy/README.md#http-and-https';
 
 /** Every second while something moves, else every five (the reader program polls in the same rhythm). */

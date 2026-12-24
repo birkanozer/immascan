@@ -7,8 +7,9 @@ import {useConfirm} from '@/components/confirm';
 import {OutdatedHelp} from '@/components/disc-drive';
 import {useDiscText} from '@/components/disc-text';
 import {Err} from '@/components/err';
+import {Help} from '@/components/help';
 import {api} from '@/lib/api';
-import {type Agent, shown} from '@/lib/discs';
+import {type Agent, RELEASES, shown} from '@/lib/discs';
 import {useApi} from '@/lib/geo';
 
 /** One computer: its state, its name, and removing it. The server's own reader has only a state. */
@@ -94,6 +95,12 @@ export function DiscReaders() {
       <Err error={agents.error} />
       <div className="row">
         <AddComputer />
+        <div className="label-row">
+          <a className="btn" href={RELEASES} target="_blank" rel="noopener noreferrer" aria-describedby="download-help">
+            {t('download')}
+          </a>
+          <Help id="download-help" text={t('downloadHelp')} />
+        </div>
       </div>
     </section>
   );

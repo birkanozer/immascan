@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [v1.32.2] - 2026-12-25
+
+### Added
+
+- Settings > Disc readers has a **Download the program** button: it opens the latest release on GitHub, with the disc reader for Windows and Linux.
+
 ## [v1.32.1] - 2026-12-25
 
 ### Changed
