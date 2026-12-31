@@ -133,6 +133,19 @@ def out(r: Scanner, paths: list[ScannerPath]) -> ScannerOut:
     )
 
 
+def is_lossless(path: ScannerPath) -> bool:
+    """Whether a scan over this way is a lossless file (eSCL: by its stored capabilities)."""
+    return path.kind == "sane" or not escl.LOSSLESS.isdisjoint(
+        (path.capabilities or {}).get("formats") or ()
+    )
+
+
+def lossless_ways(paths: list[ScannerPath]) -> list[ScannerPath]:
+    """The ways for a scan that is to be lossless: without the JPEG-only ones, unless the scanner
+    has no other."""
+    return [p for p in paths if is_lossless(p)] or paths
+
+
 class DeviceMissing(JobError):
     """`scanner_device_missing` naming the way to repair: the first SANE way whose device left."""
 
@@ -156,6 +169,8 @@ def http_error(e: JobError) -> HTTPException:
         return Problem(
             409, str(e), **({"missing_path": e.path_id} if isinstance(e, DeviceMissing) else {})
         )
+    if str(e) == "scanner_lossless_unavailable":  # the user plugs it in or takes JPEG
+        return HTTPException(409, str(e))
     return HTTPException(422 if invalid else 502, str(e))
 
 
@@ -199,14 +214,18 @@ def options_for_path(path: ScannerPath) -> dict[str, Any]:
     return sane.options(path.sane_device or "")
 
 
-def options_for(db: Session, scanner: Scanner, check_missing: bool = True) -> dict[str, Any]:
+def options_for(
+    db: Session, scanner: Scanner, check_missing: bool = True, lossless: bool = False
+) -> dict[str, Any]:
     """Options from the first way that works, plus `missing_path`: the id of the first SANE way
     whose device is no longer listed (a replugged USB scanner), or None, so Settings can offer
     the repair even when an eSCL way still answers. A scan start skips that check: the SANE
-    listing takes seconds and the scan itself falls back past a missing way."""
-    paths = ordered_paths(db, scanner.id)
-    if not paths:
+    listing takes seconds and the scan itself falls back past a missing way. `lossless`: only
+    `lossless_ways` count, `scanner_lossless_unavailable` when just a JPEG-only one is left."""
+    every = ordered_paths(db, scanner.id)
+    if not every:
         raise JobError("scanner_not_found")
+    paths = lossless_ways(every) if lossless else every
     want = check_missing and any(p.kind == "sane" for p in paths)
     listing = sane.list_devices() if want else None
     listed = None if listing is None else dict(listing)
@@ -229,6 +248,8 @@ def options_for(db: Session, scanner: Scanner, check_missing: bool = True) -> di
             if str(e) == "scanner_device_missing":
                 missing = missing or path.id
     if result is None:
+        if len(paths) < len(every):
+            raise JobError("scanner_lossless_unavailable")
         if missing is not None:  # the repair is the useful answer, whatever the other ways did
             raise DeviceMissing(missing)
         assert last is not None
@@ -471,6 +492,38 @@ def scanner_options(scanner_id: str, db: Db) -> dict[str, Any]:
         return options_for(db, get_scanner(db, scanner_id))
     except JobError as e:
         raise http_error(e) from e
+
+
+class Connection(BaseModel):
+    active: PathLabel | None  # the first way that answers
+    lossless: bool  # whether that one gives a lossless file
+    missed: list[PathLabel]  # the better ways that did not answer
+    lossless_way: bool  # whether any way of this scanner is lossless
+
+
+@router.get("/{scanner_id}/connection")
+def connection(scanner_id: str, db: Db) -> Connection:
+    """Which way a scan would go now. Unlike `/options` this contacts the eSCL device."""
+    paths = ordered_paths(db, get_scanner(db, scanner_id).id)
+    has_sane = any(p.kind == "sane" for p in paths)
+    listed = dict(sane.list_devices() or []) if has_sane else {}
+    missed: list[PathLabel] = []
+    active: ScannerPath | None = None
+    for p in paths:
+        if (
+            p.sane_device in listed
+            if p.kind == "sane"
+            else escl.reachable(p.url or "", p.tls_verify)
+        ):
+            active = p
+            break
+        missed.append(path_label(p))
+    return Connection(
+        active=path_label(active) if active else None,
+        lossless=active is not None and is_lossless(active),
+        missed=missed,
+        lossless_way=any(map(is_lossless, paths)),
+    )
 
 
 @router.delete("/{scanner_id}/paths/{path_id}", status_code=204)

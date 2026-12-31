@@ -29,6 +29,7 @@ MAX_WIDTH, MAX_HEIGHT, MAX_DPI = 6000, 8400, 4800  # 1/300 in (~A3+); the device
 STANDARD_DPI = (75, 100, 150, 200, 300, 400, 600, 1200, 2400, 4800)
 MODES = {"color": "RGB24", "gray": "Grayscale8", "lineart": "BlackAndWhite1"}
 FORMAT_ORDER = ("image/png", "image/tiff", "image/jpeg")  # lossless first
+LOSSLESS = {"image/png", "image/tiff"}
 EXT = {"image/png": ".png", "image/tiff": ".tif", "image/jpeg": ".jpg"}
 _sleep = time.sleep  # tests replace it
 CODES = outbound.Codes("invalid_scanner_url", "scanner_unreachable", "scanner_unsupported")
@@ -100,6 +101,21 @@ def _send(
 
 
 _client = outbound.client
+
+
+def reachable(url: str, verify: bool) -> bool:
+    """Whether the device answers now; a busy one (503) does. Never raises, asks once."""
+    try:
+        dev = pin(url)
+        with _client(verify) as client:
+            # shortcut: 2.5 s per connect and per read, no limit on the whole (a device that
+            # trickles its headers holds this longer); use a deadline if one ever does
+            req = dev.request(client, "GET", f"{dev.base}/ScannerStatus", timeout=2.5)
+            r = client.send(req, stream=True)
+            r.close()
+    except JobError, httpx2.HTTPError:
+        return False
+    return r.status_code not in (502, 504)
 
 
 def _text(el: Element, path: str) -> str | None:

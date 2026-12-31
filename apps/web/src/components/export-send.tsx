@@ -5,10 +5,11 @@ import {useState, useSyncExternalStore} from 'react';
 import {Err} from '@/components/err';
 import {api} from '@/lib/api';
 import {errorKey} from '@/lib/errors';
-import {useAlbums} from '@/lib/albums';
+import {type ExportFormat, useAlbums} from '@/lib/albums';
 import {canRetry, inFlight, JOB_KEY, onlyHeld, type SendSummary, summary} from '@/lib/export';
 import {useAlbumName} from './album-picker';
 import {useDiscText} from './disc-text';
+import {FormatSelect} from './format-select';
 import {useTargets} from './export-targets';
 
 type Candidate = {
@@ -46,13 +47,14 @@ export function ExportSend() {
   });
   const [picked, setPicked] = useState<Set<string> | null>(null); // null: the ready ones
   const [targetId, setTargetId] = useState('');
-  const [format, setFormat] = useState<'jpeg' | 'tiff'>('jpeg');
+  const [format, setFormat] = useState<ExportFormat | null>(null); // null: as set for the album or scan
   const [quality, setQuality] = useState('');
   const [includeMaster, setIncludeMaster] = useState(false);
   const [stripFaces, setStripFaces] = useState(false);
   // the running job survives a reload (and the server render sees none)
   const jobId = useSyncExternalStore(subscribeJob, () => sessionStorage.getItem(JOB_KEY), () => null);
 
+  const jpeg = format === null || format === 'jpeg'; // quality counts for the photos sent as JPEG
   const list = candidates.data ?? [];
   const selected = picked ?? new Set(list.filter((c) => c.status === 'ready').map((c) => c.id));
   const chosen = list.filter((c) => selected.has(c.id));
@@ -69,7 +71,7 @@ export function ExportSend() {
         target_id: target,
         options: {
           format,
-          jpeg_quality: format === 'jpeg' && quality ? Number(quality) : null,
+          jpeg_quality: jpeg && quality ? Number(quality) : null,
           include_master: includeMaster,
           strip_faces: stripFaces,
         },
@@ -165,19 +167,10 @@ export function ExportSend() {
           ))}
         </select>
       </label>
-      <label>
-        {t('export.format')}
-        <select value={format} onChange={(e) => setFormat(e.target.value as 'jpeg' | 'tiff')}>
-          {(['jpeg', 'tiff'] as const).map((f) => (
-            <option key={f} value={f}>
-              {t(`export.formats.${f}`)}
-            </option>
-          ))}
-        </select>
-      </label>
+      <FormatSelect follow={t('export.followFormat')} value={format} onChange={setFormat} />
       {videos.length > 0 && <p className="hint">{t('export.videos')}</p>}
       {looking > 0 && <p className="hint">{t('export.looking', {count: looking})}</p>}
-      {format === 'jpeg' && (
+      {jpeg && (
         <label>
           {t('export.quality')}
           <input type="number" min={1} max={100} value={quality} placeholder="90" onChange={(e) => setQuality(e.target.value)} />

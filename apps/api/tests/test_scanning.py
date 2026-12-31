@@ -851,6 +851,8 @@ def test_scan_job_end_to_end_with_mocked_device(
         "mode": "color",
         "auto_colour": None,
         "album_id": None,  # the Default album
+        "export_format": None,  # follows the album
+        "lossless": False,
         "scan_id": payload["scan_id"],  # minted with the job: the Scan page opens it when done
     }
     lost = {"scanner_id": sid, "dpi": 300, "mode": "color", "album_id": "nope"}
@@ -867,6 +869,8 @@ def test_scan_job_end_to_end_with_mocked_device(
     assert scan["id"] == payload["scan_id"]
     assert (scan["source"], scan["dpi"], scan["width"], scan["height"]) == ("scan", 300, 40, 30)
     assert (scan["bit_depth"], scan["status"]) == (8, "new")
+    assert (scan["export_format"], scan["file_format"]) == (None, "jpeg")
+    assert (scan["path_label"], scan["fallback_from"]) == ("escl", None)
     assert app_client.get(f"/api/scans/{scan['id']}").json() == scan
     with Session(app_client.app.state.engine) as s:  # type: ignore[attr-defined]
         path = s.get_one(Scan, scan["id"]).path
@@ -1943,3 +1947,190 @@ def test_escl_options_without_stored_capabilities_is_unreachable(
         s.get_one(ScannerPath, created["paths"][0]["id"]).capabilities = {"make_model": "Acme"}
     r = app_client.get(f"/api/scanners/{created['id']}/options")
     assert (r.status_code, r.json()["detail"]) == (502, "scanner_unreachable")
+
+
+# --- output format and connection (m41) ----------------------------------------------------
+
+
+def _start(client: TestClient, sid: str, **kw: Any) -> Any:
+    return client.post("/api/scans", json={"scanner_id": sid, "dpi": 300, "mode": "color", **kw})
+
+
+def _png_way(client: TestClient, path_id: str) -> None:
+    with Session(client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        way = s.get_one(ScannerPath, path_id)
+        way.capabilities = {**(way.capabilities or {}), "formats": ["image/jpeg", "image/png"]}
+
+
+def test_a_lossless_choice_is_not_scanned_over_a_jpeg_way(
+    app_client: TestClient, fake_scanimage: Path, mock_escl: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid, _, dev = _add_dual_path_scanner(app_client, fake_scanimage, mock_escl)
+    monkeypatch.setitem(jobs.HANDLERS, "scan", jobs.noop)
+    tiffs = app_client.post(
+        "/api/albums", json={"name": "A", "presets": {"export_format": "tiff"}}
+    ).json()["id"]
+    queued = [
+        _start(app_client, sid, export_format="png").json(),
+        _start(app_client, sid, album_id=tiffs).json(),
+    ]
+    assert [j["payload"]["lossless"] for j in queued] == [True, True]
+    assert _start(app_client, sid, export_format="gif").status_code == 422
+    _run_scan_job(app_client, _start(app_client, sid, export_format="png").json()["id"])
+    [scan] = app_client.get("/api/scans").json()["items"]
+    assert (scan["export_format"], scan["file_format"]) == ("png", "tiff")
+    assert (scan["path_label"], scan["fallback_from"]) == ("epsonscan2_usb", None)
+
+    _write_listing(fake_scanimage, [], options_ok=False)  # USB unplugged
+    for kw in ({"export_format": "tiff"}, {"export_format": "png"}, {"album_id": tiffs}):
+        r = _start(app_client, sid, **kw)
+        assert (r.status_code, r.json()["detail"]) == (409, "scanner_lossless_unavailable")
+    for job in queued:  # unplugged between the start and the scan
+        with pytest.raises(JobError, match="scanner_lossless_unavailable"):
+            _run_scan_job(app_client, job["id"])
+    assert dev.calls == [] and len(app_client.get("/api/scans").json()["items"]) == 1
+
+    # the scan's own choice wins over the album's
+    job = _start(app_client, sid, album_id=tiffs, export_format="jpeg").json()
+    _run_scan_job(app_client, job["id"])
+    scan = app_client.get(f"/api/scans/{job['payload']['scan_id']}").json()
+    assert (scan["export_format"], scan["file_format"]) == ("jpeg", "jpeg")
+    assert (scan["path_label"], scan["fallback_from"]) == ("escl", "epsonscan2_usb")
+
+
+def test_a_lossless_way_behind_a_jpeg_way_is_used(
+    app_client: TestClient, mock_escl: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dev = Device()
+    dev.caps = _caps_with_serial("X0TEST0001")
+    mock_escl(dev)
+    add_escl(app_client)
+    dev.caps = dev.caps.replace("image/jpeg", "image/png")
+    created = app_client.post("/api/scanners", json={"url": "https://other.test/eSCL"}).json()
+    assert len(created["paths"]) == 2
+    monkeypatch.setitem(jobs.HANDLERS, "scan", jobs.noop)
+    job = _start(app_client, created["id"], export_format="tiff")
+    assert job.status_code == 202
+    used: list[str] = []
+    real = escl.scan
+    monkeypatch.setattr(escl, "scan", lambda url, *a, **kw: used.append(url) or real(url, *a, **kw))
+    _run_scan_job(app_client, job.json()["id"])
+    assert used == ["https://other.test/eSCL"]
+
+
+def test_a_way_that_lost_its_lossless_format_is_refused_before_the_scan(
+    app_client: TestClient, mock_escl: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dev = Device()  # gives JPEG only
+    mock_escl(dev)
+    created = add_escl(app_client).json()
+    _png_way(app_client, created["paths"][0]["id"])  # but had PNG when it was added
+    monkeypatch.setitem(jobs.HANDLERS, "scan", jobs.noop)
+    job = _start(app_client, created["id"], export_format="tiff").json()
+    with pytest.raises(JobError, match="scanner_lossless_unavailable"):
+        _run_scan_job(app_client, job["id"])
+    assert dev.bodies == [] and app_client.get("/api/scans").json()["items"] == []
+    _run_scan_job(app_client, _start(app_client, created["id"]).json()["id"])
+    assert len(app_client.get("/api/scans").json()["items"]) == 1
+
+
+def test_a_busy_lossless_way_keeps_its_own_error(
+    app_client: TestClient, fake_scanimage: Path, mock_escl: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid, _, dev = _add_dual_path_scanner(app_client, fake_scanimage, mock_escl)
+    monkeypatch.setitem(jobs.HANDLERS, "scan", jobs.noop)
+    job = _start(app_client, sid, export_format="tiff").json()
+
+    def busy(*a: Any, **kw: Any) -> Path:
+        raise JobError("scanner_busy")
+
+    monkeypatch.setattr(sane, "scan", busy)
+    with pytest.raises(JobError, match="scanner_busy"):
+        _run_scan_job(app_client, job["id"])
+    assert dev.calls == []
+
+
+def test_a_scanner_that_only_gives_jpeg_scans_with_any_format(
+    app_client: TestClient, mock_escl: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mock_escl(Device())
+    sid = add_escl(app_client).json()["id"]
+    monkeypatch.setitem(jobs.HANDLERS, "scan", jobs.noop)
+    job = _start(app_client, sid, export_format="tiff").json()
+    _run_scan_job(app_client, job["id"])
+    [scan] = app_client.get("/api/scans").json()["items"]
+    assert (scan["export_format"], scan["file_format"]) == ("tiff", "jpeg")
+
+
+def test_connection_names_the_way_that_answers_now(
+    app_client: TestClient, fake_scanimage: Path, mock_escl: Any
+) -> None:
+    sid, _, dev = _add_dual_path_scanner(app_client, fake_scanimage, mock_escl)
+
+    def connection() -> Any:
+        r = app_client.get(f"/api/scanners/{sid}/connection")
+        assert r.status_code == 200
+        return r.json()
+
+    assert connection() == {
+        "active": "epsonscan2_usb", "lossless": True, "missed": [], "lossless_way": True,
+    }  # fmt: skip
+    assert dev.calls == []  # stops at the first way that answers
+
+    _write_listing(fake_scanimage, [], options_ok=False)
+    over_wifi = {
+        "active": "escl", "lossless": False, "missed": ["epsonscan2_usb"], "lossless_way": True,
+    }  # fmt: skip
+    assert connection() == over_wifi
+    calls: list[str] = []
+
+    def busy(req: httpx2.Request) -> httpx2.Response:
+        calls.append(req.method)
+        return httpx2.Response(503)
+
+    mock_escl(busy)
+    assert connection() == over_wifi and calls == ["GET"]  # busy is there, and not asked again
+
+    mock_escl(lambda req: httpx2.Response(502))
+    assert connection() == {
+        "active": None, "lossless": False, "missed": ["epsonscan2_usb", "escl"],
+        "lossless_way": True,
+    }  # fmt: skip
+    (fake_scanimage / "scanimage").write_text("#!/bin/sh\nexit 1\n")  # the listing itself fails
+    assert connection()["active"] is None
+    assert app_client.get("/api/scanners/nope/connection").status_code == 404
+
+
+def test_connection_of_an_escl_only_scanner_asks_no_sane(
+    app_client: TestClient, mock_escl: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mock_escl(Device())
+    created = add_escl(app_client).json()
+    monkeypatch.setattr(sane, "list_devices", lambda: pytest.fail("listed"))
+    r = app_client.get(f"/api/scanners/{created['id']}/connection").json()
+    assert r == {"active": "escl", "lossless": False, "missed": [], "lossless_way": False}
+    _png_way(app_client, created["paths"][0]["id"])
+    r = app_client.get(f"/api/scanners/{created['id']}/connection").json()
+    assert (r["lossless"], r["lossless_way"]) == (True, True)
+
+
+def test_reachable_never_raises(mock_escl: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    for error in (httpx2.ConnectError("x"), httpx2.ReadTimeout("x"), tls_error()):
+
+        def fails(req: httpx2.Request, e: Exception = error) -> httpx2.Response:
+            raise e
+
+        mock_escl(fails)
+        assert escl.reachable(BASE, True) is False
+    mock_escl(lambda req: httpx2.Response(504))
+    assert escl.reachable(BASE, True) is False
+    mock_escl(lambda req: httpx2.Response(404))
+    assert escl.reachable(BASE, True) is True
+    monkeypatch.setattr(outbound, "_resolve", lambda host: ["127.0.0.1"])
+    assert escl.reachable(BASE, True) is False  # not a LAN address: not asked
+
+
+def tls_error() -> httpx2.ConnectError:
+    e = httpx2.ConnectError("tls")
+    e.__cause__ = ssl.SSLCertVerificationError("self-signed")
+    return e

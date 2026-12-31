@@ -48,7 +48,7 @@ def test_default_album_is_listed_first_and_cannot_change(app_client: TestClient)
     ]
     assert got[0]["presets"] == {
         "scanner_id": None, "dpi": None, "mode": None, "auto_colour": None, "colour_preset": None,
-        "keep_tone": None, "auto_split": None, "disc_colour": None,
+        "keep_tone": None, "auto_split": None, "disc_colour": None, "export_format": None,
     }  # fmt: skip
     assert app_client.patch("/api/albums/default", json={"name": "x"}).status_code == 409
     assert app_client.delete("/api/albums/default").json()["detail"] == "album_builtin"
@@ -56,7 +56,8 @@ def test_default_album_is_listed_first_and_cannot_change(app_client: TestClient)
 
 
 def test_presets_are_checked_by_shape_and_scanner(app_client: TestClient) -> None:
-    bad = [{"dpi": 10}, {"mode": "sepia"}, {"colour": True}, {"scanner_id": "gone"}]
+    bad = [{"dpi": 10}, {"mode": "sepia"}, {"colour": True}, {"scanner_id": "gone"},
+           {"export_format": "gif"}]  # fmt: skip
     for presets in bad:
         r = app_client.post("/api/albums", json={"name": "A", "presets": presets})
         assert r.status_code == 422, presets
@@ -66,7 +67,8 @@ def test_presets_are_checked_by_shape_and_scanner(app_client: TestClient) -> Non
         s.add(Scanner(id="sc", name="Flatbed"))
         s.add(ScannerPath(scanner_id="sc", kind="escl_manual", url="https://x/eSCL"))
     presets = {"scanner_id": "sc", "dpi": 600, "mode": "gray", "auto_colour": True,
-               "colour_preset": "sepia", "keep_tone": "always", "disc_colour": True}  # fmt: skip
+               "colour_preset": "sepia", "keep_tone": "always", "disc_colour": True,
+               "export_format": "png"}  # fmt: skip
     a = album(app_client, presets={**presets, "auto_split": False})
     assert a["presets"] == {**presets, "auto_split": False}
     r = app_client.patch(f"/api/albums/{a['id']}", json={"name": "Renamed", "presets": {}})

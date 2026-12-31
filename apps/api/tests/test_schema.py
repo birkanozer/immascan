@@ -781,7 +781,8 @@ def test_0019_keeps_rows_and_makes_every_photo_a_photo(
         row["media"] = "photo"
     before["photo_faces"][0] |= {"at_ms": None, "seconds": None}
     before["disc_files"][0]["item"] = None
-    before["exports"][0] |= {"sidecar": None, "agreed": None}  # 0020
+    before["exports"][0] |= {"sidecar": None, "agreed": None, "format": None}  # 0020, 0021
+    before["scans"][0] |= {"export_format": None, "path_label": None, "fallback_from": None}  # 0021
     assert after == before
     with Session(engine) as s:
         assert [p.video for p in s.scalars(select(Photo))] == [None, None]

@@ -45,7 +45,18 @@
     "colourOn": "Açık: fotoğrafları onar",
     "colourOff": "Kapalı: fotoğrafları tarandığı gibi bırak",
     "colourHelp": "Varsayılan olarak kapalıdır, böylece özgün hâl korunur. Renk onarımını Gözden geçir ekranında tek tek fotoğraf için yine açabilirsiniz.",
-    "job": "Tarama"
+    "job": "Tarama",
+    "formatFollow": "Albümdeki gibi: {format}",
+    "formatHint": "Dışa aktarılan dosyanın biçimi.",
+    "connection": {
+      "checking": "Bağlantı denetleniyor…",
+      "ok": "Bağlı: {way} ({quality, select, tiff {kayıpsız TIFF} lossless {kayıpsız} other {JPEG, kayıplı}})",
+      "warning": "Uyarı:",
+      "fallback": "{missed} yanıt vermiyor; taramalar {way} üzerinden yapılıyor ({quality, select, tiff {kayıpsız TIFF} lossless {kayıpsız} other {JPEG, kayıplı}}).",
+      "none": "Tarayıcı hiçbir bağlantıdan yanıt vermiyor: {ways}. Açık ve bağlı olduğunu kontrol edin.",
+      "blocked": "{format} için kayıpsız bir bağlantı gerekiyor; bu tarama başlamayacak. Tarayıcıyı kayıpsız yoldan bağlayın ya da bu tarama için JPEG seçin.",
+      "again": "Yeniden denetle"
+    }
   },
   "scanners": {
     "ways": "Bu tarayıcıya ulaşma yolları, bir taramanın denediği sırayla",
@@ -120,7 +131,8 @@
       "scan": "Tarama",
       "import": "İçe aktarma"
     },
-    "size": "{width} × {height} piksel"
+    "size": "{width} × {height} piksel",
+    "instead": "{way} yerine"
   },
   "platform": {
     "thisInstall": "Bu kurulum",
@@ -219,8 +231,9 @@
     "privateKeyHint": "Parola yerine anahtarla giriş için RSA, ECDSA ya da Ed25519 özel anahtarını (OpenSSH, PEM ya da PKCS#8) yapıştırın. Anahtar varsa parola alanı anahtarın parola ifadesidir (yoksa boş).",
     "keyStored": "Anahtar kayıtlı",
     "provisioned": "Compose dosyasında tanımlı",
-    "format": "Dosya biçimi",
-    "formats": {"jpeg": "JPEG", "tiff": "TIFF (kayıpsız)"},
+    "format": "Çıktı biçimi",
+    "formats": {"jpeg": "JPEG", "tiff": "TIFF (kayıpsız)", "png": "PNG (kayıpsız)"},
+    "followFormat": "Albüm veya tarama ayarına göre",
     "photos": "Dışa aktarılacak fotoğraflar",
     "noPhotos": "Henüz hazır fotoğraf yok.",
     "allAlbums": "Tüm albümler",
@@ -458,6 +471,7 @@
     "job_cancelled": "İptal edilen bir iş yeniden denenemez.",
     "cancelled": "İptal edildi",
     "scanner_unreachable": "Tarayıcıya ulaşılamıyor. Açık olduğunu ve aynı ağda bulunduğunu kontrol edin.",
+    "scanner_lossless_unavailable": "Tarayıcının kayıpsız bağlantısı yanıt vermiyor; TIFF veya PNG taranamıyor. Tarayıcıyı o yoldan bağlayın ya da bu tarama için JPEG seçin.",
     "scanner_busy": "Tarayıcı meşgul. Bir dakika sonra yeniden deneyin.",
     "scanner_not_ready": "Tarayıcı hazır değil. Panelinde bir uyarı (kağıt, mürekkep) olup olmadığına bakın, uyarıyı giderip yeniden deneyin.",
     "scanner_unsupported": "Bu tarayıcı desteklenmiyor.",
@@ -1007,6 +1021,7 @@
     "name": "Ad",
     "presets": "Tarama ön ayarları",
     "follow": "Ayarlanmadı (tarayıcı ve genel ayarlar)",
+    "followJpeg": "Seçilmedi (JPEG)",
     "on": "Açık",
     "off": "Kapalı",
     "autoColour": "Otomatik renk düzeltme",

@@ -7,8 +7,21 @@ import {errorCode, errorKey} from '@/lib/errors';
 import {type Job, jobActive} from '@/lib/scan';
 
 /** One job, polled until it ends; a finished job refreshes the scans list. `onDone` runs once
- * when this line sees the job go from queued or running to done (not for one done already). */
-export function JobLine({id, label, onDone, note}: {id: string; label: string; onDone?: (job: Job) => void; note?: (job: Job) => string | null}) {
+ * when this line sees the job go from queued or running to done (not for one done already);
+ * `onEnd` once when it is over in any way (done, failed, or not readable). */
+export function JobLine({
+  id,
+  label,
+  onDone,
+  onEnd,
+  note,
+}: {
+  id: string;
+  label: string;
+  onDone?: (job: Job) => void;
+  onEnd?: () => void;
+  note?: (job: Job) => string | null;
+}) {
   const t = useTranslations();
   const qc = useQueryClient();
   const job = useQuery({
@@ -19,9 +32,16 @@ export function JobLine({id, label, onDone, note}: {id: string; label: string; o
   const status = job.data?.status;
   const wasActive = useRef(false);
   const done = useRef(onDone);
+  const end = useRef(onEnd);
   useEffect(() => {
     done.current = onDone;
+    end.current = onEnd;
   });
+  // a failed poll of a known job is not its end
+  const over = (job.isError && !job.data) || (!!status && !jobActive(status));
+  useEffect(() => {
+    if (over) end.current?.();
+  }, [over]);
   useEffect(() => {
     if (status && jobActive(status)) wasActive.current = true;
     if (status !== 'done') return;

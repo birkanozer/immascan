@@ -1,3 +1,4 @@
+import type {ExportFormat} from './albums';
 import type {PathLabel} from './scanner-paths';
 export type Presets = {dpi: number | null; mode: string | null; auto_colour: boolean | null};
 /** One way into a scanner, in preference order. The API also sends the device name or address; the UI never shows them (they can carry a serial). */
@@ -16,6 +17,10 @@ export type ScanRow = {
   width: number;
   height: number;
   created_at: string;
+  export_format: ExportFormat | null; // chosen for this scan; null: as the album
+  file_format: ExportFormat; // of the stored file
+  path_label: PathLabel | null; // the way it went; null: imports and old scans
+  fallback_from: PathLabel | null; // the first way that was not reachable
 };
 export type ImportResult = {items: {name: string | null; job: Job | null; error: string | null}[]};
 export type Platform = {

@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [v1.33.0] - 2026-12-31
+
+### Added
+
+- **Output format per album and per scan:** JPEG, TIFF or PNG (new). Set a default on the Albums page and change it for one scan on the Scan page. The Export page uses it by default and can still send everything in one format. Nothing chosen means JPEG, as before.
+- **The scanner's connection in plain view:** the Scan page shows whether the scanner answers over USB or Wi-Fi right now, whether that gives a lossless file, and which better connection did not answer. Every finished scan and the recent scans say which way they went and whether it was a fallback.
+
+### Changed
+
+- With TIFF or PNG chosen, a scan no longer moves silently from USB (lossless) to a Wi-Fi connection that gives only JPEG: it stops and says why. Scanners that give only JPEG work as before.
+
+### Fixed
+
+- **USB scanners in Docker:** a scanner that was switched on or plugged in after the container had started was not found, so scans went over Wi-Fi. The README now passes the USB bus in another way. If your `compose.override.yaml` has `devices: ["/dev/bus/usb:/dev/bus/usb"]`, replace it with the lines under "USB scanners" in the README.
+- A colour-corrected disc photo whose original is a TIFF with a description could not be exported as TIFF.
+
 ## [v1.32.2] - 2026-12-25
 
 ### Added

@@ -163,7 +163,8 @@ One physical scanner is one card under Settings > Scanners, however many ways re
 - **After the upgrade:** ways added before this version usually have no stored serial, so merge each pair once with "These are the same scanner". Ways added from now on merge automatically by serial.
 - **Manual merge:** if two cards are one scanner but report no serial, press "These are the same scanner" on one of them, pick the other, and choose whose name and defaults stay. Scans already made stay.
 - **Remove:** each way has its own Remove button; removing the last way removes the scanner (after a confirmation).
-- **Fallback:** a scan moves to the next way only when the device cannot be reached or is not found on that way (for example it is switched off at the USB side, or unplugged). A scan that fails for another reason, such as an empty platen, does not fall back. If a resolution is not offered by the way that is used, the nearest one is used. When a scan did not go the preferred way, the Scan page says which way it used and which one was not reachable.
+- **Fallback:** a scan moves to the next way only when the device cannot be reached or is not found on that way (for example it is switched off at the USB side, or unplugged). A scan that fails for another reason, such as an empty platen, does not fall back. If a resolution is not offered by the way that is used, the nearest one is used. The Scan page shows which way answers now, and every scan says which way it went and which one was not reachable.
+- **No silent loss:** many scanners give JPEG only over Wi-Fi, and lossless TIFF over USB. When the output format is TIFF or PNG (see [Export](#7-export)) and the scanner has a lossless way, a scan does not fall back to a JPEG-only way: it stops and says so.
 
 ### Network scanners (eSCL / AirScan)
 
@@ -176,11 +177,14 @@ USB needs Linux; Docker Desktop has no USB passthrough. Pass the bus through in 
 ```yaml
 services:
   immascan:
-    devices: ["/dev/bus/usb:/dev/bus/usb"]   # never `privileged`
-    group_add: ["7"]                          # gid of the group that owns /dev/bus/usb/*/* (lp here)
+    volumes: ["/dev/bus/usb:/dev/bus/usb"]   # the live bus
+    device_cgroup_rules: ["c 189:* rmw"]     # USB devices only; never `privileged`
+    group_add: ["7"]                         # gid of the group that owns /dev/bus/usb/*/* (lp here)
 ```
 
-Find the gid with `ls -ln /dev/bus/usb/*/*`. Scanners supported by the free SANE backends then show up under "Detected scanners" in Settings > Scanners, ready to add with one click.
+Earlier versions of this page used `devices: ["/dev/bus/usb:/dev/bus/usb"]`. Replace it: it copies the list of devices once, when the container starts, so a scanner that is switched on or plugged in later is not found until a restart, and scans go over Wi-Fi instead.
+
+Find the gid with `ls -ln /dev/bus/usb/*/*` while the scanner is connected. Scanners supported by the free SANE backends then show up under "Detected scanners" in Settings > Scanners, ready to add with one click.
 
 ### Epson Scan 2
 
@@ -208,7 +212,7 @@ If preparation fails, the app keeps running. Settings > Drivers & platform shows
 
 ### 1. Scan or import
 
-On the **Scan** page, pick the scanner (the page remembers the last one). Its defaults are filled in and can be changed for this scan. Press Scan. A scan keeps running when you open another page: the header shows how many jobs are running, and the Scan page shows the running scan again when you come back. No scanner? Drop JPEG, PNG or TIFF files in the import box; a scan from any other tool goes through the same steps.
+On the **Scan** page, pick the scanner (the page remembers the last one). Its defaults are filled in and can be changed for this scan, the output format too. The page shows how the scanner is connected now (for example "USB · Epson Scan 2") and warns when it does not answer over the better connection. Press Scan. A scan keeps running when you open another page: the header shows how many jobs are running, and the Scan page shows the running scan again when you come back. No scanner? Drop JPEG, PNG or TIFF files in the import box; a scan from any other tool goes through the same steps.
 
 The raw scan is kept as received until all its photos are exported, so you can always go back and re-cut. When the scan finishes, a background job finds the prints. If the Scan page is still open, it then opens Split for that scan; turn this off under Settings > General, Workflow.
 
@@ -216,7 +220,7 @@ The raw scan is kept as received until all its photos are exported, so you can a
 
 Optionally pick or create an album at the top of the Scan page before you scan or import. Otherwise photos go to the **Default** album, which always uses the global settings.
 
-- **Presets.** On the Albums page, an album can preset the scanner, resolution, colour mode, automatic colour correction, the restoration preset and whether Split opens after a scan.
+- **Presets.** On the Albums page, an album can preset the scanner, resolution, colour mode, automatic colour correction, the restoration preset, the output format and whether Split opens after a scan.
   - For a scan, the choice made on the Scan page wins, then the album's preset, then the scanner's defaults, then the global setting.
   - The restoration preset is either "Picked per photo" or a fixed one, such as Sepia for an album of brown prints. With automatic restoration on, a fixed preset is applied to every new photo instead of the automatic pick. With it off, nothing is applied, and the fixed preset is only where the preset picker starts. Without an album choice, the setting next to "Restore photos automatically" applies.
 - **Date and place.** An album's date and place fill only photos whose date or place is empty. A value you type on a photo is never overwritten. Values that came from the album follow it when you change it; exported photos stay as they were.
@@ -367,7 +371,7 @@ On the **Export** page, add a target once:
 
 Passwords and keys are stored encrypted and are never shown again. "Test connection" checks the target. **Edit** changes a target's name and settings. A stored password or key shows "Stored" and stays as it is unless you type a new one. If you point the target at another server, user or share, enter the password (or paste the key) again.
 
-Then choose the photos (ready ones are preselected) and the file format: JPEG (with its quality), or TIFF, which is lossless and made from the master with your edits applied (8-bit). Also choose whether to send the master as well and whether to leave out face regions and names, then press Export. Both files carry the date, place, description and keywords. The master copy also carries the names and its rotation, but no face regions, because it is not turned. Each photo has its own status, and failed ones can be retried.
+Then choose the photos (ready ones are preselected) and the file format. "As set for the album or scan" is preselected: each photo goes out in the format chosen for its scan, else the one of its album, else JPEG. Or pick one format for the whole send: JPEG (with its quality), or TIFF or PNG, which are lossless and made from the master with your edits applied (8-bit). A retry keeps the format of the first try. Also choose whether to send the master as well and whether to leave out face regions and names, then press Export. Both files carry the date, place, description and keywords. The master copy also carries the names and its rotation, but no face regions, because it is not turned. Each photo has its own status, and failed ones can be retried.
 
 Photos from discs go out as their original files, so format, quality and master apply only to those you corrected; to [videos](#videos-from-a-disc) they never apply. A photo that Immich already has keeps the file name of its first upload there, also when a retry sends it under a new one.
 
@@ -478,7 +482,7 @@ The Disc page reads data CDs and DVDs, home video DVDs and Video CDs included, i
 
 - **Accept all** takes date, place and camera from the files and marks the photos Ready. Photos whose camera date looks wrong (a clock that was never set, a date in the future) wait in Review. The same button above the list of discs does it for every disc, each into an album with the disc's name.
 - **Review one by one** changes nothing by itself: Review shows what the camera noted, to apply or dismiss.
-- **The picture is not changed.** A disc photo has no split step, and it is exported as the file it was, in its own format, with your date, place, people and keywords added. Only when you correct its colours or dust is a new JPEG or TIFF made. BMP and GIF pictures are sent as PNG, because they cannot hold a date.
+- **The picture is not changed.** A disc photo has no split step, and it is exported as the file it was, in its own format, with your date, place, people and keywords added. Only when you correct its colours or dust is a new JPEG, TIFF or PNG made. BMP and GIF pictures are sent as PNG, because they cannot hold a date.
 - **Exact copies** are skipped, also when you exported or deleted the photo before. Deleted ones can be brought back with a checkbox. The same picture saved in another size or quality is another file: it comes in and is shown as a possible duplicate.
 - **Damaged photos** come in as far as they were recovered, marked "Partly recovered". When another try or another disc brings the whole file, it takes the damaged one's place, unless you exported the photo already; then it comes in as a new one.
 - **Deleting the disc** keeps the imported photos and videos. The page says when you have exported or deleted all of them, so that the image can go, and how many other files on the disc (documents, music, formats ImmaScan does not know) go with it.
@@ -666,7 +670,7 @@ To stop updates: `systemctl --user disable --now immascan-update.timer`. `docker
 - **"Scanner not found".** A USB scanner plugged into another port gets a new device name. In Settings > Scanners, press "Find it again" or pick its device from the list.
 - **No USB scanner detected.**
   - Check Settings > Drivers & platform: the USB bus must be visible.
-  - The container needs `devices: ["/dev/bus/usb:/dev/bus/usb"]` and a `group_add` with the gid that owns `/dev/bus/usb/*/*` (see [USB scanners](#usb-scanners-sane)).
+  - The container needs the USB bus as a volume, `device_cgroup_rules: ["c 189:* rmw"]` and a `group_add` with the gid that owns `/dev/bus/usb/*/*` (see [USB scanners](#usb-scanners-sane)).
   - Docker Desktop cannot pass USB through.
   - The free SANE backends do not support every scanner; some Epson models need [Epson Scan 2](#epson-scan-2).
 - **"Self-signed certificate" prompt.** This is normal for network scanners. Choose "Trust and add" to trust the certificate for that scanner only.

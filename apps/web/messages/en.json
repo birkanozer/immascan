@@ -45,7 +45,18 @@
     "colourOn": "On: restore the photos",
     "colourOff": "Off: keep the photos as scanned",
     "colourHelp": "Off by default, so originals are kept. You can still turn colour restoration on for a single photo in Review.",
-    "job": "Scan"
+    "job": "Scan",
+    "formatFollow": "As the album: {format}",
+    "formatHint": "The format of the exported file.",
+    "connection": {
+      "checking": "Checking the connection…",
+      "ok": "Connected: {way} ({quality, select, tiff {lossless TIFF} lossless {lossless} other {JPEG, lossy}})",
+      "warning": "Warning:",
+      "fallback": "{missed} {count, plural, one {does} other {do}} not answer, so scans go over {way} ({quality, select, tiff {lossless TIFF} lossless {lossless} other {JPEG, lossy}}).",
+      "none": "The scanner does not answer over any connection: {ways}. Check that it is on and connected.",
+      "blocked": "{format} needs a lossless connection, so this scan will not start. Connect the scanner the lossless way, or choose JPEG for this scan.",
+      "again": "Check again"
+    }
   },
   "scanners": {
     "ways": "Ways to reach this scanner, in the order a scan tries them",
@@ -120,7 +131,8 @@
       "scan": "Scan",
       "import": "Import"
     },
-    "size": "{width} × {height} px"
+    "size": "{width} × {height} px",
+    "instead": "instead of {way}"
   },
   "platform": {
     "thisInstall": "This installation",
@@ -219,8 +231,9 @@
     "privateKeyHint": "Paste an RSA, ECDSA or Ed25519 private key (OpenSSH, PEM or PKCS#8) to log in with it instead of a password. With a key, the password field is the key's passphrase (empty if it has none).",
     "keyStored": "Key stored",
     "provisioned": "Set up in the compose file",
-    "format": "File format",
-    "formats": {"jpeg": "JPEG", "tiff": "TIFF (lossless)"},
+    "format": "Output format",
+    "formats": {"jpeg": "JPEG", "tiff": "TIFF (lossless)", "png": "PNG (lossless)"},
+    "followFormat": "As set for the album or scan",
     "photos": "Photos to export",
     "noPhotos": "No photos are ready yet.",
     "allAlbums": "All albums",
@@ -458,6 +471,7 @@
     "job_cancelled": "A cancelled job cannot be retried.",
     "cancelled": "Cancelled",
     "scanner_unreachable": "The scanner cannot be reached. Check that it is on and on the same network.",
+    "scanner_lossless_unavailable": "The lossless connection to the scanner does not answer, so TIFF or PNG cannot be scanned. Connect the scanner that way, or choose JPEG for this scan.",
     "scanner_busy": "The scanner is busy. Try again in a minute.",
     "scanner_not_ready": "The scanner is not ready. Check its panel for a warning (paper, ink), clear it and try again.",
     "scanner_unsupported": "This scanner is not supported.",
@@ -1007,6 +1021,7 @@
     "name": "Name",
     "presets": "Scan presets",
     "follow": "Not set (scanner and global settings)",
+    "followJpeg": "Not set (JPEG)",
     "on": "On",
     "off": "Off",
     "autoColour": "Automatic colour correction",

@@ -48,6 +48,7 @@ from immascan_api.cleanup import after_export, setting
 from immascan_api.config import Settings
 from immascan_api.db import Db, make_engine, now
 from immascan_api.models import (
+    Album,
     Export,
     ExportHash,
     ExportTarget,
@@ -59,9 +60,10 @@ from immascan_api.models import (
     Photo,
     PhotoFace,
     PhotoOriginal,
+    Scan,
     Video,
 )
-from immascan_api.photo_meta import DEFAULT_ALBUM
+from immascan_api.photo_meta import DEFAULT_ALBUM, Format
 from immascan_api.transports import (
     FolderTransport,
     FtpTransport,
@@ -265,16 +267,19 @@ def export_file(
 ) -> Path:
     """The file to upload, with the photo's date, place, description and keywords written in.
     JPEG: a render.jpg is copied unless a quality is asked for; otherwise `imaging.render`
-    (master + rotation) is encoded. TIFF (lossless): always built from the master and the
+    (master + rotation) is encoded. TIFF and PNG (lossless): always built from the master and the
     settings (`restore.process`, 8-bit sRGB), never from the stored JPEG render. `faces` are the
     named faces (normalised boxes on this oriented image). A disc photo keeps its camera's tags;
     `strip_faces` also takes the names out of those."""
-    ext = ".tif" if fmt == "tiff" else ".jpg"
+    ext = {"tiff": ".tif", "png": ".png"}.get(fmt, ".jpg")
     plain = tmp / f"plain{ext}"
+    # keep="icc": libvips would copy the texts of the master (a caption, an author) into the file
     if fmt == "tiff":
         restore.process(data, photo).tiffsave(
-            str(plain), compression="deflate", predictor="horizontal"
+            str(plain), compression="deflate", predictor="horizontal", keep="icc"
         )
+    elif fmt == "png":
+        restore.process(data, photo).pngsave(str(plain), keep="icc")
     elif photo.render_path and quality is None:  # a render is already a rotated JPEG
         shutil.copyfile(data / photo.render_path, plain)
     else:  # carries the rotation; a master is never rotated itself
@@ -780,7 +785,7 @@ def _send_one(
         _send_video(db, data, line, e, photo, bool(options.get("strip_faces")), template, agreed)
         return
     # shortcut: temp files live in /tmp (tmpfs in the compose example, so RAM; on the data volume in
-    # low-memory mode); a lossless send holds at most two full-size TIFFs there at once. Move it
+    # low-memory mode); a lossless send holds at most two full-size files there at once. Move it
     # under /data for everyone if a Pi runs short.
     with tempfile.TemporaryDirectory(prefix="immascan-export-") as tmp:
         with lowmem.room():  # per photo, not per job: a login need not wait for the uploads
@@ -797,14 +802,14 @@ def _send_one(
                 db.commit()
             content, base = _content(db, photo), filename(template, photo)
             untouched = restore.untouched(photo)  # a disc photo: its file is sent, in its format
-            tiff = options.get("format") == "tiff" and not untouched
+            # a row from before m41 has none: that of its job counts
+            fmt = e.format or options.get("format") or "jpeg"
             strip = bool(options.get("strip_faces"))
             # the names in a disc photo's own tags are compared with ours, so those are passed on
             faces = [] if strip and photo.original is None else named_faces(db, photo.id)
             if untouched:
                 out = original_file(data, photo, Path(tmp), faces, strip)
             else:
-                fmt = "tiff" if tiff else "jpeg"
                 quality = options.get("jpeg_quality")
                 out = export_file(data, photo, quality, db_quality, Path(tmp), faces, fmt, strip)
             if not (photo.phash and photo.dhash) or photo.embedding_model != embeddings.MODEL_ID:
@@ -828,10 +833,9 @@ def _send_one(
         name = name_for(db, line.get(), e, base, out.suffix, master)
         e.remote_ref, e.size = name, out.stat().st_size  # before the send: it may die right after
         db.commit()
-        # Immich drops a second asset with the same ident as a duplicate: the TIFF needs its own
-        ref = line.put(
-            out, name, created=created_at(photo), ident=f"{photo.id}-tiff" if tiff else photo.id
-        )
+        # Immich drops a second asset with the same ident: TIFF and PNG have their own
+        ident = photo.id if untouched or fmt == "jpeg" else f"{photo.id}-{fmt}"
+        ref = line.put(out, name, created=created_at(photo), ident=ident)
         out.unlink()
         if master and not untouched:
             # a tagged copy; the stored master stays untouched
@@ -1096,7 +1100,8 @@ def test_target(target_id: str, db: Db, request: Request) -> TargetTest:
 class Options(BaseModel):
     model_config = ConfigDict(extra="forbid")
     jpeg_quality: int | None = Field(default=None, ge=1, le=100)
-    format: Literal["jpeg", "tiff"] = "jpeg"  # tiff: lossless, made from the master
+    # tiff, png: lossless, made from the master. None: as the scan says, else the album, else JPEG
+    format: Format | None = None
     include_master: bool = False
     strip_faces: bool = False  # no face regions, person names or People keywords in the file
 
@@ -1128,14 +1133,22 @@ class ExportJob(BaseModel):
 def create_exports(body: ExportIn, db: Db) -> ExportJob:
     get_target(db, body.target_id)
     photo_ids = list(dict.fromkeys(body.photo_ids))
-    ok = set(
-        db.scalars(
-            select(Photo.id).where(Photo.id.in_(photo_ids), Photo.status.in_(["ready", "exported"]))
-        )
+    of_album = Album.presets["export_format"].as_string()
+    found = db.execute(
+        select(Photo.id, Photo.media, func.coalesce(Scan.export_format, of_album, "jpeg"))
+        .outerjoin(Scan, Scan.id == Photo.scan_id)
+        .outerjoin(Album, Album.id == Photo.album_id)
+        .where(Photo.id.in_(photo_ids), Photo.status.in_(["ready", "exported"]))
     )
-    if ok != set(photo_ids):
+    formats = {
+        pid: None if media == "video" else body.options.format or its for pid, media, its in found
+    }
+    if formats.keys() != set(photo_ids):
         raise HTTPException(409, "photo_not_ready")
-    rows = [Export(photo_id=pid, target_id=body.target_id) for pid in photo_ids]
+    # fixed here: a retry sends the same, whatever the scan or album says by then
+    rows = [
+        Export(photo_id=pid, target_id=body.target_id, format=formats[pid]) for pid in photo_ids
+    ]
     db.add_all(rows)
     db.flush()
     job = Job(

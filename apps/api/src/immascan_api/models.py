@@ -168,7 +168,16 @@ class Scan(Base):
     album_id: Mapped[str | None] = mapped_column(
         ForeignKey("albums.id", ondelete="SET NULL"), default=None
     )
+    export_format: Mapped[str | None] = mapped_column(String, default=None)  # None: as the album
+    # the way it was scanned, and the first one that was not reachable (`scanners.PathLabel`)
+    path_label: Mapped[str | None] = mapped_column(String, default=None)
+    fallback_from: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[str] = mapped_column(String, default=now)
+
+    @property
+    def file_format(self) -> str:
+        """Of the stored file, which is as received."""
+        return {"jpg": "jpeg", "png": "png"}.get(self.path.rpartition(".")[2], "tiff")
 
 
 class Place(Base):
@@ -463,6 +472,8 @@ class Export(Base):
     # the user's yes to an original that keeps what was taken back, for the next send only: the
     # digest of what the user saw (`exports._digest`)
     agreed: Mapped[str | None] = mapped_column(String, default=None)
+    # fixed when the send is started; None: a video, or a row from before m41
+    format: Mapped[str | None] = mapped_column(String, default=None)
     finished_at: Mapped[str | None] = mapped_column(String, default=None)
 
 

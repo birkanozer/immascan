@@ -2428,3 +2428,165 @@ def test_a_dismissed_value_stays_away_when_the_hint_opens_again(
         original.lat, original.lon = 40.18, 29.06
     hint(app_client, pid, True)
     assert kept(app_client, pid) == {"date": False, "place": True}  # the place was never answered
+
+
+# --- the format of a photo (m41) -----------------------------------------------------------
+
+
+def formats(client: TestClient) -> dict[str, str | None]:
+    with Session(client.app.state.engine) as s:  # type: ignore[attr-defined]
+        return {e.photo_id: e.format for e in s.query(Export)}
+
+
+def prefer(client: TestClient, photo_id: str, scan: str | None, album: str | None) -> str:
+    """The photo's scan and a new album of its own ask for these formats."""
+    presets = {"export_format": album}
+    aid = client.post("/api/albums", json={"name": "A", "presets": presets}).json()["id"]
+    with Session(client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        photo = s.get_one(Photo, photo_id)
+        photo.album_id = aid
+        s.get_one(Scan, photo.scan_id).export_format = scan
+    return str(aid)
+
+
+def test_the_format_is_the_scans_then_the_albums_then_jpeg(
+    app_client: TestClient, root: Path, data_dir: Path
+) -> None:
+    ids = [add_photo(app_client, data_dir) for _ in range(5)]
+    by_scan, by_album, unset, moved, no_album = ids
+    prefer(app_client, by_scan, "jpeg", "tiff")
+    pngs = prefer(app_client, by_album, None, "png")
+    prefer(app_client, unset, None, None)
+    prefer(app_client, moved, None, "tiff")
+    assert app_client.post(f"/api/albums/{pngs}/photos", json={"ids": [moved]}).is_success
+    disc = add_original(app_client, data_dir)
+    tid = folder_target(app_client)
+    run(app_client, data_dir, [*ids, disc], tid)
+    assert formats(app_client) == {
+        by_scan: "jpeg", by_album: "png", unset: "jpeg", moved: "png", no_album: "jpeg",
+        disc: "jpeg",
+    }  # fmt: skip
+    assert len(list((root / "inbox").glob("*.png"))) == 2
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        s.query(Export).delete()
+    run(app_client, data_dir, ids, tid, format="tiff")  # one format for this send
+    assert set(formats(app_client).values()) == {"tiff"}
+    bad = {"photo_ids": ids, "target_id": tid, "options": {"format": "gif"}}
+    assert app_client.post("/api/exports", json=bad).status_code == 422
+
+
+def test_a_video_has_no_format(app_client: TestClient, root: Path) -> None:
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        video = Photo(index=0, rect={}, master_path="", status="ready", media="video")
+        s.add(video)
+        s.flush()
+        pid = video.id
+    body = {"photo_ids": [pid], "target_id": folder_target(app_client)}
+    for options in ({}, {"format": "png"}):
+        assert app_client.post("/api/exports", json=body | {"options": options}).is_success
+        assert formats(app_client) == {pid: None}
+
+
+def test_a_retry_sends_the_format_of_the_first_try(
+    app_client: TestClient, root: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = add_photo(app_client, data_dir)
+    aid = prefer(app_client, pid, None, "png")
+    with monkeypatch.context() as m:
+        dies(m, after="-master.tif")
+        job = run(app_client, data_dir, [pid], folder_target(app_client), include_master=True)
+    presets = {"presets": {"export_format": "tiff"}}
+    assert app_client.patch(f"/api/albums/{aid}", json=presets).is_success
+    run_export(payload(app_client, job))
+    assert names(root) == [f"{OLD}-master.tif", f"{OLD}.png"]
+
+
+@pytest.mark.parametrize(("options", "suffix"), [({"format": "tiff"}, ".tif"), ({}, ".jpg")])
+def test_a_job_from_before_the_format_was_on_the_row(
+    app_client: TestClient, root: Path, data_dir: Path, options: dict[str, str], suffix: str
+) -> None:
+    pid, tid = add_photo(app_client, data_dir), folder_target(app_client)
+    with Session(app_client.app.state.engine) as s, s.begin():  # type: ignore[attr-defined]
+        e = Export(photo_id=pid, target_id=tid)
+        s.add(e)
+        s.flush()
+        export_id = e.id
+    run_export({"export_ids": [export_id], "options": options})
+    assert names(root) == [f"{OLD}{suffix}"]
+
+
+def test_immich_takes_each_format_as_its_own_asset(
+    app_client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, real = FakeImmich(), httpx.Client
+    monkeypatch.setattr(
+        transports.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(fake.handler))
+    )
+    body = {"kind": "immich", "name": "i", "config": {"url": "http://immich.test"}}
+    tid = app_client.post("/api/targets", json=body | {"secret": "key-1"}).json()["id"]
+    pid = add_photo(app_client, data_dir)
+    for fmt, ident, mime in (
+        ("jpeg", pid, b"image/jpeg"), ("tiff", f"{pid}-tiff", b"image/tiff"),
+        ("png", f"{pid}-png", b"image/png"),
+    ):  # fmt: skip
+        run(app_client, data_dir, [pid], tid, format=fmt)
+        sent = fake.uploads[-1].content
+        assert b'name="deviceAssetId"\r\n\r\n' + ident.encode() + b"\r\n" in sent
+        assert b"Content-Type: " + mime in sent
+
+
+@needs_exiftool
+def test_a_png_has_the_pixels_of_the_tiff_and_all_tags(
+    app_client: TestClient, root: Path, data_dir: Path
+) -> None:
+    from test_metadata_export import everything, picture
+
+    scanned = add_photo(
+        app_client, data_dir, date_to="1975-06-01", lat=38.42, lon=-27.13, description="Çay",
+        rotation=90,
+    )  # fmt: skip
+    picture().tiffsave(str(data_dir / "r" / "m.tif"))
+    disc = add_original(app_client, data_dir, colour={"enabled": True})
+    tid = folder_target(app_client)
+    for pid in (scanned, disc):
+        add_name(app_client, pid, "Ayşe")
+        for fmt in ("tiff", "png"):
+            run(app_client, data_dir, [pid], tid, format=fmt)
+        [tiff], [png] = (list((root / "inbox").glob(f"*{x}")) for x in (".tif", ".png"))
+        a, b = (pyvips.Image.new_from_file(str(p)) for p in (tiff, png))
+        assert (a.numpy() == b.numpy()).all() and b.format == "uchar"
+        want, got = everything(tiff, "-n"), everything(png, "-n")
+        for tag in (
+            "ExifIFD:DateTimeOriginal", "GPS:GPSLatitude", "GPS:GPSLatitudeRef",
+            "GPS:GPSLongitude", "GPS:GPSLongitudeRef", "XMP-dc:Subject", "IPTC:Keywords",
+            "XMP-digiKam:TagsList", "XMP-iptcExt:PersonInImage", "XMP-mwg-rs:RegionInfo",
+        ):  # fmt: skip
+            assert got[tag] == want[tag], tag
+        assert got.get("IFD0:Orientation", 1) == 1
+        assert got.get("XMP-dc:Description") == want.get("XMP-dc:Description")
+        png.unlink()
+        tiff.unlink()
+    run(app_client, data_dir, [scanned, disc], tid, format="png", strip_faces=True)
+    files = list((root / "inbox").iterdir())
+    assert len(files) == 2 and not any("Ayşe".encode() in p.read_bytes() for p in files)
+
+
+@needs_exiftool
+@pytest.mark.parametrize("fmt", ["png", "tiff", "jpeg"])
+@pytest.mark.parametrize("suffix", [".png", ".tif", ".jpg"])
+def test_text_in_an_original_does_not_come_back_in_a_corrected_export(
+    app_client: TestClient, root: Path, data_dir: Path, suffix: str, fmt: str
+) -> None:
+    from test_metadata_export import everything, tag_file
+
+    pid = add_original(app_client, data_dir, suffix, colour={"enabled": True})
+    master = next(data_dir.glob(f"photos/disc-0/original-*{suffix}"))
+    texts = {".png": ("PNG:Author", "PNG:Description"), ".tif": ("IFD0:ImageDescription",),
+             ".jpg": ("File:Comment", "IFD0:ImageDescription")}[suffix]  # fmt: skip
+    tag_file(master, *(f"-{t}=Zeynep" for t in texts))
+    assert "Zeynep" in json.dumps(everything(master))
+    add_name(app_client, pid, "Zeynep")
+    run(app_client, data_dir, [pid], folder_target(app_client), format=fmt, strip_faces=True)
+    [out] = (root / "inbox").iterdir()
+    # read back: a PNG holds its texts compressed
+    assert "Zeynep" not in json.dumps(everything(out)) and b"Zeynep" not in out.read_bytes()

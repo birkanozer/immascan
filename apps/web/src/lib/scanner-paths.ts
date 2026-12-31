@@ -1,3 +1,4 @@
+import type {ExportFormat} from './albums';
 import {ApiError} from './api';
 import type {Options, Scanner} from './scan';
 
@@ -39,25 +40,41 @@ export function deviceLabels(detected: {model: string}[]): string[] {
   });
 }
 
-/** What the Scan page says about a finished scan that did not go the preferred way: the label
- * codes of the path used and of the one that was not reachable, and the dpi when it differs from
- * the one asked for. Null when the scan went the first way (or the result has no path info). */
+/** What the Scan page says about a finished scan: the label code of the way it went, after a
+ * fallback the one that was not reachable, and the dpi when it differs from the one asked for.
+ * Null when the result has no path info. */
 export type ScanNote = {used: PathLabel; failed: PathLabel | null; dpi: number | null};
 
 export function scanNote(payload: Record<string, unknown> | undefined, preferred: PathLabel | undefined): ScanNote | null {
   const used = payload?.path_label;
-  if (!payload?.fallback_reason || !isLabel(used)) return null;
+  if (!payload || !isLabel(used)) return null;
   // the scan names the path that failed; older results fall back to today's preferred path
-  const failedLabel = payload.failed_label;
-  if (isLabel(failedLabel)) preferred = failedLabel;
+  const failed = payload.fallback_reason ? (isLabel(payload.failed_label) ? payload.failed_label : preferred) : undefined;
   const asked = payload.dpi;
   const got = payload.resolution_used;
   return {
     used,
-    failed: preferred && preferred !== used ? preferred : null,
+    failed: failed && failed !== used ? failed : null,
     dpi: typeof got === 'number' && typeof asked === 'number' && got !== asked ? got : null,
   };
 }
+
+/** `GET /scanners/{id}/connection`: the way that answers now and the better ones that do not. */
+export type Connection = {active: PathLabel | null; lossless: boolean; missed: PathLabel[]; lossless_way: boolean};
+
+export type ConnectionState =
+  | {kind: 'ok' | 'fallback'; way: PathLabel; quality: 'tiff' | 'lossless' | 'lossy'; missed: PathLabel[]}
+  | {kind: 'none'; missed: PathLabel[]};
+
+export function connectionState({active, lossless, missed}: Connection): ConnectionState {
+  if (!active) return {kind: 'none', missed};
+  const quality = !lossless ? 'lossy' : active.startsWith('epsonscan2_') ? 'tiff' : 'lossless';
+  return {kind: missed.length ? 'fallback' : 'ok', way: active, quality, missed};
+}
+
+/** True when the API would refuse the scan now: TIFF or PNG wanted, a lossless way exists, a lossy one answers. */
+export const blocksScan = (c: Connection | undefined, format: ExportFormat) =>
+  format !== 'jpeg' && !!c && c.lossless_way && c.active !== null && !c.lossless;
 
 /** The way Settings offers to repair (a replugged USB scanner): the one the API names, in the
  * options when another way still answers, in the 409 when every way failed. */

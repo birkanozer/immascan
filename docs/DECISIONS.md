@@ -112,3 +112,6 @@ One line per decision, newest last.
 - 2026-12-24 (m40): the one exception to "a good sector never changes": the film tracks of a disc read before m40 were zeros marked good and are set to unread once, before their first film sector comes.
 - 2026-12-24 (m40): a film with doubtful streams or clocks leaves as the original `.mpg`, because equal packets do not prove that an MP4 of it plays right.
 - 2026-12-24 (m40): reading each film sector several times and voting is not built: a third fewer wrong bytes on one real disc, for many times the reading time (BACKLOG).
+- 2026-12-31 (m41): the output format belongs to the exported file, not to the stored scan: scan choice, else album, else JPEG; fixed on the `exports` row at the start of a send, so a retry does not change it.
+- 2026-12-31 (m41): with TIFF or PNG in effect a scan is refused rather than taken over a JPEG-only way, but only for a scanner that has a lossless way.
+- 2026-12-31 (m41): USB reaches the container as a bind mount plus `device_cgroup_rules` (189), not `devices:`, which copies the nodes once at the start and misses a replugged scanner.

@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test';
-import {autoSplit} from './albums';
+import {autoSplit, effectiveFormat} from './albums';
 import {colourChoice, colourValue, importable, jobActive, lossyOnly, commonFile, fileFor, hasSupporting, lowDpi, newestDownloads, pickDpi, unsupportedBy, startDpi, startMode, startScanner, workerMissing} from './scan';
 
 describe('scanner presets', () => {
@@ -117,4 +117,10 @@ describe('model support', () => {
       {name: 'C', usb: null, releases: null},
       {name: 'D', usb: 'z', releases: []}, // a printer or a model newer than the list
     ])).toEqual(['A']));
+});
+
+test('effectiveFormat: the scan, else the album, else JPEG', () => {
+  expect(effectiveFormat('png', 'tiff')).toBe('png');
+  expect(effectiveFormat(null, 'tiff')).toBe('tiff');
+  expect(effectiveFormat(null, null)).toBe('jpeg');
 });

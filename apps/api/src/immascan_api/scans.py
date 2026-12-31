@@ -16,10 +16,14 @@ from immascan_api.db import Db, make_engine, new_id
 from immascan_api.imaging import open_image
 from immascan_api.jobs import HANDLERS, JobError, JobLost, JobOut, owns
 from immascan_api.models import Album, Job, JobStatus, Scan, Scanner, ScannerPath, Setting
+from immascan_api.photo_meta import Format
 from immascan_api.scanners import (
+    PathLabel,
     get_scanner,
     http_error,
+    is_lossless,
     is_unreachable,
+    lossless_ways,
     options_for,
     ordered_paths,
     path_label,
@@ -41,6 +45,10 @@ class ScanOut(BaseModel):
     height: int
     bit_depth: int | None
     status: str
+    export_format: Format | None  # None: as the album
+    file_format: Format  # of the stored scan
+    path_label: PathLabel | None  # the way it went; None: an import, or from before m41
+    fallback_from: PathLabel | None  # the first way that was not reachable
     created_at: str
 
 
@@ -55,6 +63,7 @@ class ScanRequest(BaseModel):
     mode: Literal["color", "gray", "lineart"]
     auto_colour: bool | None = None  # this scan's choice; None follows the setting
     album_id: str | None = None  # None or "default": the Default album
+    export_format: Format | None = None  # None: as the album
 
 
 def save_scan(
@@ -68,6 +77,9 @@ def save_scan(
     scan_id: str | None = None,
     auto_colour: bool | None = None,
     album_id: str | None = None,
+    export_format: str | None = None,
+    path_label: str | None = None,
+    fallback_from: str | None = None,
     job: dict[str, Any] | None = None,
 ) -> Scan:
     """Record the image at `path` (inside `data`) as a new scan. Only the header is read.
@@ -87,6 +99,9 @@ def save_scan(
         auto_colour=auto_colour,
         # an album deleted since the request leaves the scan in Default, not a failed insert
         album_id=album_id if album_id and db.get(Album, album_id) else None,
+        export_format=export_format,
+        path_label=path_label,
+        fallback_from=fallback_from,
     )
     if scan_id:
         scan.id = scan_id
@@ -185,7 +200,8 @@ def _record_job_meta(db: Session, payload: dict[str, Any], meta: dict[str, Any])
 
 
 def scan_job(payload: dict[str, Any]) -> None:
-    """Job handler (worker process): scan, store the bytes as received, insert the row."""
+    """Job handler (worker process): scan, store the bytes as received, insert the row.
+    A job with `lossless` never goes over a JPEG-only way of a scanner that has a lossless one."""
     settings = Settings.from_env()
     dpi, mode = int(payload["dpi"]), str(payload["mode"])
     engine = make_engine(settings.data / "immascan.db")
@@ -196,6 +212,8 @@ def scan_job(payload: dict[str, Any]) -> None:
             paths = ordered_paths(db, scanner.id)
             if not paths:
                 raise JobError("scanner_not_found")
+            ways = lossless_ways(paths) if payload.get("lossless") else paths
+            skipped = len(ways) < len(paths)
             # the id comes with the job, so the Scan page can open this scan once it is done
             scan_id = str(payload.get("scan_id") or new_id())
             if (saved := db.get(Scan, scan_id)) is not None:  # a re-run after the scan was saved
@@ -208,11 +226,12 @@ def scan_job(payload: dict[str, Any]) -> None:
             failed_label: str | None = None
             last_err: JobError | None = None
             used_kind: str | None = None
+            used_label: str | None = None
             used_stored: dict[str, Any] = {}
             used_dpi = dpi
             live_caps: dict[str, Any] | None = None
             path: Path | None = None
-            for way in paths:
+            for way in ways:
                 state: dict[str, Any] = {"dpi": dpi, "caps": None}
                 # read now: a commit during the scan expires `way`, and the way may be removed
                 kind, label, stored = way.kind, path_label(way), way.capabilities or {}
@@ -247,6 +266,10 @@ def scan_job(payload: dict[str, Any]) -> None:
                 ) -> None:
                     _s["caps"] = caps
                     sync_escl_serial(db, _way, caps)
+                    # what is stored may be out of date; the device has no job yet
+                    now_jpeg = escl.LOSSLESS.isdisjoint(caps["formats"])
+                    if payload.get("lossless") and is_lossless(_way) and now_jpeg:
+                        raise JobError("scanner_lossless_unavailable")
 
                 try:
                     if kind == "sane":
@@ -269,7 +292,7 @@ def scan_job(payload: dict[str, Any]) -> None:
                             pick_dpi=_pick_dpi,
                             on_started=_on_started,
                         )
-                    used_kind, used_stored = kind, stored
+                    used_kind, used_label, used_stored = kind, label, stored
                     used_dpi = int(state["dpi"])
                     live_caps = state["caps"]
                     break
@@ -280,6 +303,8 @@ def scan_job(payload: dict[str, Any]) -> None:
                         fallback_reason, failed_label = str(e), label
                     last_err = e
             if path is None or used_kind is None:
+                if skipped:
+                    raise JobError("scanner_lossless_unavailable")
                 assert last_err is not None
                 raise last_err
             try:
@@ -298,6 +323,9 @@ def scan_job(payload: dict[str, Any]) -> None:
                     scan_id=scan_id,
                     auto_colour=payload.get("auto_colour"),
                     album_id=payload.get("album_id"),
+                    export_format=payload.get("export_format"),
+                    path_label=used_label,
+                    fallback_from=failed_label,
                     job=payload,
                 )
             except Exception as e:  # not a usable image, a lost job, a way removed mid-scan
@@ -317,14 +345,18 @@ HANDLERS["scan"] = scan_job
 @router.post("", status_code=202)
 def start_scan(body: ScanRequest, db: Db) -> JobOut:
     scanner = get_scanner(db, body.scanner_id)
+    album_id = photo_meta.album_ref(db, body.album_id)
+    album = db.get(Album, album_id) if album_id else None
+    wanted = body.export_format or ((album and album.presets) or {}).get("export_format")
+    lossless = wanted in ("tiff", "png")
     try:
-        opts = options_for(db, scanner, check_missing=False)
+        opts = options_for(db, scanner, check_missing=False, lossless=lossless)
     except JobError as e:
         raise http_error(e) from e
     if body.dpi not in opts["resolutions"] or body.mode not in opts["modes"]:
         raise HTTPException(422, "invalid_scan_options")
-    album_id = photo_meta.album_ref(db, body.album_id)
-    job = Job(kind="scan", payload=body.model_dump() | {"scan_id": new_id(), "album_id": album_id})
+    ours = {"scan_id": new_id(), "album_id": album_id, "lossless": lossless}
+    job = Job(kind="scan", payload=body.model_dump() | ours)
     db.add(job)
     db.commit()
     return JobOut.model_validate(job)

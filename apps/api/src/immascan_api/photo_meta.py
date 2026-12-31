@@ -13,6 +13,8 @@ from immascan_api.models import Album, Photo, PhotoOriginal, Place
 
 DEFAULT_ALBUM = "default"  # the API's id for the built-in Default album (album_id IS NULL)
 
+Format = Literal["jpeg", "tiff", "png"]  # of the files that are exported
+
 Lat = Annotated[float, Field(ge=-90, le=90)]
 Lon = Annotated[float, Field(ge=-180, le=180)]
 

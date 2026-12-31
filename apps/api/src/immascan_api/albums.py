@@ -14,7 +14,7 @@ from immascan_api import cleanup, photo_meta, photos, restore
 from immascan_api.auth import require_session
 from immascan_api.db import Db
 from immascan_api.models import Album, Photo, Scan, Scanner
-from immascan_api.photo_meta import DEFAULT_ALBUM, NO_DATE, DateIn, PlaceIn
+from immascan_api.photo_meta import DEFAULT_ALBUM, NO_DATE, DateIn, Format, PlaceIn
 
 router = APIRouter(prefix="/api/albums", tags=["albums"], dependencies=[Depends(require_session)])
 
@@ -34,6 +34,7 @@ class AlbumPresets(BaseModel):
     keep_tone: restore.KeepTone | None = None  # None follows the global setting
     auto_split: bool | None = None
     disc_colour: bool | None = None  # correct the colours of disc photos; None: off
+    export_format: Format | None = None  # None: JPEG
 
 
 class AlbumIn(photo_meta.MetaIn):

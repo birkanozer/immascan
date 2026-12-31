@@ -4,6 +4,7 @@ import {useLocale, useTranslations} from 'next-intl';
 import {useId, useState} from 'react';
 import {useAlbumName} from '@/components/album-picker';
 import {Err} from '@/components/err';
+import {FormatSelect} from '@/components/format-select';
 import {ColourSelect, DefaultPresetSelect, KeepToneSelect} from '@/components/colour-select';
 import {Help} from '@/components/help';
 import {PlaceField} from '@/components/place-field';
@@ -139,6 +140,7 @@ function AlbumCard({album, scanners}: {album: Album; scanners: Scanner[]}) {
           <KeepToneSelect follow={t('albums.follow')} value={presets.keep_tone} onChange={(v) => set({keep_tone: v})} />
           <TriSelect label={t('albums.autoSplit')} value={presets.auto_split} onChange={(v) => set({auto_split: v})} />
           <DiscColour value={presets.disc_colour} onChange={(v) => set({disc_colour: v})} />
+          <FormatSelect follow={t('albums.followJpeg')} value={presets.export_format} onChange={(f) => set({export_format: f})} />
         </div>
         <h3>{t('albums.bulk')}</h3>
         <p>
