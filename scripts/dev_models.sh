@@ -27,7 +27,7 @@ fetch face_recognition_sface_2021dec.onnx \
     https://github.com/opencv/opencv_zoo/raw/26cc381e/models/face_recognition_sface/face_recognition_sface_2021dec.onnx \
     0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79
 fetch migan_pipeline_v2.onnx \
-    https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/migan_pipeline_v2.onnx \
+    https://huggingface.co/andraniksargsyan/migan/resolve/1538c135034b8cfe7a8472f34d09c8a5a45b17a7/migan_pipeline_v2.onnx \
     6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b
 fetch dinov2_with_registers_small_quantized.onnx \
     https://huggingface.co/onnx-community/dinov2-with-registers-small/resolve/ec7abea1a8757ec4f9f7b26399d31234ffaa6e6a/onnx/model_quantized.onnx \

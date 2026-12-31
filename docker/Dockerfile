@@ -33,7 +33,7 @@ FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc63287082
 RUN mkdir /weights && python - <<'EOF'
 import hashlib, urllib.request
 sface = "https://github.com/opencv/opencv_zoo/raw/26cc381e/models/face_recognition_sface/"
-migan = "https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/"
+migan = "https://huggingface.co/andraniksargsyan/migan/resolve/1538c135034b8cfe7a8472f34d09c8a5a45b17a7/"
 migan_repo = "https://github.com/Picsart-AI-Research/MI-GAN/raw/2b793c5ece43f4253e32d4afc257120a5deed6f5/"
 dino = "https://huggingface.co/onnx-community/dinov2-with-registers-small/resolve/ec7abea1a8757ec4f9f7b26399d31234ffaa6e6a/onnx/"
 dino_repo = "https://raw.githubusercontent.com/facebookresearch/dinov2/7764ea0f912e53c92e82eb78a2a1631e92725fc8/"

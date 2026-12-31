@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [v1.33.1] - 2026-12-31
+
+### Fixed
+
+- The images of v1.33.0 could not be built, because the download address of the MI-GAN model had changed. The model file is the same. Everything listed under v1.33.0 comes with this version.
+
 ## [v1.33.0] - 2026-12-31
 
 ### Added
