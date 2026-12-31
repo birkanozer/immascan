@@ -19,6 +19,7 @@
 ### m39-ripper-macos — macOS agent, code signing last · status: designed
 
 ## Fixes
+- Browser download (m42), left out: videos (an original that keeps something the user took back needs a yes, which today lives on the `exports` row); the prepared files of a photo that is deleted meanwhile stay until the 6-hour sweep.
 - Scanner connection line (m41), rare cases: with two eSCL ways, the JPEG-only one first, the Scan page warns that a TIFF/PNG scan will not start although it does; Epson Scan 2 may list a configured network scanner that is switched off, and the page would then call it connected (check with a device).
 - Real optical drive trial of m35: done with one drive (Slimtype DS8A4S, USB) and one damaged Video CD. Still open, when the user has more discs: a healthy disc, a multi-session CD, an open CD, a DVD; then correct the sense-code handling and the two empty end sectors of track-at-once CDs. How to read the result: `apps/ripper/CLAUDE.md`, `docker compose logs -t ripper`.
 - Disc reader: a drive let the Form 2 padding of sectors 0-15 through a normal read (2026-12-23, handled at the start of data tracks). Open: whether a drive does the same with Form 2 sectors that have content, elsewhere on the disc; they would count as good, cut to 2048 bytes.

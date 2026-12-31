@@ -7,10 +7,12 @@ import {api} from '@/lib/api';
 import {errorKey} from '@/lib/errors';
 import {type ExportFormat, useAlbums} from '@/lib/albums';
 import {canRetry, inFlight, JOB_KEY, onlyHeld, type SendSummary, summary} from '@/lib/export';
+import {downloadBlock, DOWNLOAD_KEY, MAX_DOWNLOAD, nextPhotos, offerNext, readKept, targetValue, THIS_COMPUTER} from '@/lib/photo-download';
 import {useAlbumName} from './album-picker';
 import {useDiscText} from './disc-text';
 import {FormatSelect} from './format-select';
 import {useTargets} from './export-targets';
+import {PhotoDownload} from './photo-download';
 
 type Candidate = {
   id: string;
@@ -26,10 +28,22 @@ type Candidate = {
 
 const SHOWN = 200; // photos listed before "Show all"
 
-const subscribeJob = (cb: () => void) => {
-  window.addEventListener(JOB_KEY, cb);
-  return () => window.removeEventListener(JOB_KEY, cb);
-};
+/** A job id the tab keeps, so what the page shows of it survives a reload (the server render sees none). */
+function useKeptJob(key: string) {
+  const id = useSyncExternalStore(
+    (cb) => {
+      window.addEventListener(key, cb);
+      return () => window.removeEventListener(key, cb);
+    },
+    () => sessionStorage.getItem(key),
+    () => null,
+  );
+  const keep = (jobId: string) => {
+    sessionStorage.setItem(key, jobId);
+    window.dispatchEvent(new Event(key));
+  };
+  return [id, keep] as const;
+}
 
 export function ExportSend() {
   const t = useTranslations();
@@ -51,8 +65,10 @@ export function ExportSend() {
   const [quality, setQuality] = useState('');
   const [includeMaster, setIncludeMaster] = useState(false);
   const [stripFaces, setStripFaces] = useState(false);
-  // the running job survives a reload (and the server render sees none)
-  const jobId = useSyncExternalStore(subscribeJob, () => sessionStorage.getItem(JOB_KEY), () => null);
+  const [jobId, keepJob] = useKeptJob(JOB_KEY);
+  const [keptDownload, keepDownload] = useKeptJob(DOWNLOAD_KEY);
+  const asked = readKept(keptDownload); // the download shown, and what it holds
+  const [downloaded, setDownloaded] = useState<ReadonlySet<string>>(new Set()); // by this page
 
   const jpeg = format === null || format === 'jpeg'; // quality counts for the photos sent as JPEG
   const list = candidates.data ?? [];
@@ -60,26 +76,27 @@ export function ExportSend() {
   const chosen = list.filter((c) => selected.has(c.id));
   const videos = chosen.filter((c) => c.media === 'video');
   const looking = videos.filter((c) => c.looking).length;
-  const target = targetId || targets.data?.[0]?.id || '';
+  const target = targetValue(targetId, targets.data?.map((x) => x.id) ?? null, targets.isPending);
+  const here = target === THIS_COMPUTER;
+  const blocked = here ? downloadBlock(chosen) : null;
+  const next = here && offerNext(blocked, downloaded) ? nextPhotos(list, downloaded) : [];
+  const sending = target !== '' && !here; // to a saved target; neither while the targets load
   const label = (c: Candidate) =>
     `${c.date_text ?? c.date_from ?? t('export.undated')} · ${c.place_name ?? ''} #${c.index + 1}${c.media === 'video' ? ` · ${t('export.video')}` : ''}`;
 
+  const options = {
+    format,
+    jpeg_quality: jpeg && quality ? Number(quality) : null,
+    include_master: includeMaster,
+    strip_faces: stripFaces,
+  };
   const start = useMutation({
-    mutationFn: () =>
-      api<{job_id: string}>('/exports', 'POST', {
-        photo_ids: [...selected],
-        target_id: target,
-        options: {
-          format,
-          jpeg_quality: jpeg && quality ? Number(quality) : null,
-          include_master: includeMaster,
-          strip_faces: stripFaces,
-        },
-      }),
-    onSuccess: (r) => {
-      sessionStorage.setItem(JOB_KEY, r.job_id);
-      window.dispatchEvent(new Event(JOB_KEY));
-    },
+    mutationFn: () => api<{job_id: string}>('/exports', 'POST', {photo_ids: [...selected], target_id: target, options}),
+    onSuccess: (r) => keepJob(r.job_id),
+  });
+  const prepare = useMutation({
+    mutationFn: (ids: string[]) => api<{job_id: string}>('/downloads', 'POST', {photo_ids: ids, options}),
+    onSuccess: (r, ids) => keepDownload(JSON.stringify({job: r.job_id, ids})),
   });
   const job = useQuery({
     queryKey: ['job', jobId],
@@ -159,7 +176,8 @@ export function ExportSend() {
       <h3>{t('export.options')}</h3>
       <label>
         {t('export.target')}
-        <select value={target} onChange={(e) => setTargetId(e.target.value)}>
+        <select value={target} disabled={!target} onChange={(e) => setTargetId(e.target.value)}>
+          {target && <option value={THIS_COMPUTER}>{t('export.thisComputer')}</option>}
           {targets.data?.map((x) => (
             <option key={x.id} value={x.id}>
               {x.name}
@@ -168,8 +186,8 @@ export function ExportSend() {
         </select>
       </label>
       <FormatSelect follow={t('export.followFormat')} value={format} onChange={setFormat} />
-      {videos.length > 0 && <p className="hint">{t('export.videos')}</p>}
-      {looking > 0 && <p className="hint">{t('export.looking', {count: looking})}</p>}
+      {sending && videos.length > 0 && <p className="hint">{t('export.videos')}</p>}
+      {sending && looking > 0 && <p className="hint">{t('export.looking', {count: looking})}</p>}
       {jpeg && (
         <label>
           {t('export.quality')}
@@ -188,12 +206,51 @@ export function ExportSend() {
           {t('export.stripFaces')}
         </span>
       </label>
-      {stripFaces && videos.length > 0 && <p className="hint">{t('export.stripVideos')}</p>}
+      {sending && stripFaces && videos.length > 0 && <p className="hint">{t('export.stripVideos')}</p>}
       {chosen.some((c) => c.digital && c.media !== 'video') && <p className="hint">{t('export.originals')}</p>}
-      <Err error={start.error} />
-      <button type="button" className="btn primary" disabled={!target || selected.size === 0 || start.isPending} onClick={() => start.mutate()}>
-        {t('export.send')}
-      </button>
+      <Err error={here ? prepare.error : start.error} />
+      {!target ? (
+        <button type="button" className="btn primary" disabled>
+          {t('app.loading')}
+        </button>
+      ) : here ? (
+        <div className="row">
+          <button
+            type="button"
+            className="btn primary"
+            aria-describedby={blocked ? 'download-blocked' : undefined}
+            disabled={blocked !== null || prepare.isPending}
+            onClick={() => prepare.mutate(chosen.map((c) => c.id))}
+          >
+            {t('export.prepare')}
+          </button>
+          {blocked && (
+            <span id="download-blocked">{t(`export.blocked.${blocked}`, {max: MAX_DOWNLOAD})}</span>
+          )}
+          {next.length > 0 && (
+            <button type="button" className="btn" onClick={() => setPicked(new Set(next))}>
+              {t('export.selectNext', {count: next.length})}
+            </button>
+          )}
+        </div>
+      ) : (
+        <button type="button" className="btn primary" disabled={selected.size === 0 || start.isPending} onClick={() => start.mutate()}>
+          {t('export.send')}
+        </button>
+      )}
+      {asked && (
+        <PhotoDownload
+          key={asked.job}
+          jobId={asked.job}
+          label={(id) => {
+            const c = list.find((x) => x.id === id);
+            return c ? label(c) : id;
+          }}
+          onDownload={(failed) => {
+            setDownloaded(new Set([...downloaded, ...asked.ids.filter((id) => !failed.includes(id))]));
+          }}
+        />
+      )}
       <Err error={retry.error} />
       {jobId && sent && count && (
         <div>

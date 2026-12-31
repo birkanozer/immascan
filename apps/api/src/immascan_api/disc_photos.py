@@ -335,21 +335,6 @@ class _File:
         state[f"videos_{what}" if self.parts else what] += 1
 
 
-def _is_full(e: BaseException) -> bool:
-    if isinstance(e, OperationalError):
-        return "disk is full" in str(e)
-    return isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT)
-
-
-def _sync(path: Path) -> None:
-    """A file's bytes, or a folder's names, are on the disk after this."""
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def _set_error(db: Session, disc_id: str, error: str | None, *where: ColumnElement[bool]) -> None:
     """By hash (`_File.rows`), not by row: an index replaces the rows, and a photo can be listed
     twice."""
@@ -770,7 +755,7 @@ class _Import:
                 try:
                     f.error = self.copy(image, f)
                 except OSError as e:
-                    if _is_full(e):
+                    if disc_store.is_full(e):
                         raise
                     f.error = self.failed(e)
         raw = {f.id: self.work / f"{f.id}.raw" for f in files if not (f.error or f.parts)}
@@ -1015,7 +1000,7 @@ class _Import:
             if f.error == "too_large" and lowmem.active():
                 f.error = TOO_LARGE_LOWMEM
         except Exception as e:
-            if _is_full(e):
+            if disc_store.is_full(e):
                 raise
             f.error = self.failed(e)
         return None
@@ -1031,13 +1016,13 @@ class _Import:
             source = folder / f"source-{f.sha256[:12]}.{fmt}"
             raw.rename(source)
             fmt = "png"
-            _sync(master)
+            disc_store.sync(master)
         else:
             suffix = next(s for s, name in decode.FORMATS.items() if name == fmt)
             master = folder / f"{stem}{suffix}"
             raw.rename(master)
-        _sync(preview)
-        _sync(folder)
+        disc_store.sync(preview)
+        disc_store.sync(folder)
         photo, original = self.photo(f, shot)
         if f.swaps:
             with Session(self.engine) as db:
@@ -1059,8 +1044,8 @@ class _Import:
                 raise _Later
             made = video_import.make(self.raw(f), folder, f.path, f.sha256, not f.damaged_bytes)
         self.mark([])  # a restart from here on is not its fault either
-        _sync(folder / "preview.jpg")
-        _sync(folder)
+        disc_store.sync(folder / "preview.jpg")
+        disc_store.sync(folder)
         f.tags = made.tags
         photo, original = self.photo(f, originals.Picture("jpeg", *made.shown, 1))
         photo.media, photo.video, photo.colour = "video", made.row, {"enabled": False}
@@ -1081,11 +1066,11 @@ class _Import:
             self.lay_beside(f, folder, self.data / "photos" / str(f.old))
             return
         (self.work / f"{f.id}.moved").touch()  # see `_sweep`
-        _sync(self.work)
+        disc_store.sync(self.work)
         photos = self.data / "photos"
         photos.mkdir(exist_ok=True)
         folder.rename(photos / f.id)
-        _sync(photos)
+        disc_store.sync(photos)
 
     def lay_beside(self, f: _File, folder: Path, home: Path) -> None:
         """Before an exchange: the new files next to the old ones, which stay as they are, and the
@@ -1093,15 +1078,15 @@ class _Import:
         if f.sha256[:12] == f.old_sha256[:12]:  # made to collide: it would overwrite the old file
             raise decode.Unusable("unreadable")
         (self.work / f"{f.old}.swap").touch()
-        _sync(self.work)
+        disc_store.sync(self.work)
         kept = self.work / "kept.jpg"
         shutil.copyfile(home / "preview.jpg", kept)
-        _sync(kept)
+        disc_store.sync(kept)
         kept.rename(home / f"preview-{f.old_sha256[:12]}.jpg")  # all of it or nothing
         for new in folder.iterdir():
             name = f"preview-{f.sha256[:12]}.jpg" if new.name == "preview.jpg" else new.name
             new.rename(home / name)
-        _sync(home)
+        disc_store.sync(home)
 
     def swap(self, db: Session, f: _File, new: Photo) -> None:
         """The exchange, inside the transaction that says so: the old photo with the new file.
@@ -1296,7 +1281,7 @@ def import_job(payload: dict[str, Any]) -> None:
                 work.give_up()
             except OSError, OperationalError:  # the disk is full: `import_failed` settles it
                 log.warning("disc %s: import not cleaned up", work.disc_id)
-            if _is_full(e):
+            if disc_store.is_full(e):
                 raise JobError("disk_full") from e
             raise
     except _Over:

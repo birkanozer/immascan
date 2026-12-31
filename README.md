@@ -55,7 +55,7 @@ A shoebox of prints is a weekend of cropping, rotating and typing dates into a p
 - **People.** Local face detection and recognition, life stages from a birth date (a year, a month and year, or a full date), suggestions, and automatic tags for clear matches that you confirm.
 - **Duplicates.** Image hashes plus an image embedding catch rescans that are turned, cropped a little or recoloured, including photos exported earlier.
 - **Albums and gallery.** Albums with their own scan presets and a date and place for their photos. The gallery shows finished photos as they will be exported.
-- **Export with metadata.** EXIF/XMP/IPTC (date, GPS, description, keywords, face regions) to a folder, SMB, FTP/FTPS, SFTP or Immich. A photo counts as exported only after the target confirms it.
+- **Export with metadata.** EXIF/XMP/IPTC (date, GPS, description, keywords, face regions) to a folder, SMB, FTP/FTPS, SFTP or Immich, or as a download in the browser. A photo counts as exported only after the target confirms it.
 - **Made for small hardware.** An arm64 image for Raspberry Pi 4/5, full-resolution work through pyvips instead of in-memory arrays, and an optional worker container that keeps heavy jobs away from the web UI.
 - English and Turkish UI, light and dark theme (follows the system), keyboard operable.
 
@@ -363,7 +363,9 @@ The **Gallery** shows ready and exported photos as they will be sent, by album; 
 
 ### 7. Export
 
-On the **Export** page, add a target once:
+**Without a target:** choose "This computer (download)" on the **Export** page to download the ticked photos in the browser, up to 50 at once. The app prepares the files and then shows a Download link: one file as it is, more as one ZIP. The format, master and names options below apply here too. The prepared files are removed after about 6 hours. A download does not count as an export, because the app cannot know that your browser saved the file: the photos stay "ready", and cleanup does not remove them. Videos cannot be downloaded this way yet.
+
+To send photos somewhere else, add a target once:
 
 - **Folder:** a folder below the mounted export folder (`./export`). If `./export` is not mounted, the page says so.
 - **SMB share**, **FTP / FTPS**, **SFTP**: for SFTP the host key is pinned on first connect and shown. SFTP can log in with a private key instead of a password: paste an RSA, ECDSA or Ed25519 key in OpenSSH, PEM or PKCS#8 form (what `ssh-keygen` makes works). DSA keys and security-key types (`ed25519-sk`, `ecdsa-sk`) are refused. With a key, the password field is the key's passphrase; leave it empty if the key has none.

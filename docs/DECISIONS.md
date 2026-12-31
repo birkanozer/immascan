@@ -115,3 +115,5 @@ One line per decision, newest last.
 - 2026-12-31 (m41): the output format belongs to the exported file, not to the stored scan: scan choice, else album, else JPEG; fixed on the `exports` row at the start of a send, so a retry does not change it.
 - 2026-12-31 (m41): with TIFF or PNG in effect a scan is refused rather than taken over a JPEG-only way, but only for a scanner that has a lossless way.
 - 2026-12-31 (m41): USB reaches the container as a bind mount plus `device_cgroup_rules` (189), not `devices:`, which copies the nodes once at the start and misses a replugged scanner.
+- 2026-12-31 (m42): a browser download is not an export: it sets no status and writes no `exports`, hash or known-file row, because the server cannot know that the browser saved the file and cleanup deletes exported photos.
+- 2026-12-31 (m42): download files are made by a job in `data/downloads/` (`data/work/` is emptied by the video scan) and the ZIP is streamed from them, so nothing is on disk twice; removed after 6 hours.

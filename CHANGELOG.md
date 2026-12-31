@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [v1.34.0] - 2026-12-31
+
+### Added
+
+- **Download in the browser:** the Export page can now give you the photos directly, without a target: choose "This computer (download)", up to 50 photos at once. One file comes as it is, more as one ZIP. The output format, JPEG quality, master and names options work as for an export. Downloaded photos stay "ready", so cleanup never removes them because of a download. Videos are not part of it yet.
+
+### Fixed
+
+- With no export target set up, the Export button was off without saying why.
+
 ## [v1.33.1] - 2026-12-31
 
 ### Fixed

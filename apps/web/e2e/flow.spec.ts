@@ -83,6 +83,19 @@ test('import, split, review, ready, export, exiftool read-back', async ({page}) 
   await page.getByRole('button', {name: /Mark 2 selected ready/}).click();
   await expect(page.getByText('Nothing to review.')).toBeVisible();
 
+  // no target yet: download both in the browser, as one ZIP; they stay ready
+  await page.getByRole('link', {name: 'Export', exact: true}).click();
+  await expect(page.getByRole('combobox', {name: 'Target'})).toHaveValue('this-computer');
+  await page.getByRole('button', {name: 'Prepare download'}).click();
+  const link = page.getByRole('link', {name: /^Download/});
+  await expect(link).toBeVisible({timeout: 90_000});
+  const [zip] = await Promise.all([page.waitForEvent('download'), link.click()]);
+  expect(zip.suggestedFilename()).toMatch(/^immascan-\d{8}-\d{4}\.zip$/);
+  await zip.saveAs(join(work, 'download.zip'));
+  const listed = execFileSync('python3', ['-c', 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print("\\n".join(z.namelist()))', join(work, 'download.zip')]);
+  expect(listed.toString().trim().split('\n').filter((f) => f.endsWith('.jpg'))).toHaveLength(2);
+  expect((await (await page.request.get('/api/photos?status=ready')).json()).items).toHaveLength(2);
+
   // export to a folder target
   await page.getByRole('link', {name: 'Export', exact: true}).click();
   await page.getByLabel('Type').selectOption('Folder');

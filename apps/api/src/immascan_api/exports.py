@@ -309,6 +309,54 @@ def original_file(
     )
 
 
+def decide_colour(db: Session, data: Path, photo: Photo) -> None:
+    """The colour choice of a disc photo that `photo_analyse` has not come to yet. Commits."""
+    if photo.original and photo.colour is None:
+        pick = restore.pick_colour(db, data, photo)
+        # take the write lock, then look again: the user may have chosen meanwhile
+        db.execute(update(Photo).where(Photo.id == photo.id).values(id=photo.id))
+        db.refresh(photo)
+        if photo.colour is None:
+            photo.colour = pick
+        db.commit()
+
+
+def picture_file(
+    db: Session,
+    data: Path,
+    photo: Photo,
+    options: dict[str, Any],
+    fmt: str,
+    db_quality: int,
+    tmp: Path,
+) -> tuple[Path, list[metadata.Face], bool]:
+    """The file that goes out for a photo, the faces written into it, and whether it is the
+    disc file itself (`restore.untouched`)."""
+    untouched = restore.untouched(photo)  # a disc photo: its file is sent, in its format
+    strip = bool(options.get("strip_faces"))
+    # the names in a disc photo's own tags are compared with ours, so those are passed on
+    faces = [] if strip and photo.original is None else named_faces(db, photo.id)
+    if untouched:
+        out = original_file(data, photo, tmp, faces, strip)
+    else:
+        quality = options.get("jpeg_quality")
+        out = export_file(data, photo, quality, db_quality, tmp, faces, fmt, strip)
+    return out, faces, untouched
+
+
+def master_file(
+    data: Path, photo: Photo, tmp: Path, faces: Sequence[metadata.Face], strip_faces: bool
+) -> Path:
+    """A tagged copy of the master; the stored one stays untouched."""
+    if photo.original is not None:
+        return original_file(data, photo, tmp, faces, strip_faces)
+    stored = data / photo.master_path
+    out = tmp / f"master{stored.suffix}"
+    version = Settings.from_env().version
+    metadata.write(stored, out, photo, faces, version=version, master=True)
+    return out
+
+
 def own_stems(base: str, photo_id: str) -> tuple[str, str, str]:
     return base, f"{base}-{photo_id[-6:]}", f"{base}-{photo_id}"
 
@@ -792,26 +840,14 @@ def _send_one(
             photo = db.get(Photo, e.photo_id)
             if photo is None:
                 raise TransportError("photo_gone")
-            if photo.original and photo.colour is None:  # `photo_analyse` has not come to it yet
-                pick = restore.pick_colour(db, data, photo)
-                # take the write lock, then look again: the user may have chosen meanwhile
-                db.execute(update(Photo).where(Photo.id == photo.id).values(id=photo.id))
-                db.refresh(photo)
-                if photo.colour is None:
-                    photo.colour = pick
-                db.commit()
+            decide_colour(db, data, photo)
             content, base = _content(db, photo), filename(template, photo)
-            untouched = restore.untouched(photo)  # a disc photo: its file is sent, in its format
             # a row from before m41 has none: that of its job counts
             fmt = e.format or options.get("format") or "jpeg"
             strip = bool(options.get("strip_faces"))
-            # the names in a disc photo's own tags are compared with ours, so those are passed on
-            faces = [] if strip and photo.original is None else named_faces(db, photo.id)
-            if untouched:
-                out = original_file(data, photo, Path(tmp), faces, strip)
-            else:
-                quality = options.get("jpeg_quality")
-                out = export_file(data, photo, quality, db_quality, Path(tmp), faces, fmt, strip)
+            out, faces, untouched = picture_file(
+                db, data, photo, options, fmt, db_quality, Path(tmp)
+            )
             if not (photo.phash and photo.dhash) or photo.embedding_model != embeddings.MODEL_ID:
                 # render pending or failed (or made without the model): hash what is sent
                 if lowmem.active():
@@ -838,15 +874,8 @@ def _send_one(
         ref = line.put(out, name, created=created_at(photo), ident=ident)
         out.unlink()
         if master and not untouched:
-            # a tagged copy; the stored master stays untouched
-            stored = data / photo.master_path
             with lowmem.room():
-                if photo.original is None:
-                    tagged = Path(tmp) / f"master{stored.suffix}"
-                    version = Settings.from_env().version
-                    metadata.write(stored, tagged, photo, faces, version=version, master=True)
-                else:
-                    tagged = original_file(data, photo, Path(tmp), faces, strip)
+                tagged = master_file(data, photo, Path(tmp), faces, strip)
             line.put(
                 tagged,
                 f"{Path(name).stem}-master{tagged.suffix}",
@@ -1129,10 +1158,9 @@ class ExportJob(BaseModel):
     exports: list[ExportOut]
 
 
-@router.post("/exports", status_code=202)
-def create_exports(body: ExportIn, db: Db) -> ExportJob:
-    get_target(db, body.target_id)
-    photo_ids = list(dict.fromkeys(body.photo_ids))
+def formats_of(db: Session, photo_ids: list[str], chosen: str | None) -> dict[str, str | None]:
+    """The format each of these photos goes out in (None: a video, as it is): the chosen one,
+    else the scan's, else the album's, else JPEG. 409 unless every one is ready or exported."""
     of_album = Album.presets["export_format"].as_string()
     found = db.execute(
         select(Photo.id, Photo.media, func.coalesce(Scan.export_format, of_album, "jpeg"))
@@ -1140,11 +1168,17 @@ def create_exports(body: ExportIn, db: Db) -> ExportJob:
         .outerjoin(Album, Album.id == Photo.album_id)
         .where(Photo.id.in_(photo_ids), Photo.status.in_(["ready", "exported"]))
     )
-    formats = {
-        pid: None if media == "video" else body.options.format or its for pid, media, its in found
-    }
+    formats = {pid: None if media == "video" else chosen or its for pid, media, its in found}
     if formats.keys() != set(photo_ids):
         raise HTTPException(409, "photo_not_ready")
+    return formats
+
+
+@router.post("/exports", status_code=202)
+def create_exports(body: ExportIn, db: Db) -> ExportJob:
+    get_target(db, body.target_id)
+    photo_ids = list(dict.fromkeys(body.photo_ids))
+    formats = formats_of(db, photo_ids, body.options.format)
     # fixed here: a retry sends the same, whatever the scan or album says by then
     rows = [
         Export(photo_id=pid, target_id=body.target_id, format=formats[pid]) for pid in photo_ids

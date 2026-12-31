@@ -22,6 +22,7 @@ from immascan_api import (
     disc_files,
     disc_photos,
     discs,
+    downloads,
     drivers,
     exports,
     faces,
@@ -138,6 +139,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(jobs.router)
     app.include_router(exports.router)
+    app.include_router(downloads.router)
     app.include_router(cleanup.router)
     app.include_router(scanners.router)
     app.include_router(scans.router)

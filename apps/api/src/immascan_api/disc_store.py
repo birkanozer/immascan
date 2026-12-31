@@ -22,6 +22,8 @@ from itertools import accumulate
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
+from sqlalchemy.exc import OperationalError
+
 SECTOR = 2048
 FILM = 2324  # bytes of a film sector
 CELLS = 200  # of the strip the UI draws
@@ -162,6 +164,21 @@ def image(data: Path, disc_id: str) -> Path:
 
 def free(data: Path) -> int:
     return shutil.disk_usage(data).free
+
+
+def is_full(e: BaseException) -> bool:
+    if isinstance(e, OperationalError):
+        return "disk is full" in str(e)
+    return isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT)
+
+
+def sync(path: Path) -> None:
+    """A file's bytes, or a folder's names, are on the disk after this."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def image_bytes(data: Path, disc_id: str) -> int:

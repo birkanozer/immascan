@@ -22,6 +22,7 @@ from immascan_api.scans import preview_path
 log = logging.getLogger(__name__)
 DEFAULT_DAYS = 30
 DAILY_SECONDS = 24 * 3600
+HOURLY_SECONDS = 3600
 
 
 def setting(db: Session, key: str, default: Any) -> Any:
@@ -133,8 +134,11 @@ def prune_versions() -> None:
 
 async def daily() -> None:
     """The `after_days` run, the render version pruning and the sweep of old temporary files, at
-    start and then every day, in a thread of the API process (a quick DB + unlink pass; no job
-    row, so an idle install shows nothing in the queue)."""
+    start and then every day; the sweep of old browser downloads at start and then every hour. In
+    a thread of the API process (a quick DB + unlink pass; no job row, so an idle install shows
+    nothing in the queue)."""
+    from immascan_api import downloads  # it builds on the exports, which build on this module
+
     while True:
         try:
             await asyncio.to_thread(run_cleanup, {"mode": "policy"})
@@ -145,7 +149,12 @@ async def daily() -> None:
         except Exception:
             log.exception("render version pruning failed")
         await asyncio.to_thread(lowmem.sweep, Settings.from_env().data)
-        await asyncio.sleep(DAILY_SECONDS)
+        for _ in range(DAILY_SECONDS // HOURLY_SECONDS):
+            try:
+                await asyncio.to_thread(downloads.sweep_all)
+            except Exception:
+                log.exception("download sweep failed")
+            await asyncio.sleep(HOURLY_SECONDS)
 
 
 router = APIRouter(
